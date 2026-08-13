@@ -77,9 +77,9 @@ nonisolated enum IslandGeometry {
     static let headRestProtrusion: CGFloat = 22
     /// Extra lean-out on hover.
     static let headHoverExtra: CGFloat = 4
-    static let expandedPanelSize = CGSize(width: 460, height: 240)
+    static let expandedPanelSize = CGSize(width: 460, height: 268)
     /// Extra room while an approval is pending. The approval block costs about
-    /// 100pt with its spacing, which on a 240pt panel would leave the
+    /// 100pt with its spacing, which on a compact panel would leave the
     /// conversation with nothing at the one moment the user needs to read it.
     static let approvalPanelExtraHeight: CGFloat = 140
 

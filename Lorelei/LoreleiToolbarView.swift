@@ -167,7 +167,7 @@ struct LoreleiToolbarView: View {
         }
         .onChange(of: companionManager.editableUserEntryID) { _, newID in
             // The edited entry can be replaced or cleared out from under the
-            // editor (resend, New Chat, the 200-entry cap).
+            // editor (resend, New Session, the 200-entry cap).
             if let editingEntryID, editingEntryID != newID {
                 releaseTextEditing()
             }
@@ -358,7 +358,10 @@ struct LoreleiToolbarView: View {
 
     private var expandedPanel: some View {
         VStack(alignment: .leading, spacing: 14) {
-            expandedHeader
+            VStack(alignment: .leading, spacing: 8) {
+                expandedHeader
+                AgentProjectContextRow(companionManager: companionManager)
+            }
             conversationArea
 
             if companionManager.pendingApprovalTitle != nil {
@@ -393,7 +396,7 @@ struct LoreleiToolbarView: View {
             Spacer()
 
             Button(action: { deferredAction { companionManager.startNewChatSession() } }) {
-                Text("New Chat")
+                Text(AgentProjectPresentation.newSessionLabel)
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(DS.Colors.textSecondary)
                     .padding(.horizontal, 9)
@@ -406,8 +409,8 @@ struct LoreleiToolbarView: View {
             }
             .buttonStyle(.plain)
             .pointerCursor()
-            .help("Start a fresh conversation")
-            .accessibilityLabel("New chat")
+            .help("Start a fresh session")
+            .accessibilityLabel("New session")
 
             Button(action: { deferredAction { openSettings() } }) {
                 Image(systemName: "gearshape")

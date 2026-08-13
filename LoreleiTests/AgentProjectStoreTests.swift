@@ -11,6 +11,19 @@ import Testing
 
 @MainActor
 struct AgentProjectStoreTests {
+    @Test func defaultProjectNameUsesFolderLastComponent() {
+        #expect(
+            AgentProjectStore.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign"))
+                == "Campaign"
+        )
+        #expect(
+            AgentProjectStore.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign/"))
+                == "Campaign"
+        )
+        #expect(AgentProjectStore.defaultProjectName(folderLastComponent: "  ") == AgentProjectStore.fallbackProjectName)
+        #expect(AgentProjectStore.defaultProjectName(folderLastComponent: "") == AgentProjectStore.fallbackProjectName)
+    }
+
     @Test func emptyStoreCreatesBuiltInLoreleiAndGeneralSession() throws {
         let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
         #expect(store.activeAgents.map(\.name) == ["Lorelei"])

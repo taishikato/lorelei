@@ -12,7 +12,6 @@ import SwiftUI
 
 struct CompanionPanelView: View {
     @ObservedObject var companionManager: CompanionManager
-    @ObservedObject private var workspaceStore: WorkspaceSettingsStore
     @ObservedObject private var audioInputDeviceStore: AudioInputDeviceStore
     @StateObject private var loginItemController: LoginItemSettingsController
     @StateObject private var updateChecker = UpdateChecker()
@@ -23,17 +22,6 @@ struct CompanionPanelView: View {
     @MainActor
     init(companionManager: CompanionManager) {
         self.companionManager = companionManager
-        _workspaceStore = ObservedObject(wrappedValue: companionManager.workspaceSettingsStore)
-        _audioInputDeviceStore = ObservedObject(
-            wrappedValue: companionManager.buddyDictationManager.audioInputDeviceStore
-        )
-        _loginItemController = StateObject(wrappedValue: LoginItemSettingsController())
-    }
-
-    @MainActor
-    init(companionManager: CompanionManager, workspaceStore: WorkspaceSettingsStore) {
-        self.companionManager = companionManager
-        _workspaceStore = ObservedObject(wrappedValue: workspaceStore)
         _audioInputDeviceStore = ObservedObject(
             wrappedValue: companionManager.buddyDictationManager.audioInputDeviceStore
         )
@@ -45,7 +33,7 @@ struct CompanionPanelView: View {
             VStack(alignment: .leading, spacing: 12) {
                 header
                 generalSection
-                workspaceSection
+                agentsAndProjectsSection
                 voiceSection
             }
             .padding(12)
@@ -240,44 +228,9 @@ struct CompanionPanelView: View {
         }
     }
 
-    private var workspaceSection: some View {
-        section("Workspace") {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack(spacing: 8) {
-                    Image(systemName: "folder")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(.secondary)
-                        .frame(width: 18)
-
-                    Text(workspaceStatusText)
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(workspaceStatusColor)
-                        .lineLimit(2)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .padding(8)
-                .background(rowBackground)
-
-                HStack(spacing: 8) {
-                    Button {
-                        deferredAction { chooseWorkspace() }
-                    } label: {
-                        Label("Choose", systemImage: "folder.badge.plus")
-                    }
-                    .buttonStyle(PanelButtonStyle(kind: .primary))
-                    .pointerCursor()
-
-                    Button {
-                        deferredAction { openWorkspaceInFinder() }
-                    } label: {
-                        Label("Open", systemImage: "arrow.up.forward.app")
-                    }
-                    .buttonStyle(PanelButtonStyle(kind: .secondary))
-                    .disabled(!workspaceStore.canOpenSelectedWorkspace)
-                    .pointerCursor(isEnabled: workspaceStore.canOpenSelectedWorkspace)
-                }
-            }
+    private var agentsAndProjectsSection: some View {
+        section("Agents & Projects") {
+            AgentProjectSettingsSection(companionManager: companionManager)
         }
     }
 
@@ -375,47 +328,6 @@ struct CompanionPanelView: View {
                 .foregroundStyle(.secondary)
 
             content()
-        }
-    }
-
-    private func chooseWorkspace() {
-        let panel = NSOpenPanel()
-        panel.title = "Choose Workspace"
-        panel.prompt = "Choose"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.canCreateDirectories = false
-
-        if panel.runModal() == .OK {
-            workspaceStore.selectedWorkspacePath = panel.url?.path
-        }
-    }
-
-    private func openWorkspaceInFinder() {
-        guard case let .validDirectory(path) = workspaceStore.selectedWorkspaceStatus else { return }
-        NSWorkspace.shared.open(URL(fileURLWithPath: path, isDirectory: true))
-    }
-
-    private var workspaceStatusText: String {
-        switch workspaceStore.selectedWorkspaceStatus {
-        case .notSelected:
-            return "No workspace selected"
-        case let .validDirectory(path):
-            return path
-        case let .invalidDirectory(path):
-            return "Missing folder: \(path)"
-        }
-    }
-
-    private var workspaceStatusColor: Color {
-        switch workspaceStore.selectedWorkspaceStatus {
-        case .notSelected:
-            return DS.Colors.textTertiary
-        case .validDirectory:
-            return DS.Colors.textSecondary
-        case .invalidDirectory:
-            return DS.Colors.warningText
         }
     }
 

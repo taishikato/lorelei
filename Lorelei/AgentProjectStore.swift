@@ -164,6 +164,17 @@ final class AgentProjectStore: ObservableObject {
         url.standardizedFileURL.path(percentEncoded: false)
     }
 
+    nonisolated static let fallbackProjectName = "Project"
+
+    nonisolated static func defaultProjectName(from directoryURL: URL) -> String {
+        defaultProjectName(folderLastComponent: directoryURL.standardizedFileURL.lastPathComponent)
+    }
+
+    nonisolated static func defaultProjectName(folderLastComponent: String) -> String {
+        let name = folderLastComponent.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? fallbackProjectName : name
+    }
+
     static func makeLive(workspaceSettingsStore: WorkspaceSettingsStore? = nil) -> AgentProjectStore {
         do {
             return try AgentProjectStore(workspaceSettingsStore: workspaceSettingsStore)
@@ -586,11 +597,7 @@ final class AgentProjectStore: ObservableObject {
             return snapshot
         }
 
-        var name = directoryURL.standardizedFileURL.lastPathComponent
-        name = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if name.isEmpty {
-            name = "Project"
-        }
+        let name = defaultProjectName(from: directoryURL)
 
         var next = snapshot
         let project = ProjectRecord(
