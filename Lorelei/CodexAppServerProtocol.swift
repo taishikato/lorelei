@@ -64,6 +64,22 @@ enum CodexAppServerTurnInputItem: Equatable, Sendable {
     case skill(name: String, path: String)
 }
 
+nonisolated struct CodexAppServerThreadTarget: Equatable, Sendable {
+    let threadID: String?
+    let cwd: String
+    let developerInstructions: String?
+}
+
+nonisolated struct CodexPersistedConversationEntry: Equatable, Sendable {
+    nonisolated enum Role: Equatable, Sendable {
+        case user
+        case assistant
+    }
+
+    let role: Role
+    let text: String
+}
+
 struct CodexAppServerDynamicToolCallResult: Equatable, Sendable {
     let success: Bool
     let contentItems: [CodexAppServerDynamicToolContentItem]
@@ -182,7 +198,7 @@ enum CodexAppServerProtocol {
         ]
     }
 
-    static func threadStartRequest(
+    nonisolated static func threadStartRequest(
         id: Int,
         cwd: String,
         dynamicTools: [CodexAppServerDynamicToolSpec] = [],
@@ -209,6 +225,49 @@ enum CodexAppServerProtocol {
             "id": id,
             "method": "thread/start",
             "params": params
+        ]
+    }
+
+    nonisolated static func threadResumeRequest(
+        id: Int,
+        threadID: String,
+        cwd: String,
+        developerInstructions: String? = nil,
+        dynamicTools: [CodexAppServerDynamicToolSpec] = [],
+        configOverrides: [String: Any] = [:]
+    ) -> [String: Any] {
+        // Emit dynamicTools so resumed threads can keep using Lorelei's
+        // accessibility-tree tools, matching thread/start.
+        var params: [String: Any] = [
+            "threadId": threadID,
+            "cwd": cwd
+        ]
+        if !configOverrides.isEmpty {
+            params["config"] = configOverrides
+        }
+        if !dynamicTools.isEmpty {
+            params["dynamicTools"] = dynamicTools.map(dynamicToolSpecObject)
+        }
+        if let developerInstructions,
+           !developerInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            params["developerInstructions"] = developerInstructions
+        }
+
+        return [
+            "id": id,
+            "method": "thread/resume",
+            "params": params
+        ]
+    }
+
+    nonisolated static func threadReadRequest(id: Int, threadID: String) -> [String: Any] {
+        [
+            "id": id,
+            "method": "thread/read",
+            "params": [
+                "threadId": threadID,
+                "includeTurns": true
+            ]
         ]
     }
 
@@ -368,6 +427,50 @@ enum CodexAppServerProtocol {
                 }
             ]
         ]
+    }
+
+    nonisolated static func parseThreadReadResponse(_ object: [String: Any]) throws -> [CodexPersistedConversationEntry] {
+        guard let result = object["result"] as? [String: Any],
+              let thread = result["thread"] as? [String: Any],
+              let turns = thread["turns"] as? [[String: Any]] else {
+            throw CodexAppServerProtocolError.missingRequiredField
+        }
+
+        var entries: [CodexPersistedConversationEntry] = []
+        for turn in turns {
+            guard turn["status"] as? String == "completed" else {
+                continue
+            }
+            guard let items = turn["items"] as? [[String: Any]] else {
+                throw CodexAppServerProtocolError.missingRequiredField
+            }
+            for item in items {
+                switch item["type"] as? String {
+                case "userMessage":
+                    guard let content = item["content"] as? [[String: Any]] else {
+                        throw CodexAppServerProtocolError.malformedMessage
+                    }
+                    var texts: [String] = []
+                    for part in content where part["type"] as? String == "text" {
+                        guard let text = part["text"] as? String else {
+                            throw CodexAppServerProtocolError.malformedMessage
+                        }
+                        texts.append(text)
+                    }
+                    if !texts.isEmpty {
+                        entries.append(CodexPersistedConversationEntry(role: .user, text: texts.joined()))
+                    }
+                case "agentMessage":
+                    guard let text = item["text"] as? String else {
+                        throw CodexAppServerProtocolError.malformedMessage
+                    }
+                    entries.append(CodexPersistedConversationEntry(role: .assistant, text: text))
+                default:
+                    continue
+                }
+            }
+        }
+        return entries
     }
 
     static func encodeLine(_ message: [String: Any]) throws -> String {
@@ -752,7 +855,7 @@ enum CodexAppServerProtocol {
         }
     }
 
-    private static func granularApprovalPolicy() -> [String: Any] {
+    nonisolated private static func granularApprovalPolicy() -> [String: Any] {
         [
             "granular": [
                 "sandbox_approval": true,
@@ -781,4 +884,5 @@ enum CodexAppServerProtocolError: Error, Equatable {
     case invalidJSON
     case invalidUTF8
     case missingRequiredField
+    case malformedMessage
 }

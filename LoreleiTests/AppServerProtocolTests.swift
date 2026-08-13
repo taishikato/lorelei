@@ -355,6 +355,271 @@ struct AppServerProtocolTests {
         #expect(firstItem["text"] as? String == "Chrome is onscreen.")
     }
 
+    @Test func threadResumeRequestMatchesTrackedSchemaFields() throws {
+        let request = CodexAppServerProtocol.threadResumeRequest(
+            id: 8,
+            threadID: "thread-1",
+            cwd: "/Users/example",
+            developerInstructions: "Follow app-specific guidance.",
+            dynamicTools: [
+                CodexAppServerDynamicToolSpec(
+                    name: "foreground_app",
+                    namespace: "lorelei",
+                    description: "Bring an app onscreen.",
+                    inputSchema: .object(["type": .string("object")])
+                )
+            ],
+            configOverrides: [
+                "mcp_servers": [
+                    "computer-use": [
+                        "command": "/abs/SkyComputerUseClient"
+                    ]
+                ]
+            ]
+        )
+        let params = try #require(request["params"] as? [String: Any])
+        let config = try #require(params["config"] as? [String: Any])
+        let servers = try #require(config["mcp_servers"] as? [String: Any])
+        let computerUse = try #require(servers["computer-use"] as? [String: Any])
+
+        #expect(request["id"] as? Int == 8)
+        #expect(request["method"] as? String == "thread/resume")
+        #expect(params["threadId"] as? String == "thread-1")
+        #expect(params["cwd"] as? String == "/Users/example")
+        #expect(params["developerInstructions"] as? String == "Follow app-specific guidance.")
+        #expect(computerUse["command"] as? String == "/abs/SkyComputerUseClient")
+        let dynamicTools = try #require(params["dynamicTools"] as? [[String: Any]])
+        let tool = try #require(dynamicTools.first)
+        #expect(tool["name"] as? String == "foreground_app")
+        #expect(tool["namespace"] as? String == "lorelei")
+        #expect(tool["description"] as? String == "Bring an app onscreen.")
+    }
+
+    @Test func threadResumeRequestOmitsEmptyOptionalFields() throws {
+        let request = CodexAppServerProtocol.threadResumeRequest(
+            id: 8,
+            threadID: "thread-1",
+            cwd: "/tmp",
+            developerInstructions: " \n\t"
+        )
+        let params = try #require(request["params"] as? [String: Any])
+
+        #expect(params["developerInstructions"] == nil)
+        #expect(params["config"] == nil)
+        #expect(params["dynamicTools"] == nil)
+    }
+
+    @Test func threadReadRequestIncludesTurns() throws {
+        let request = CodexAppServerProtocol.threadReadRequest(id: 9, threadID: "thread-1")
+        let params = try #require(request["params"] as? [String: Any])
+
+        #expect(request["id"] as? Int == 9)
+        #expect(request["method"] as? String == "thread/read")
+        #expect(params["threadId"] as? String == "thread-1")
+        #expect(params["includeTurns"] as? Bool == true)
+    }
+
+    @Test func parseThreadReadResponseFlattensCompletedUserAndAssistantTextInOrder() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": [
+                        [
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-1",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "open TextEdit"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-2",
+                                    "type": "agentMessage",
+                                    "text": "Opened TextEdit."
+                                ]
+                            ]
+                        ],
+                        [
+                            "id": "turn-2",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-3",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "then Chrome"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-4",
+                                    "type": "agentMessage",
+                                    "text": "Opened Chrome."
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "open TextEdit"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened TextEdit."),
+            CodexPersistedConversationEntry(role: .user, text: "then Chrome"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened Chrome.")
+        ])
+    }
+
+    @Test func parseThreadReadResponseIgnoresNonCompletedTurnsAndNonMessageItems() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": [
+                        [
+                            "id": "turn-incomplete",
+                            "status": "inProgress",
+                            "items": [
+                                [
+                                    "id": "item-skip",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "should be ignored"]
+                                    ]
+                                ]
+                            ]
+                        ],
+                        [
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-1",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "keep this"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-cmd",
+                                    "type": "commandExecution",
+                                    "command": "ls",
+                                    "cwd": "/tmp",
+                                    "status": "completed",
+                                    "commandActions": []
+                                ],
+                                [
+                                    "id": "item-file",
+                                    "type": "fileChange",
+                                    "status": "completed",
+                                    "changes": []
+                                ],
+                                [
+                                    "id": "item-reason",
+                                    "type": "reasoning",
+                                    "content": ["thinking"],
+                                    "summary": []
+                                ],
+                                [
+                                    "id": "item-tool",
+                                    "type": "dynamicToolCall",
+                                    "tool": "foreground_app",
+                                    "arguments": [:],
+                                    "status": "completed"
+                                ],
+                                [
+                                    "id": "item-unknown",
+                                    "type": "notARealItem"
+                                ],
+                                [
+                                    "id": "item-2",
+                                    "type": "agentMessage",
+                                    "text": "done"
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "keep this"),
+            CodexPersistedConversationEntry(role: .assistant, text: "done")
+        ])
+    }
+
+    @Test func parseThreadReadResponseAcceptsEmptyTurns() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": []
+                ]
+            ]
+        ])
+
+        #expect(entries.isEmpty)
+    }
+
+    @Test func parseThreadReadResponseThrowsOnMalformedUserMessageContent() throws {
+        #expect(throws: CodexAppServerProtocolError.malformedMessage) {
+            try CodexAppServerProtocol.parseThreadReadResponse([
+                "id": 9,
+                "result": [
+                    "thread": [
+                        "id": "thread-1",
+                        "turns": [
+                            [
+                                "id": "turn-1",
+                                "status": "completed",
+                                "items": [
+                                    [
+                                        "id": "item-1",
+                                        "type": "userMessage",
+                                        "content": "open TextEdit"
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ])
+        }
+    }
+
+    @Test func parseThreadReadResponseThrowsOnMalformedAgentMessageText() throws {
+        #expect(throws: CodexAppServerProtocolError.malformedMessage) {
+            try CodexAppServerProtocol.parseThreadReadResponse([
+                "id": 9,
+                "result": [
+                    "thread": [
+                        "id": "thread-1",
+                        "turns": [
+                            [
+                                "id": "turn-1",
+                                "status": "completed",
+                                "items": [
+                                    [
+                                        "id": "item-1",
+                                        "type": "agentMessage"
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ])
+        }
+    }
+
     @Test func dynamicToolCallResponseEncodesImageContentItems() throws {
         let response = CodexAppServerProtocol.dynamicToolCallResponse(
             id: 48,

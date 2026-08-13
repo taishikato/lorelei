@@ -120,11 +120,14 @@ enum CodexAppServerLaunch {
 }
 
 actor CodexAppServerSessionStore {
-    struct LiveSession {
+    struct LiveConnection {
         let transport: CodexAppServerTransporting
-        let threadID: String
-        let cwd: String
         let connectionToken: Int
+    }
+
+    struct LiveThread {
+        let id: String
+        let cwd: String
     }
 
     typealias TraceRecorder = @Sendable (CodexAppServerTraceEvent, CodexAppServerTraceBuffer) -> Void
@@ -133,7 +136,8 @@ actor CodexAppServerSessionStore {
     private let onLifecycleEvent: CodexAppServerSessionLifecycleHandler
     private var currentTransport: CodexAppServerTransporting?
     private var currentConnectionToken = 0
-    private var liveSession: LiveSession?
+    private var liveConnection: LiveConnection?
+    private var liveThread: LiveThread?
     private var nextID = 1
 
     init(
@@ -144,33 +148,28 @@ actor CodexAppServerSessionStore {
         self.onLifecycleEvent = onLifecycleEvent
     }
 
-    var hasLiveSession: Bool {
-        liveSession != nil
+    var hasLiveConnection: Bool {
+        liveConnection != nil
     }
 
-    func ensureSession(
-        cwd: String,
-        dynamicTools: [CodexAppServerDynamicToolSpec],
-        developerInstructionsResolver: @Sendable (String) -> String? = { _ in nil },
-        configOverrides: [String: Any],
+    func ensureConnection(
         traceBuffer: CodexAppServerTraceBuffer,
         recordTrace: TraceRecorder,
         onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
-    ) async throws -> LiveSession {
-        if let liveSession, liveSession.cwd == cwd {
-            onTransportReady(liveSession.transport)
+    ) async throws -> LiveConnection {
+        if let liveConnection {
+            onTransportReady(liveConnection.transport)
             onLifecycleEvent(.reused)
-            return liveSession
+            return liveConnection
         }
-
-        let developerInstructions = developerInstructionsResolver(cwd)
 
         if let currentTransport {
             await currentTransport.terminate()
             onLifecycleEvent(.reset)
         }
         currentTransport = nil
-        liveSession = nil
+        liveConnection = nil
+        liveThread = nil
         currentConnectionToken += 1
         nextID = 1
 
@@ -206,36 +205,152 @@ actor CodexAppServerSessionStore {
                     recordTrace: recordTrace
                 )
                 try ensureConnectionIsCurrent(connectionToken)
-                let threadStartID = takeNextRequestID()
-                try await send(
-                    CodexAppServerProtocol.threadStartRequest(
-                        id: threadStartID,
-                        cwd: cwd,
-                        dynamicTools: dynamicTools,
-                        developerInstructions: developerInstructions,
-                        configOverrides: configOverrides
-                    ),
-                    to: transport,
-                    traceBuffer: traceBuffer,
-                    recordTrace: recordTrace
-                )
-                try ensureConnectionIsCurrent(connectionToken)
-            case .threadStarted(_, let threadID):
-                let session = LiveSession(
+                let connection = LiveConnection(
                     transport: transport,
-                    threadID: threadID,
-                    cwd: cwd,
                     connectionToken: connectionToken
                 )
-                liveSession = session
+                liveConnection = connection
                 onLifecycleEvent(.started)
-                return session
+                return connection
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
             case .error(_, let message):
                 throw CodexAppServerSessionStoreError.serverError(message)
             case .ignored:
                 break
+            default:
+                break
+            }
+        }
+
+        throw CodexAppServerSessionStoreError.closedBeforeInitialize
+    }
+
+    func compatibleThreadID(for cwd: String) -> String? {
+        guard let liveThread, liveThread.cwd == cwd else {
+            return nil
+        }
+        return liveThread.id
+    }
+
+    func selectThread(
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
+        configOverrides: [String: Any],
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder,
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+    ) async throws -> (connection: LiveConnection, threadID: String) {
+        let connection = try await ensureConnection(
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace,
+            onTransportReady: onTransportReady
+        )
+
+        if let liveThread,
+           liveThread.id == target.threadID,
+           liveThread.cwd == target.cwd {
+            return (connection, liveThread.id)
+        }
+
+        let requestID = takeNextRequestID()
+        let request: [String: Any]
+        if let threadID = target.threadID {
+            request = CodexAppServerProtocol.threadResumeRequest(
+                id: requestID,
+                threadID: threadID,
+                cwd: target.cwd,
+                developerInstructions: target.developerInstructions,
+                dynamicTools: dynamicTools,
+                configOverrides: configOverrides
+            )
+        } else {
+            request = CodexAppServerProtocol.threadStartRequest(
+                id: requestID,
+                cwd: target.cwd,
+                dynamicTools: dynamicTools,
+                developerInstructions: target.developerInstructions,
+                configOverrides: configOverrides
+            )
+        }
+
+        try await send(
+            request,
+            to: connection.transport,
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace
+        )
+        try ensureConnectionIsCurrent(connection.connectionToken)
+
+        while let line = try await connection.transport.nextLine() {
+            try ensureConnectionIsCurrent(connection.connectionToken)
+            let event = try await CodexAppServerProtocol.parseInboundLine(line)
+            recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+            switch event {
+            case .threadStarted(let startedRequestID, let threadID) where startedRequestID == requestID:
+                liveThread = LiveThread(id: threadID, cwd: target.cwd)
+                return (connection, threadID)
+            case .unsupportedServerRequest(_, let method):
+                throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
+            case .error(let errorRequestID, let message)
+                where errorRequestID == requestID || errorRequestID == nil:
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .ignored:
+                break
+            default:
+                break
+            }
+        }
+
+        throw CodexAppServerSessionStoreError.closedBeforeThreadStart
+    }
+
+    func readConversation(
+        target: CodexAppServerThreadTarget,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder,
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+    ) async throws -> [CodexPersistedConversationEntry] {
+        let connection = try await ensureConnection(
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace,
+            onTransportReady: onTransportReady
+        )
+        guard let threadID = target.threadID ?? compatibleThreadID(for: target.cwd) else {
+            throw CodexAppServerSessionStoreError.recoverableThreadError(
+                "Codex App Server did not start a thread."
+            )
+        }
+
+        let requestID = takeNextRequestID()
+        try await send(
+            CodexAppServerProtocol.threadReadRequest(id: requestID, threadID: threadID),
+            to: connection.transport,
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace
+        )
+        try ensureConnectionIsCurrent(connection.connectionToken)
+
+        while let line = try await connection.transport.nextLine() {
+            try ensureConnectionIsCurrent(connection.connectionToken)
+            if let object = try jsonObject(from: line),
+               let id = object["id"] as? Int,
+               id == requestID {
+                let event = try await CodexAppServerProtocol.parseInboundLine(line)
+                recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+                if case .error(_, let message) = event {
+                    throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+                }
+                return try CodexAppServerProtocol.parseThreadReadResponse(object)
+            }
+
+            let event = try await CodexAppServerProtocol.parseInboundLine(line)
+            recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+            switch event {
+            case .unsupportedServerRequest(_, let method):
+                throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
+            case .error(_, let message):
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
             default:
                 break
             }
@@ -268,7 +383,7 @@ actor CodexAppServerSessionStore {
             return
         }
 
-        let hadConnection = currentTransport != nil || liveSession != nil
+        let hadConnection = currentTransport != nil || liveConnection != nil
         if let currentTransport {
             await currentTransport.terminate()
         }
@@ -277,7 +392,8 @@ actor CodexAppServerSessionStore {
             return
         }
         currentTransport = nil
-        liveSession = nil
+        liveConnection = nil
+        liveThread = nil
         currentConnectionToken += 1
         nextID = 1
         if hadConnection {
@@ -306,22 +422,35 @@ actor CodexAppServerSessionStore {
         try await transport.send(line: CodexAppServerProtocol.encodeLine(message))
         recordTrace(.outbound(codexAppServerTraceDetail(forOutboundMessage: message)), traceBuffer)
     }
+
+    private func jsonObject(from line: String) throws -> [String: Any]? {
+        guard let data = line.data(using: .utf8) else {
+            return nil
+        }
+        return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
 }
 
 private enum CodexAppServerSessionStoreError: Error, LocalizedError {
+    case closedBeforeInitialize
     case closedBeforeThreadStart
     case sessionInvalidated
     case serverError(String)
+    case recoverableThreadError(String)
     case transportStartFailed(String)
     case unsupportedClientMethod(String)
 
     var errorDescription: String? {
         switch self {
+        case .closedBeforeInitialize:
+            return "Codex App Server closed before initialize completed."
         case .closedBeforeThreadStart:
             return "Codex App Server did not start a thread."
         case .sessionInvalidated:
             return "Codex App Server session was invalidated."
         case .serverError(let message):
+            return "Codex App Server error: \(message)"
+        case .recoverableThreadError(let message):
             return "Codex App Server error: \(message)"
         case .transportStartFailed(let message):
             return "Codex App Server failed to start: \(message)"
@@ -360,12 +489,50 @@ private actor CodexAppServerSteerRequestTracker {
     }
 }
 
+private actor SelectionGeneration {
+    var value = 0
+
+    func begin() -> Int {
+        value += 1
+        return value
+    }
+
+    func isCurrent(_ generation: Int) -> Bool {
+        generation == value
+    }
+}
+
+private actor CodexAppServerOperationGate {
+    private var isHeld = false
+    private var waiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire() async {
+        if !isHeld {
+            isHeld = true
+            return
+        }
+        await withCheckedContinuation { continuation in
+            waiters.append(continuation)
+        }
+    }
+
+    func release() {
+        guard !waiters.isEmpty else {
+            isHeld = false
+            return
+        }
+        waiters.removeFirst().resume()
+    }
+}
+
 final class CodexAppServerExecutor {
     private let turnTimeoutSeconds: TimeInterval
     private let timeoutInterruptGraceSeconds: TimeInterval
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
     private let steerRequestTracker = CodexAppServerSteerRequestTracker()
+    private let selectionGeneration = SelectionGeneration()
+    private let operationGate = CodexAppServerOperationGate()
     private let dynamicToolSpecsResolver: () -> [CodexAppServerDynamicToolSpec]
     private let developerInstructionsResolver: @Sendable (String) -> String?
     private let configOverridesResolver: @Sendable () -> [String: Any]
@@ -430,6 +597,33 @@ final class CodexAppServerExecutor {
         extraInput: [CodexAppServerTurnInputItem] = [],
         removeLocalImageInputsAfterRun: Bool = false
     ) async -> WorkspaceCommandResult {
+        let threadID = await sessionStore.compatibleThreadID(for: cwd)
+        let target = CodexAppServerThreadTarget(
+            threadID: threadID,
+            cwd: cwd,
+            developerInstructions: threadID == nil ? developerInstructionsResolver(cwd) : nil
+        )
+        return await runTurn(
+            prompt: prompt,
+            target: target,
+            dynamicTools: dynamicToolSpecsResolver(),
+            sandboxPolicy: sandboxPolicy,
+            turnTimeoutOverrideSeconds: turnTimeoutOverrideSeconds,
+            extraInput: extraInput,
+            removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun
+        )
+    }
+
+    func runTurn(
+        prompt: String,
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
+        sandboxPolicy: String? = nil,
+        turnTimeoutOverrideSeconds: TimeInterval? = nil,
+        extraInput: [CodexAppServerTurnInputItem] = [],
+        removeLocalImageInputsAfterRun: Bool = false,
+        onThreadStarted: @escaping @Sendable (String) -> Void = { _ in }
+    ) async -> WorkspaceCommandResult {
         defer {
             if removeLocalImageInputsAfterRun {
                 for item in extraInput {
@@ -439,37 +633,78 @@ final class CodexAppServerExecutor {
                 }
             }
         }
-        defer {
-            progressHandler(.turnEnded)
-        }
 
+        let generation = await selectionGeneration.begin()
+        await operationGate.acquire()
+        if Task.isCancelled {
+            await operationGate.release()
+            await emitProgress(.turnEnded, generation: generation)
+            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+        }
         let effectiveTurnTimeoutSeconds = turnTimeoutOverrideSeconds ?? turnTimeoutSeconds
-        guard effectiveTurnTimeoutSeconds > 0 else {
-            return WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed)
-        }
-
-        let traceBuffer = CodexAppServerTraceBuffer()
-        var lastFailure: WorkspaceCommandResult?
-
-        for attempt in 0..<2 {
-            let result = await runTurnAttempt(
-                prompt: prompt,
-                cwd: cwd,
-                sandboxPolicy: sandboxPolicy,
-                extraInput: extraInput,
-                turnTimeoutSeconds: effectiveTurnTimeoutSeconds,
-                traceBuffer: traceBuffer,
-                allowDeadSessionRetry: attempt == 0
-            )
-            if result.shouldRetryDeadSession {
-                await sessionStore.invalidate()
-                lastFailure = result.commandResult
-                continue
+        let commandResult: WorkspaceCommandResult
+        if effectiveTurnTimeoutSeconds <= 0 {
+            commandResult = WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed)
+        } else {
+            let traceBuffer = CodexAppServerTraceBuffer()
+            var lastFailure: WorkspaceCommandResult?
+            var finished: WorkspaceCommandResult?
+            for attempt in 0..<2 {
+                let result = await runTurnAttempt(
+                    prompt: prompt,
+                    target: target,
+                    dynamicTools: dynamicTools,
+                    sandboxPolicy: sandboxPolicy,
+                    extraInput: extraInput,
+                    turnTimeoutSeconds: effectiveTurnTimeoutSeconds,
+                    traceBuffer: traceBuffer,
+                    allowDeadSessionRetry: attempt == 0,
+                    onThreadStarted: onThreadStarted,
+                    generation: generation
+                )
+                if result.shouldRetryDeadSession {
+                    await sessionStore.invalidate()
+                    lastFailure = result.commandResult
+                    continue
+                }
+                finished = result.commandResult
+                break
             }
-            return result.commandResult
+            commandResult = finished
+                ?? lastFailure
+                ?? WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed)
         }
+        await emitProgress(.turnEnded, generation: generation)
+        await operationGate.release()
+        return commandResult
+    }
 
-        return lastFailure ?? WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed)
+    func loadConversation(
+        target: CodexAppServerThreadTarget
+    ) async throws -> [CodexPersistedConversationEntry] {
+        _ = await selectionGeneration.begin()
+        await operationGate.acquire()
+        if Task.isCancelled {
+            await operationGate.release()
+            throw CancellationError()
+        }
+        let traceBuffer = CodexAppServerTraceBuffer()
+        do {
+            let conversation = try await sessionStore.readConversation(
+                target: target,
+                traceBuffer: traceBuffer,
+                recordTrace: { [traceHandler] event, traceBuffer in
+                    traceBuffer.record(event)
+                    traceHandler(event)
+                },
+                onTransportReady: onTransportReady
+            )
+            await operationGate.release()
+            return conversation
+        } catch {
+            await operationGate.release()
+            throw error
+        }
     }
 
     func runDesktopAction(
@@ -541,12 +776,15 @@ final class CodexAppServerExecutor {
 
     private func runTurnAttempt(
         prompt: String,
-        cwd: String,
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
         sandboxPolicy: String?,
         extraInput: [CodexAppServerTurnInputItem],
         turnTimeoutSeconds: TimeInterval,
         traceBuffer: CodexAppServerTraceBuffer,
-        allowDeadSessionRetry: Bool
+        allowDeadSessionRetry: Bool,
+        onThreadStarted: @escaping @Sendable (String) -> Void,
+        generation: Int
     ) async -> CodexAppServerTurnAttemptResult {
         let timeoutState = CodexAppServerTimeoutState()
         let timeoutTask = Task { [
@@ -600,10 +838,9 @@ final class CodexAppServerExecutor {
         var didReceiveTurnEvent = false
 
         do {
-            let session = try await sessionStore.ensureSession(
-                cwd: cwd,
-                dynamicTools: dynamicToolSpecsResolver(),
-                developerInstructionsResolver: developerInstructionsResolver,
+            let (connection, threadID) = try await sessionStore.selectThread(
+                target: target,
+                dynamicTools: dynamicTools,
                 configOverrides: configOverridesResolver(),
                 traceBuffer: traceBuffer,
                 recordTrace: { [traceHandler] event, traceBuffer in
@@ -612,9 +849,10 @@ final class CodexAppServerExecutor {
                 },
                 onTransportReady: onTransportReady
             )
+            onThreadStarted(threadID)
 
             if await timeoutState.didTimeOut {
-                await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
 
@@ -622,18 +860,18 @@ final class CodexAppServerExecutor {
                 try await send(
                     CodexAppServerProtocol.turnStartRequest(
                         id: await sessionStore.nextRequestID(),
-                        threadID: session.threadID,
+                        threadID: threadID,
                         prompt: prompt,
-                        cwd: cwd,
+                        cwd: target.cwd,
                         sandboxPolicy: sandboxPolicy,
                         extraInput: extraInput
                     ),
-                    to: session.transport,
+                    to: connection.transport,
                     traceBuffer: traceBuffer
                 )
             } catch {
                 if await timeoutState.didTimeOut {
-                    await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                    await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                     return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
                 }
                 await sessionStore.invalidate()
@@ -656,7 +894,7 @@ final class CodexAppServerExecutor {
             var finalText = ""
             var pendingToolFailure: String?
 
-            while let line = try await session.transport.nextLine() {
+            while let line = try await connection.transport.nextLine() {
                 let event = try CodexAppServerProtocol.parseInboundLine(line)
                 didReceiveTurnEvent = true
                 recordTrace(.inbound(codexAppServerTraceDetail(for: event)), to: traceBuffer)
@@ -665,15 +903,15 @@ final class CodexAppServerExecutor {
                     await timeoutState.setActiveTurn(
                         threadID: threadID,
                         turnID: turnID,
-                        transport: session.transport,
-                        connectionToken: session.connectionToken
+                        transport: connection.transport,
+                        connectionToken: connection.connectionToken
                     )
-                    progressHandler(.turnStarted(threadID: threadID, turnID: turnID))
+                    await emitProgress(.turnStarted(threadID: threadID, turnID: turnID), generation: generation)
                 case .agentMessageDelta(let delta):
-                    progressHandler(.agentMessageDelta(delta))
+                    await emitProgress(.agentMessageDelta(delta), generation: generation)
                     finalText += delta
                 case .toolCallCompleted(let status, let failureMessage, let name):
-                    progressHandler(.toolCallCompleted(name: name ?? "tool", success: status != "failed"))
+                    await emitProgress(.toolCallCompleted(name: name ?? "tool", success: status != "failed"), generation: generation)
                     if status == "failed" {
                         pendingToolFailure = failureMessage ?? "Codex App Server tool call failed."
                     } else {
@@ -684,24 +922,24 @@ final class CodexAppServerExecutor {
                     let payload = decision == .accept ? request.acceptPayload : request.declinePayload
                     try await send(
                         CodexAppServerProtocol.approvalResponse(id: request.requestID, payload: payload),
-                        to: session.transport,
+                        to: connection.transport,
                         traceBuffer: traceBuffer
                     )
                 case .dynamicToolCall(let request):
                     recordTrace(.dynamicToolStarted(request.traceIdentifier), to: traceBuffer)
-                    progressHandler(.toolCallStarted(name: request.displayName))
+                    await emitProgress(.toolCallStarted(name: request.displayName), generation: generation)
                     let result = await dynamicToolHandler(request)
                     recordTrace(
                         .dynamicToolCompleted("\(request.traceIdentifier):success=\(result.success)"),
                         to: traceBuffer
                     )
-                    progressHandler(.toolCallCompleted(name: request.displayName, success: result.success))
+                    await emitProgress(.toolCallCompleted(name: request.displayName, success: result.success), generation: generation)
                     try await send(
                         CodexAppServerProtocol.dynamicToolCallResponse(
                             id: request.requestID,
                             result: result
                         ),
-                        to: session.transport,
+                        to: connection.transport,
                         traceBuffer: traceBuffer
                     )
                 case .unsupportedServerRequest(_, let method):
@@ -737,7 +975,7 @@ final class CodexAppServerExecutor {
                     )
                 case .error(let requestID?, let message):
                     if await steerRequestTracker.consume(requestID) {
-                        progressHandler(.steerFailed(requestID: requestID, message: message))
+                        await emitProgress(.steerFailed(requestID: requestID, message: message), generation: generation)
                         continue
                     }
                     await sessionStore.invalidate()
@@ -752,7 +990,7 @@ final class CodexAppServerExecutor {
                 }
 
                 if Task.isCancelled {
-                    await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                    await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                     return .finished(
                         WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
                     )
@@ -760,7 +998,7 @@ final class CodexAppServerExecutor {
             }
 
             if await timeoutState.didTimeOut {
-                await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
             await sessionStore.invalidate()
@@ -782,10 +1020,14 @@ final class CodexAppServerExecutor {
             if await timeoutState.didTimeOut {
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
-            await sessionStore.invalidate()
             if let sessionStoreError = error as? CodexAppServerSessionStoreError {
+                if case .recoverableThreadError = sessionStoreError {
+                    return .finished(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
+                }
+                await sessionStore.invalidate()
                 return .finished(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
             }
+            await sessionStore.invalidate()
             if !didReceiveTurnEvent, allowDeadSessionRetry {
                 return .retry(
                     WorkspaceCommandResult(
@@ -808,7 +1050,7 @@ final class CodexAppServerExecutor {
         switch error {
         case .transportStartFailed:
             suffix = traceBuffer.diagnosticSuffix()
-        case .closedBeforeThreadStart, .sessionInvalidated, .serverError, .unsupportedClientMethod:
+        case .closedBeforeInitialize, .closedBeforeThreadStart, .sessionInvalidated, .serverError, .recoverableThreadError, .unsupportedClientMethod:
             suffix = ""
         }
 
@@ -843,6 +1085,13 @@ final class CodexAppServerExecutor {
             summary: "Codex App Server command timed out." + traceBuffer.diagnosticSuffix(),
             status: .failed
         )
+    }
+
+    private func emitProgress(_ event: CodexAppServerTurnProgress, generation: Int) async {
+        guard await selectionGeneration.isCurrent(generation) else {
+            return
+        }
+        progressHandler(event)
     }
 
     private func recordTrace(

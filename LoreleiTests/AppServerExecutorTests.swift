@@ -337,34 +337,252 @@ struct AppServerExecutorTests {
         #expect(resolverCallCount.value == 1)
     }
 
-    @Test func appServerSessionRespawnsWhenCwdChanges() async throws {
-        let firstTransport = FakeCodexAppServerTransport(lines: [
+    @Test func appServerSessionStartsNewThreadWhenCwdChanges() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
             #"{"method":"item/agentMessage/delta","params":{"delta":"First"}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
-        ])
-        let secondTransport = FakeCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-2"}}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#,
+            #"{"id":4,"result":{"thread":{"id":"thread-2"}}}"#,
             #"{"method":"item/agentMessage/delta","params":{"delta":"Second"}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
-        let factory = AppServerTransportFactoryRecorder(transports: [firstTransport, secondTransport])
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
             approvalHandler: { _ in .cancel }
         )
 
-        _ = await executor.runDesktopAction(prompt: "first", cwd: "/Users/example/one")
-        _ = await executor.runDesktopAction(prompt: "second", cwd: "/Users/example/two")
+        let first = await executor.runDesktopAction(prompt: "first", cwd: "/Users/example/one")
+        let didTerminateAfterFirstTurn = await transport.didTerminate
+        let second = await executor.runDesktopAction(prompt: "second", cwd: "/Users/example/two")
 
-        #expect(await factory.callCount == 2)
-        #expect(await firstTransport.didTerminate)
-        let sentMessages = try await secondTransport.sentJSONMessages()
+        #expect(first.status == .succeeded)
+        #expect(second.status == .succeeded)
+        #expect(await factory.callCount == 1)
+        #expect(!didTerminateAfterFirstTurn)
+        #expect(!(await transport.didTerminate))
+        let sentMessages = try await transport.sentJSONMessages()
+        let threadStarts = sentMessages.filter { $0["method"] as? String == "thread/start" }
+        #expect(threadStarts.map { $0["id"] as? Int } == [2, 4])
+        let firstParams = try #require(threadStarts[0]["params"] as? [String: Any])
+        let secondParams = try #require(threadStarts[1]["params"] as? [String: Any])
+        #expect(firstParams["cwd"] as? String == "/Users/example/one")
+        #expect(secondParams["cwd"] as? String == "/Users/example/two")
+    }
+
+    @Test func appServerCanonicalNilTargetStartsThreadAndCallbacksActualID() async throws {
+        let startedThreadIDs = StringRecorder()
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-from-server"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Done"}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let result = await executor.runTurn(
+            prompt: "open TextEdit",
+            target: CodexAppServerThreadTarget(
+                threadID: nil,
+                cwd: "/Users/example",
+                developerInstructions: nil
+            ),
+            dynamicTools: [],
+            onThreadStarted: { threadID in
+                startedThreadIDs.record(threadID)
+            }
+        )
+
+        #expect(result.status == .succeeded)
+        #expect(result.summary == "Done")
+        #expect(startedThreadIDs.values == ["thread-from-server"])
+        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/start", "turn/start"])
+        let sentMessages = try await transport.sentJSONMessages()
         let threadStart = try #require(sentMessages.first { $0["method"] as? String == "thread/start" })
-        let params = try #require(threadStart["params"] as? [String: Any])
-        #expect(params["cwd"] as? String == "/Users/example/two")
+        #expect(threadStart["id"] as? Int == 2)
+    }
+
+    @Test func appServerStoredThreadTargetResumesThenStartsTurn() async throws {
+        let dynamicTool = CodexAppServerDynamicToolSpec(
+            name: "foreground_app",
+            namespace: "lorelei",
+            description: "Bring an app onscreen.",
+            inputSchema: .object(["type": .string("object")])
+        )
+        let startedThreadIDs = StringRecorder()
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-stored"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Resumed"}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let result = await executor.runTurn(
+            prompt: "continue",
+            target: CodexAppServerThreadTarget(
+                threadID: "thread-stored",
+                cwd: "/Users/example",
+                developerInstructions: "Follow app-specific guidance."
+            ),
+            dynamicTools: [dynamicTool],
+            onThreadStarted: { threadID in
+                startedThreadIDs.record(threadID)
+            }
+        )
+
+        #expect(result.status == .succeeded)
+        #expect(result.summary == "Resumed")
+        #expect(startedThreadIDs.values == ["thread-stored"])
+        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/resume", "turn/start"])
+        let sentMessages = try await transport.sentJSONMessages()
+        let resume = try #require(sentMessages.first { $0["method"] as? String == "thread/resume" })
+        #expect(resume["id"] as? Int == 2)
+        let params = try #require(resume["params"] as? [String: Any])
+        #expect(params["threadId"] as? String == "thread-stored")
+        #expect(params["cwd"] as? String == "/Users/example")
+        #expect(params["developerInstructions"] as? String == "Follow app-specific guidance.")
+        let dynamicTools = try #require(params["dynamicTools"] as? [[String: Any]])
+        let tool = try #require(dynamicTools.first)
+        #expect(tool["name"] as? String == "foreground_app")
+        #expect(tool["namespace"] as? String == "lorelei")
+    }
+
+    @Test func appServerLoadConversationReadsUserAndAssistantHistoryInOrder() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":[{"type":"text","text":"open TextEdit"}]},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]},{"id":"turn-2","status":"completed","items":[{"id":"item-3","type":"userMessage","content":[{"type":"text","text":"then Chrome"}]},{"id":"item-4","type":"agentMessage","text":"Opened Chrome."}]}]}}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let entries = try await executor.loadConversation(
+            target: CodexAppServerThreadTarget(
+                threadID: "thread-1",
+                cwd: "/Users/example",
+                developerInstructions: nil
+            )
+        )
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "open TextEdit"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened TextEdit."),
+            CodexPersistedConversationEntry(role: .user, text: "then Chrome"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened Chrome.")
+        ])
+        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/read"])
+        let sentMessages = try await transport.sentJSONMessages()
+        let read = try #require(sentMessages.first { $0["method"] as? String == "thread/read" })
+        #expect(read["id"] as? Int == 2)
+        let params = try #require(read["params"] as? [String: Any])
+        #expect(params["threadId"] as? String == "thread-1")
+        #expect(params["includeTurns"] as? Bool == true)
+    }
+
+    @Test func appServerResumeJSONRPCErrorKeepsConnectionForNewStart() async throws {
+        let startedThreadIDs = StringRecorder()
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"error":{"message":"Thread not found"}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-new"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Recovered"}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { try await factory.next() },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let failed = await executor.runTurn(
+            prompt: "resume missing",
+            target: CodexAppServerThreadTarget(
+                threadID: "thread-missing",
+                cwd: "/Users/example",
+                developerInstructions: nil
+            ),
+            dynamicTools: [],
+            onThreadStarted: { threadID in
+                startedThreadIDs.record(threadID)
+            }
+        )
+        let didTerminateAfterResumeError = await transport.didTerminate
+        let recovered = await executor.runTurn(
+            prompt: "start fresh",
+            target: CodexAppServerThreadTarget(
+                threadID: nil,
+                cwd: "/Users/example",
+                developerInstructions: nil
+            ),
+            dynamicTools: [],
+            onThreadStarted: { threadID in
+                startedThreadIDs.record(threadID)
+            }
+        )
+
+        #expect(failed.status == .failed)
+        #expect(failed.summary.contains("Thread not found"))
+        #expect(startedThreadIDs.values == ["thread-new"])
+        #expect(recovered.status == .succeeded)
+        #expect(recovered.summary == "Recovered")
+        #expect(await factory.callCount == 1)
+        #expect(!didTerminateAfterResumeError)
+        #expect(!(await transport.didTerminate))
+        let sentMessages = try await transport.sentJSONMessages()
+        let resume = try #require(sentMessages.first { $0["method"] as? String == "thread/resume" })
+        let start = try #require(sentMessages.first { $0["method"] as? String == "thread/start" })
+        #expect(resume["id"] as? Int == 2)
+        #expect(start["id"] as? Int == 3)
+    }
+
+    @Test func appServerReadJSONRPCErrorKeepsConnection() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"error":{"message":"Thread read failed"}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Still connected"}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { try await factory.next() },
+            approvalHandler: { _ in .cancel }
+        )
+
+        var loadError: Error?
+        do {
+            _ = try await executor.loadConversation(
+                target: CodexAppServerThreadTarget(
+                    threadID: "thread-1",
+                    cwd: "/Users/example",
+                    developerInstructions: nil
+                )
+            )
+        } catch {
+            loadError = error
+        }
+        let didTerminateAfterReadError = await transport.didTerminate
+        let recovered = await executor.runDesktopAction(prompt: "continue", cwd: "/Users/example")
+
+        #expect(loadError != nil)
+        #expect(loadError?.localizedDescription.contains("Thread read failed") == true)
+        #expect(!didTerminateAfterReadError)
+        #expect(!(await transport.didTerminate))
+        #expect(await factory.callCount == 1)
+        #expect(recovered.status == .succeeded)
+        #expect(recovered.summary == "Still connected")
+        let sentMessages = try await transport.sentJSONMessages()
+        let read = try #require(sentMessages.first { $0["method"] as? String == "thread/read" })
+        #expect(read["id"] as? Int == 2)
     }
 
     @Test func appServerSessionRetriesOnceOnDeadTransport() async throws {
