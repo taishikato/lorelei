@@ -13,8 +13,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     private let store: ConversationHistoryStore
     private var window: NSWindow?
 
-    init(store: ConversationHistoryStore = ConversationHistoryStore()) {
-        self.store = store
+    init(store: ConversationHistoryStore? = nil) {
+        self.store = store ?? ConversationHistoryStore()
         super.init()
     }
 

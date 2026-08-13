@@ -45,7 +45,7 @@ enum AXAccessibilityWaker {
               CFGetTypeID(focusedObject) == AXUIElementGetTypeID() else {
             return (nil, status)
         }
-        return (focusedObject as! AXUIElement, status)
+        return (unsafeBitCast(focusedObject, to: AXUIElement.self), status)
     }
 
     static func focusedElementWakingIfNeeded(

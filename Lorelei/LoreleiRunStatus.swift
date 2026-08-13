@@ -7,7 +7,7 @@
 
 import Foundation
 
-enum LoreleiRunStatus: Equatable, Sendable {
+nonisolated enum LoreleiRunStatus: Equatable, Sendable {
     case idle
     case listening
     case transcribing
@@ -16,7 +16,7 @@ enum LoreleiRunStatus: Equatable, Sendable {
     case finished(success: Bool)
 }
 
-enum CodexAppServerTurnProgress: Equatable, Sendable {
+nonisolated enum CodexAppServerTurnProgress: Equatable, Sendable {
     case turnStarted(threadID: String, turnID: String)
     case turnEnded
     case steerFailed(requestID: Int, message: String)

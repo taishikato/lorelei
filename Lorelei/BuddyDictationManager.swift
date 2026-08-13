@@ -404,8 +404,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     init(
         audioInputDeviceStore: AudioInputDeviceStore,
-        transcriptionProvider: any BuddyTranscriptionProvider = BuddyTranscriptionProviderFactory.makeDefaultProvider()
+        transcriptionProvider: (any BuddyTranscriptionProvider)? = nil
     ) {
+        let transcriptionProvider = transcriptionProvider ?? BuddyTranscriptionProviderFactory.makeDefaultProvider()
         self.transcriptionProvider = transcriptionProvider
         self.audioInputDeviceStore = audioInputDeviceStore
         self.transcriptionProviderDisplayName = transcriptionProvider.displayName

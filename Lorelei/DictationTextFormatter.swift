@@ -37,12 +37,12 @@ final class DictationTextFormatter: DictationTextFormatting {
         workingDirectoryProvider: @escaping () -> String = {
             DictationTextFormatter.codexAppServerWorkingDirectory()
         },
-        makeExecutor: @escaping () -> CodexAppServerExecutor = {
-            DictationTextFormatter.makeDedicatedExecutor()
-        }
+        makeExecutor: (() -> CodexAppServerExecutor)? = nil
     ) {
         self.workingDirectoryProvider = workingDirectoryProvider
-        self.makeExecutor = makeExecutor
+        self.makeExecutor = makeExecutor ?? {
+            DictationTextFormatter.makeDedicatedExecutor()
+        }
     }
 
     func prewarm() {
@@ -232,7 +232,7 @@ final class DictationTextFormatter: DictationTextFormatting {
         return fileManager.homeDirectoryForCurrentUser.path
     }
 
-    nonisolated static func makeDedicatedExecutor(
+    static func makeDedicatedExecutor(
         turnTimeoutSeconds: TimeInterval = 10,
         timeoutSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))

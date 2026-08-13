@@ -9,19 +9,19 @@ import Combine
 import CoreAudio
 import Foundation
 
-struct AudioInputDevice: Identifiable, Equatable {
+nonisolated struct AudioInputDevice: Identifiable, Equatable {
     let id: String
     let name: String
 }
 
-protocol AudioInputDeviceEnumerating {
+nonisolated protocol AudioInputDeviceEnumerating {
     func availableInputDevices() -> [AudioInputDevice]
     func defaultInputDeviceUID() -> String?
     func defaultInputDeviceID() -> AudioDeviceID?
     func deviceID(for uid: String) -> AudioDeviceID?
 }
 
-struct CoreAudioInputDeviceEnumerator: AudioInputDeviceEnumerating {
+nonisolated struct CoreAudioInputDeviceEnumerator: AudioInputDeviceEnumerating {
     func availableInputDevices() -> [AudioInputDevice] {
         allDeviceIDs().compactMap { deviceID in
             guard inputChannelCount(for: deviceID) > 0,
@@ -157,8 +157,8 @@ struct CoreAudioInputDeviceEnumerator: AudioInputDeviceEnumerating {
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        var value: CFString = "" as CFString
-        var dataSize = UInt32(MemoryLayout<CFString>.size)
+        var value: Unmanaged<CFString>?
+        var dataSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         let status = AudioObjectGetPropertyData(
             deviceID,
             &address,
@@ -168,11 +168,11 @@ struct CoreAudioInputDeviceEnumerator: AudioInputDeviceEnumerating {
             &value
         )
 
-        guard status == noErr else {
+        guard status == noErr, let value else {
             return nil
         }
 
-        return value as String
+        return value.takeRetainedValue() as String
     }
 }
 

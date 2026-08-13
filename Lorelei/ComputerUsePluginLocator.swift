@@ -11,14 +11,14 @@
 
 import Foundation
 
-struct ComputerUsePluginInstallation: Equatable, Sendable {
+nonisolated struct ComputerUsePluginInstallation: Equatable, Sendable {
     let version: String
     let pluginRootPath: String
     let mcpBinaryPath: String
     let skillPath: String
 }
 
-enum ComputerUsePluginLocator {
+nonisolated enum ComputerUsePluginLocator {
     static let skillName = "computer-use"
 
     private static let mcpBinaryRelativePath =
