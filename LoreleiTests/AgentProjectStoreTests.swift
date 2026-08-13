@@ -1,0 +1,631 @@
+//
+//  AgentProjectStoreTests.swift
+//  LoreleiTests
+//
+//  Isolated persistence tests for Agent, Project, and ProjectSession metadata.
+//
+
+import Foundation
+import Testing
+@testable import Lorelei
+
+@MainActor
+struct AgentProjectStoreTests {
+    @Test func emptyStoreCreatesBuiltInLoreleiAndGeneralSession() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.selectedProjectID == nil)
+        #expect(store.selectedSession?.agentID == store.selectedAgentID)
+    }
+
+    @Test func sameAgentAndProjectResolveOneStableSession() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let first = try #require(try store.select(agentID: agent.id, projectID: project.id))
+        let second = try #require(try store.select(agentID: agent.id, projectID: project.id))
+        #expect(first.id == second.id)
+    }
+
+    @Test func persistedSnapshotRoundTripsAtomically() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let projectDirectory = root.appending(path: "campaign", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+        let project = try store.addProject(name: "Campaign", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: agent.id, projectID: project.id))
+        try store.setThreadID("thread-42", for: session.id)
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        #expect(reloaded.snapshot.schemaVersion == 1)
+        #expect(reloaded.activeAgents.map(\.name) == ["Lorelei", "Marketing Bot"])
+        #expect(reloaded.activeProjects.map(\.name) == ["Campaign"])
+        #expect(reloaded.selectedAgentID == agent.id)
+        #expect(reloaded.selectedProjectID == project.id)
+        #expect(reloaded.selectedSession?.id == session.id)
+        #expect(reloaded.selectedSession?.threadID == "thread-42")
+        #expect(reloaded.selectedSession?.agentID == agent.id)
+        #expect(reloaded.selectedSession?.projectID == project.id)
+
+        let leftoverTemps = try FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.contains(".tmp") }
+        #expect(leftoverTemps.isEmpty)
+    }
+
+    @Test func persistedSnapshotUsesSchemaVersion1() throws {
+        let storageURL = try makeTemporaryDirectory().appending(path: "agents.json")
+        _ = try AgentProjectStore(storageURL: storageURL)
+
+        let data = try Data(contentsOf: storageURL)
+        let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        #expect(root["schemaVersion"] as? Int == 1)
+    }
+
+    @Test func duplicateStandardizedDirectoryIsRejected() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        _ = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+
+        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
+            try store.addProject(name: "Copy", directoryURL: projectDirectory)
+        }
+        #expect(store.activeProjects.map(\.name) == ["Lorelei"])
+    }
+
+    @Test func duplicateDirectoryWithRelativeComponentsIsRejected() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        _ = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+
+        let aliasedDirectory = root.appending(path: "project/../project", directoryHint: .isDirectory)
+        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
+            try store.addProject(name: "Alias", directoryURL: aliasedDirectory)
+        }
+    }
+
+    @Test func archivedProjectDirectoryStillRejectsDuplicates() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        try store.archiveProject(id: project.id)
+
+        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
+            try store.addProject(name: "Replacement", directoryURL: projectDirectory)
+        }
+    }
+
+    @Test func pathsAreStoredInStandardizedForm() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "nested/../project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
+
+        let expectedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(project.directoryPath == expectedPath)
+        #expect(store.activeProjects[0].directoryPath == expectedPath)
+        #expect(!project.directoryPath.contains(".."))
+    }
+
+    @Test func selectUnknownAgentRejectsReferentialIntegrity() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+        let unknownID = UUID()
+
+        #expect(throws: AgentProjectStoreError.agentNotFound(unknownID)) {
+            try store.select(agentID: unknownID, projectID: nil)
+        }
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.selectedSession?.agentID == store.selectedAgentID)
+    }
+
+    @Test func selectUnknownProjectRejectsReferentialIntegrity() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+        let unknownProjectID = UUID()
+
+        #expect(throws: AgentProjectStoreError.projectNotFound(unknownProjectID)) {
+            try store.select(agentID: store.selectedAgentID, projectID: unknownProjectID)
+        }
+        #expect(store.selectedProjectID == nil)
+    }
+
+    @Test func archiveAgentHidesRecordsButKeepsSessionMetadata() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: agent.id, projectID: project.id))
+        try store.setThreadID("thread-keep", for: session.id)
+
+        try store.archiveAgent(id: agent.id)
+
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.snapshot.agents.contains { $0.id == agent.id && $0.isArchived })
+        #expect(store.snapshot.sessions.contains { $0.id == session.id && $0.threadID == "thread-keep" })
+        #expect(store.selectedAgentID != agent.id)
+        #expect(store.selectedSession?.agentID == store.selectedAgentID)
+        #expect(store.selectedSession?.threadID != "thread-keep")
+    }
+
+    @Test func archiveProjectRemovesFromSelectionButKeepsSessionMetadata() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+        try store.setThreadID("thread-project", for: session.id)
+
+        try store.archiveProject(id: project.id)
+
+        #expect(store.activeProjects.isEmpty)
+        #expect(store.snapshot.projects.contains { $0.id == project.id && $0.isArchived })
+        #expect(store.snapshot.sessions.contains { $0.id == session.id && $0.threadID == "thread-project" })
+        #expect(store.selectedProjectID == nil)
+        #expect(store.selectedSession?.projectID == nil)
+        #expect(store.selectedSession?.id != session.id)
+    }
+
+    @Test func cannotArchiveTheLastActiveAgent() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+        let loreleiID = store.selectedAgentID
+
+        #expect(throws: AgentProjectStoreError.cannotArchiveLastActiveAgent) {
+            try store.archiveAgent(id: loreleiID)
+        }
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.selectedAgentID == loreleiID)
+    }
+
+    @Test func setThreadIDReplacesExistingThreadID() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: agent.id, projectID: project.id))
+
+        try store.setThreadID("thread-1", for: session.id)
+        #expect(store.selectedSession?.threadID == "thread-1")
+        try store.setThreadID("thread-2", for: session.id)
+        #expect(store.selectedSession?.id == session.id)
+        #expect(store.selectedSession?.threadID == "thread-2")
+    }
+
+    @Test func createAgentCreatesAGeneralSession() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+
+        #expect(store.snapshot.sessions.contains { $0.agentID == agent.id && $0.projectID == nil })
+    }
+
+    @Test func emptyAgentNameIsRejected() throws {
+        let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
+
+        #expect(throws: AgentProjectStoreError.emptyName) {
+            try store.createAgent(name: "   ", title: "Marketing", instructions: "Own market research.")
+        }
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+    }
+
+    @Test func updateAgentPersistsTrimmedFields() throws {
+        let storageURL = try makeTemporaryDirectory().appending(path: "agents.json")
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let agent = try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+
+        let updated = try store.updateAgent(
+            id: agent.id,
+            name: "  Growth Bot ",
+            title: " Growth ",
+            instructions: "Find new channels."
+        )
+        #expect(updated.name == "Growth Bot")
+        #expect(updated.title == "Growth")
+        #expect(updated.instructions == "Find new channels.")
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        let reloadedAgent = try #require(reloaded.snapshot.agents.first { $0.id == agent.id })
+        #expect(reloadedAgent.name == "Growth Bot")
+        #expect(reloadedAgent.title == "Growth")
+        #expect(reloadedAgent.instructions == "Find new channels.")
+    }
+
+    @Test func updateProjectRenamesWithoutChangingPath() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+
+        let updated = try store.updateProject(id: project.id, name: " Desktop ")
+        #expect(updated.name == "Desktop")
+        #expect(updated.directoryPath == project.directoryPath)
+    }
+
+    @Test func repairProjectDirectoryUpdatesStandardizedPath() throws {
+        let root = try makeTemporaryDirectory()
+        let originalDirectory = root.appending(path: "old", directoryHint: .isDirectory)
+        let repairedDirectory = root.appending(path: "new/../moved", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: originalDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: repairedDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: originalDirectory)
+
+        let repaired = try store.repairProjectDirectory(id: project.id, directoryURL: repairedDirectory)
+        let expectedPath = repairedDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(repaired.directoryPath == expectedPath)
+        #expect(store.activeProjects[0].directoryPath == expectedPath)
+    }
+
+    @Test func repairProjectDirectoryRejectsDuplicatePath() throws {
+        let root = try makeTemporaryDirectory()
+        let firstDirectory = root.appending(path: "first", directoryHint: .isDirectory)
+        let secondDirectory = root.appending(path: "second", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: firstDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: secondDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        _ = try store.addProject(name: "First", directoryURL: firstDirectory)
+        let second = try store.addProject(name: "Second", directoryURL: secondDirectory)
+
+        let standardizedPath = firstDirectory.standardizedFileURL.path(percentEncoded: false)
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
+            try store.repairProjectDirectory(id: second.id, directoryURL: firstDirectory)
+        }
+        #expect(store.snapshot.projects.first { $0.id == second.id }?.directoryPath
+            == secondDirectory.standardizedFileURL.path(percentEncoded: false))
+    }
+
+    @Test func corruptFileIsPreservedAndReplacedWithDefaults() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let garbage = Data("this is not json {".utf8)
+        try garbage.write(to: storageURL, options: .atomic)
+
+        let store = try AgentProjectStore(storageURL: storageURL)
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.selectedProjectID == nil)
+
+        let corruptFiles = try corruptSiblings(of: storageURL)
+        #expect(corruptFiles.count == 1)
+        #expect(try Data(contentsOf: corruptFiles[0]) == garbage)
+
+        let reloaded = try Data(contentsOf: storageURL)
+        let decoded = try JSONSerialization.jsonObject(with: reloaded) as? [String: Any]
+        #expect(decoded?["schemaVersion"] as? Int == 1)
+    }
+
+    @Test func invalidDecodedSnapshotIsPreservedAsCorrupt() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let missingAgentID = UUID()
+        let loreleiID = UUID()
+        let now = ISO8601DateFormatter().string(from: Date())
+        let invalidJSON = """
+        {
+          "schemaVersion": 1,
+          "agents": [
+            {
+              "id": "\(loreleiID.uuidString)",
+              "name": "Lorelei",
+              "title": "",
+              "instructions": "",
+              "createdAt": "\(now)",
+              "updatedAt": "\(now)",
+              "appearanceSeed": 1,
+              "isArchived": false
+            }
+          ],
+          "projects": [],
+          "sessions": [
+            {
+              "id": "\(UUID().uuidString)",
+              "agentID": "\(missingAgentID.uuidString)",
+              "projectID": null,
+              "threadID": null,
+              "createdAt": "\(now)",
+              "updatedAt": "\(now)",
+              "lastUsedAt": "\(now)"
+            }
+          ],
+          "selectedAgentID": "\(loreleiID.uuidString)",
+          "selectedProjectID": null
+        }
+        """
+        let originalBytes = Data(invalidJSON.utf8)
+        try originalBytes.write(to: storageURL, options: .atomic)
+
+        let store = try AgentProjectStore(storageURL: storageURL)
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.snapshot.sessions.allSatisfy { $0.agentID != missingAgentID })
+
+        let corruptFiles = try corruptSiblings(of: storageURL)
+        #expect(corruptFiles.count == 1)
+        #expect(try Data(contentsOf: corruptFiles[0]) == originalBytes)
+    }
+
+    @Test func writeFailureKeepsPreviousInMemorySnapshot() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        _ = try AgentProjectStore(storageURL: storageURL)
+
+        let store = try AgentProjectStore(
+            storageURL: storageURL,
+            persistence: testPersistence(
+                persistAtomically: { _, _ in throw PersistenceFailure() }
+            )
+        )
+        let originalAgentID = store.selectedAgentID
+        let originalSnapshot = store.snapshot
+
+        #expect(throws: AgentProjectStoreError.writeFailed) {
+            try store.createAgent(name: "Marketing Bot", title: "Marketing", instructions: "Own market research.")
+        }
+        #expect(store.snapshot == originalSnapshot)
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.selectedAgentID == originalAgentID)
+    }
+
+    @Test func migrationPersistenceFailureLeavesWorkspaceMigrationMarkerUnconsumed() throws {
+        let root = try makeTemporaryDirectory()
+        let workspace = root.appending(path: "OldProject", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let workspaceStore = WorkspaceSettingsStore(defaults: defaults)
+        workspaceStore.selectedWorkspacePath = workspace.path
+
+        #expect(throws: AgentProjectStoreError.writeFailed) {
+            try AgentProjectStore(
+                storageURL: root.appending(path: "agents.json"),
+                workspaceSettingsStore: workspaceStore,
+                persistence: testPersistence(
+                    persistAtomically: { _, _ in throw PersistenceFailure() }
+                )
+            )
+        }
+        #expect(workspaceStore.peekSelectedWorkspacePathForMigration() == workspace.path)
+    }
+
+    @Test func corruptPreservationFailureThrowsAndLeavesOriginalUnchanged() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let garbage = Data("this is not json {".utf8)
+        try garbage.write(to: storageURL, options: .atomic)
+
+        #expect(throws: AgentProjectStoreError.corruptBackupFailed) {
+            try AgentProjectStore(
+                storageURL: storageURL,
+                persistence: testPersistence(
+                    preserveCorruptOriginal: { _ in throw PersistenceFailure() }
+                )
+            )
+        }
+        #expect(try Data(contentsOf: storageURL) == garbage)
+        #expect(try corruptSiblings(of: storageURL).isEmpty)
+    }
+
+    @Test func legacyAgentsJSONTmpSentinelDoesNotInterfereWithLivePersistence() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let sentinelURL = root.appending(path: "agents.json.tmp")
+        let sentinel = Data("legacy-tmp-sentinel".utf8)
+        try sentinel.write(to: sentinelURL, options: .atomic)
+
+        let store = try AgentProjectStore(storageURL: storageURL)
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(try Data(contentsOf: sentinelURL) == sentinel)
+
+        let leftoverTemps = try FileManager.default.contentsOfDirectory(
+            at: root,
+            includingPropertiesForKeys: nil
+        ).filter { $0.lastPathComponent.contains(".tmp") }
+        #expect(leftoverTemps.map(\.lastPathComponent) == ["agents.json.tmp"])
+    }
+
+    @Test func migratesOldWorkspaceSelectionIntoBuiltInAgentProject() throws {
+        let root = try makeTemporaryDirectory()
+        let workspace = root.appending(path: "OldProject", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+
+        let workspaceStore = WorkspaceSettingsStore(defaults: defaults)
+        workspaceStore.selectedWorkspacePath = workspace.path
+
+        let storageURL = root.appending(path: "agents.json")
+        let store = try AgentProjectStore(
+            storageURL: storageURL,
+            workspaceSettingsStore: workspaceStore
+        )
+
+        #expect(store.activeAgents.map(\.name) == ["Lorelei"])
+        #expect(store.activeProjects.count == 1)
+        let migrated = try #require(store.activeProjects.first)
+        #expect(migrated.directoryPath == workspace.standardizedFileURL.path(percentEncoded: false))
+        #expect(migrated.name == "OldProject")
+        #expect(store.selectedProjectID == migrated.id)
+        #expect(store.selectedSession?.agentID == store.selectedAgentID)
+        #expect(store.selectedSession?.projectID == migrated.id)
+        #expect(workspaceStore.selectedWorkspacePath == workspace.path)
+
+        let reloaded = try AgentProjectStore(
+            storageURL: storageURL,
+            workspaceSettingsStore: workspaceStore
+        )
+        #expect(reloaded.activeProjects.count == 1)
+        #expect(reloaded.activeProjects[0].id == migrated.id)
+        #expect(reloaded.selectedProjectID == migrated.id)
+
+        let secondRoot = try makeTemporaryDirectory()
+        let secondStore = try AgentProjectStore(
+            storageURL: secondRoot.appending(path: "agents.json"),
+            workspaceSettingsStore: workspaceStore
+        )
+        #expect(secondStore.activeProjects.isEmpty)
+        #expect(secondStore.selectedProjectID == nil)
+    }
+
+    @Test func workspaceMigrationIsSkippedWhenNoSelectionExists() throws {
+        let (defaults, suiteName) = makeIsolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let workspaceStore = WorkspaceSettingsStore(defaults: defaults)
+
+        let store = try AgentProjectStore(
+            storageURL: makeTemporaryDirectory().appending(path: "agents.json"),
+            workspaceSettingsStore: workspaceStore
+        )
+        #expect(store.activeProjects.isEmpty)
+        #expect(store.selectedProjectID == nil)
+        #expect(workspaceStore.peekSelectedWorkspacePathForMigration() == nil)
+    }
+
+    @Test func selectUpdatesProjectLastOpenedTimestamp() async throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let originalOpenedAt = project.lastOpenedAt
+
+        try await Task.sleep(for: .milliseconds(20))
+        _ = try store.select(agentID: store.selectedAgentID, projectID: project.id)
+
+        let updated = try #require(store.snapshot.projects.first { $0.id == project.id })
+        #expect(updated.lastOpenedAt > originalOpenedAt)
+    }
+
+    @Test func setThreadIDTrimsWhitespaceAndRejectsBlank() throws {
+        let root = try makeTemporaryDirectory()
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+
+        try store.setThreadID("  thread-42\n", for: session.id)
+        #expect(store.selectedSession?.threadID == "thread-42")
+
+        #expect(throws: AgentProjectStoreError.emptyThreadID) {
+            try store.setThreadID(" \n ", for: session.id)
+        }
+        #expect(store.selectedSession?.threadID == "thread-42")
+    }
+
+    @Test func decodedBlankAndWhitespaceNamesAreCorrupt() throws {
+        try assertMutatedSnapshotIsCorrupt { $0["agents"] = mutatedRecords($0["agents"], field: "name", value: "") }
+        try assertMutatedSnapshotIsCorrupt { $0["agents"] = mutatedRecords($0["agents"], field: "name", value: "  Lorelei  ") }
+        try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "name", value: "") }
+        try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "name", value: "  Project  ") }
+    }
+
+    @Test func decodedRelativeBlankAndNonstandardProjectPathsAreCorrupt() throws {
+        try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "directoryPath", value: "relative/path") }
+        try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "directoryPath", value: "") }
+        try assertMutatedSnapshotIsCorrupt { root in
+            var projects = try #require(root["projects"] as? [[String: Any]])
+            let current = try #require(projects[0]["directoryPath"] as? String)
+            projects[0]["directoryPath"] = current + "/."
+            root["projects"] = projects
+        }
+    }
+
+    @Test func decodedBlankAndUntrimmedThreadIDsAreCorrupt() throws {
+        try assertMutatedSnapshotIsCorrupt { $0["sessions"] = mutatedRecords($0["sessions"], field: "threadID", value: "") }
+        try assertMutatedSnapshotIsCorrupt { root in
+            var sessions = try #require(root["sessions"] as? [[String: Any]])
+            let index = try #require(sessions.firstIndex { ($0["threadID"] as? String) == "thread-1" })
+            sessions[index]["threadID"] = "  thread-1  "
+            root["sessions"] = sessions
+        }
+    }
+}
+
+private struct PersistenceFailure: Error {}
+
+private func testPersistence(
+    dataIfExists: ((URL) throws -> Data?)? = nil,
+    persistAtomically: ((Data, URL) throws -> Void)? = nil,
+    preserveCorruptOriginal: ((URL) throws -> Void)? = nil
+) -> AgentProjectPersistence {
+    let live = AgentProjectPersistence.live
+    return AgentProjectPersistence(
+        dataIfExists: dataIfExists ?? live.dataIfExists,
+        persistAtomically: persistAtomically ?? live.persistAtomically,
+        preserveCorruptOriginal: preserveCorruptOriginal ?? live.preserveCorruptOriginal
+    )
+}
+
+private func makeIsolatedDefaults() -> (UserDefaults, String) {
+    let suiteName = "AgentProjectStoreTests.\(UUID().uuidString)"
+    let defaults = UserDefaults(suiteName: suiteName)!
+    defaults.removePersistentDomain(forName: suiteName)
+    return (defaults, suiteName)
+}
+
+private func corruptSiblings(of storageURL: URL) throws -> [URL] {
+    let prefix = storageURL.lastPathComponent + ".corrupt-"
+    return try FileManager.default.contentsOfDirectory(
+        at: storageURL.deletingLastPathComponent(),
+        includingPropertiesForKeys: nil
+    ).filter { $0.lastPathComponent.hasPrefix(prefix) }
+}
+
+private func mutatedRecords(_ value: Any?, field: String, value newValue: Any, index: Int = 0) -> [[String: Any]] {
+    var records = value as! [[String: Any]]
+    records[index][field] = newValue
+    return records
+}
+
+private func writeMutatedSnapshotJSON(
+    at storageURL: URL,
+    mutate: (inout [String: Any]) throws -> Void
+) throws -> Data {
+    var root = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: storageURL)) as? [String: Any])
+    try mutate(&root)
+    let data = try JSONSerialization.data(withJSONObject: root)
+    try data.write(to: storageURL, options: .atomic)
+    return data
+}
+
+@MainActor
+private func assertMutatedSnapshotIsCorrupt(
+    mutate: (inout [String: Any]) throws -> Void
+) throws {
+    let root = try makeTemporaryDirectory()
+    let storageURL = root.appending(path: "agents.json")
+    let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+    try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+    let store = try AgentProjectStore(storageURL: storageURL)
+    let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
+    let session = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+    try store.setThreadID("thread-1", for: session.id)
+
+    let originalBytes = try writeMutatedSnapshotJSON(at: storageURL, mutate: mutate)
+    let reloaded = try AgentProjectStore(storageURL: storageURL)
+    #expect(reloaded.activeAgents.map(\.name) == ["Lorelei"])
+    #expect(reloaded.activeProjects.isEmpty)
+
+    let corruptFiles = try corruptSiblings(of: storageURL)
+    #expect(corruptFiles.count == 1)
+    #expect(try Data(contentsOf: corruptFiles[0]) == originalBytes)
+}

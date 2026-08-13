@@ -17,6 +17,8 @@ enum WorkspaceSelectionStatus: Equatable {
 @MainActor
 final class WorkspaceSettingsStore: ObservableObject {
     static let selectedWorkspacePathDefaultsKey = "selectedWorkspacePath"
+    static let selectedWorkspacePathMigrationConsumedDefaultsKey =
+        "selectedWorkspacePathConsumedForAgentProjectMigration"
 
     private let defaults: UserDefaults
 
@@ -58,5 +60,22 @@ final class WorkspaceSettingsStore: ObservableObject {
 
     func clearSelectedWorkspacePath() {
         selectedWorkspacePath = nil
+    }
+
+    /// Returns the persisted workspace path if it has not been migrated yet.
+    /// Does not write defaults. The selected path itself is left in place for the existing workspace UI.
+    func peekSelectedWorkspacePathForMigration() -> String? {
+        let consumedKey = Self.selectedWorkspacePathMigrationConsumedDefaultsKey
+        if defaults.bool(forKey: consumedKey) {
+            return nil
+        }
+        guard let selectedWorkspacePath, !selectedWorkspacePath.isEmpty else {
+            return nil
+        }
+        return selectedWorkspacePath
+    }
+
+    func markSelectedWorkspacePathMigrationConsumed() {
+        defaults.set(true, forKey: Self.selectedWorkspacePathMigrationConsumedDefaultsKey)
     }
 }
