@@ -81,6 +81,14 @@ struct ConversationLog: Equatable, Sendable {
         currentAssistantEntryID = nil
     }
 
+    mutating func replaceWithRestoredEntries(_ restored: [(role: ConversationEntry.Role, text: String)]) {
+        removeAll()
+        for entry in restored {
+            append(role: entry.role, text: entry.text)
+        }
+        closeAssistantEntry()
+    }
+
     private mutating func cap() {
         guard entries.count > maximumEntries else { return }
         entries.removeFirst(entries.count - maximumEntries)

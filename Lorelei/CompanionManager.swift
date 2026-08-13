@@ -94,6 +94,12 @@ struct CompanionResponseTaskTracker {
     }
 }
 
+enum CompanionSessionSelectionError: Equatable {
+    case projectDirectoryUnavailable(path: String)
+    case conversationUnavailable
+    case selectionUnavailable
+}
+
 @MainActor
 final class CompanionManager: ObservableObject {
     @Published private(set) var voiceState: CompanionVoiceState = .idle
@@ -111,11 +117,15 @@ final class CompanionManager: ObservableObject {
     @Published private(set) var conversation = ConversationLog()
     var conversationLog: [ConversationEntry] { conversation.entries }
     @Published private(set) var currentActivity: String?
+    @Published private(set) var isSelectionLoading = false
+    @Published private(set) var selectionError: CompanionSessionSelectionError?
 
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager: any OverlayWindowManaging
     let workspaceSettingsStore: WorkspaceSettingsStore
+    let agentProjectStore: AgentProjectStore
+    private let agentProjectSessionController: AgentProjectSessionController
     private let commandRouter = LoreleiCommandRouter()
     private let workspaceCommandExecutor = WorkspaceCommandExecutor()
     private let codexAppServerDesktopActionRunner: CodexAppServerDesktopActionRunner?
@@ -142,6 +152,8 @@ final class CompanionManager: ObservableObject {
     /// The currently running AI response task, if any. Cancelled when the user
     /// speaks again so a new response can begin immediately.
     private var currentResponseTask: Task<Void, Never>?
+    private var currentSelectionToken = UUID()
+    private var activeTurnSelectionToken: UUID?
 
     private var shortcutTransitionCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
@@ -198,9 +210,30 @@ final class CompanionManager: ObservableObject {
         responseTaskTracker.currentTaskID
     }
 
+    var selectedAgent: AgentRecord? {
+        agentProjectStore.snapshot.agents.first { agent in
+            agent.id == agentProjectStore.selectedAgentID
+        }
+    }
+
+    var selectedProject: ProjectRecord? {
+        guard let projectID = agentProjectStore.selectedProjectID else {
+            return nil
+        }
+        return agentProjectStore.snapshot.projects.first { project in
+            project.id == projectID
+        }
+    }
+
+    var selectedSession: ProjectSessionRecord? {
+        agentProjectStore.selectedSession
+    }
+
     init(
         speechOutput: SpeechOutputing? = nil,
         workspaceSettingsStore: WorkspaceSettingsStore? = nil,
+        agentProjectStore: AgentProjectStore? = nil,
+        agentProjectSessionController: AgentProjectSessionController? = nil,
         codexAppServerDesktopActionRunner: CodexAppServerDesktopActionRunner? = nil,
         codexAppServerTransportFactory: CodexAppServerTransportFactory? = nil,
         computerUseInstallationOverride: ComputerUsePluginInstallation?? = nil,
@@ -217,7 +250,18 @@ final class CompanionManager: ObservableObject {
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
         self.audioFeedback = audioFeedback ?? BuddyAudioFeedback(speechOutput: resolvedSpeechOutput)
-        self.workspaceSettingsStore = workspaceSettingsStore ?? WorkspaceSettingsStore()
+        let resolvedWorkspaceSettingsStore = workspaceSettingsStore ?? WorkspaceSettingsStore()
+        self.workspaceSettingsStore = resolvedWorkspaceSettingsStore
+        let resolvedAgentProjectStore = agentProjectStore ?? AgentProjectStore.makeLive(
+            workspaceSettingsStore: resolvedWorkspaceSettingsStore
+        )
+        self.agentProjectStore = resolvedAgentProjectStore
+        self.agentProjectSessionController = agentProjectSessionController ?? AgentProjectSessionController(
+            store: resolvedAgentProjectStore,
+            generalWorkingDirectory: {
+                Self.resolvedCodexAppServerWorkingDirectory(from: resolvedWorkspaceSettingsStore)
+            }
+        )
         self.codexAppServerDesktopActionRunner = codexAppServerDesktopActionRunner
         self.codexAppServerTransportFactory = codexAppServerTransportFactory
         self.computerUseInstallationOverride = computerUseInstallationOverride
@@ -258,6 +302,7 @@ final class CompanionManager: ObservableObject {
         bindVoiceStateObservation()
         bindAudioPowerLevel()
         bindShortcutTransitions()
+        restoreSelectedConversation()
     }
 
     func updateLatestResultSummary(_ summary: String?) {
@@ -658,24 +703,50 @@ final class CompanionManager: ObservableObject {
     }
 
     func startNewChatSession() {
-        currentResponseTask?.cancel()
-        currentResponseTask = nil
-        _ = resolvePendingCodexAppServerApproval(.cancel)
-        runStatusIdleReturnTask?.cancel()
-        runStatusIdleReturnTask = nil
-        cancelTranscribingWatchdog()
-        activeTurn = nil
-        outstandingSteerTranscripts.removeAll()
-        conversation.removeAll()
-        streamText = ""
-        currentActivity = nil
-        latestResultSummary = nil
-        runStatus = .idle
-        LoreleiAnalytics.capture(.newChatStarted)
-        recordDebugEvent("New chat started")
+        createFreshSelectedSession()
+    }
 
+    func selectSession(agentID: UUID, projectID: UUID?) {
+        do {
+            _ = try agentProjectStore.select(agentID: agentID, projectID: projectID)
+        } catch {
+            selectionError = .selectionUnavailable
+            recordDebugEvent("Session selection failed")
+            return
+        }
+        beginSelectionEpoch()
+        let abandonedWork = abandonCurrentWorkForSelectionChange()
+        clearVisibleConversation()
+        selectionError = nil
         Task { @MainActor in
-            await invalidateLiveCodexAppServerSessionWhenReady()
+            await settleAbandonedWork(abandonedWork)
+            await restoreSelectedConversationNow()
+        }
+    }
+
+    func restoreSelectedConversation() {
+        let restoreToken = currentSelectionToken
+        Task { @MainActor in
+            guard restoreToken == currentSelectionToken else { return }
+            await restoreSelectedConversationNow()
+        }
+    }
+
+    func createFreshSelectedSession() {
+        beginSelectionEpoch()
+        let abandonedWork = abandonCurrentWorkForSelectionChange()
+        clearVisibleConversation()
+        selectionError = nil
+        do {
+            try agentProjectStore.clearSelectedSessionThreadID()
+        } catch {
+            selectionError = .selectionUnavailable
+            recordDebugEvent("New session failed to clear the selected thread")
+        }
+        LoreleiAnalytics.capture(.newChatStarted)
+        recordDebugEvent("New session started")
+        Task { @MainActor in
+            await settleAbandonedWork(abandonedWork)
         }
     }
 
@@ -725,7 +796,13 @@ final class CompanionManager: ObservableObject {
         activeTurn = nil
         outstandingSteerTranscripts.removeAll()
         cancelPendingCodexAppServerApprovalForStop()
-        finishRun(with: WorkspaceCommandResult(summary: "Stopped.", status: .failed))
+        if let taskID = responseTaskTracker.currentTaskID {
+            finishRun(
+                with: WorkspaceCommandResult(summary: "Stopped.", status: .failed),
+                taskID: taskID,
+                selectionToken: currentSelectionToken
+            )
+        }
     }
 
 #if DEBUG
@@ -757,6 +834,7 @@ final class CompanionManager: ObservableObject {
            let liveCodexAppServerTransport,
            let codexAppServerExecutor {
             Task { @MainActor in
+                let selectionToken = self.currentSelectionToken
                 let requestID = await codexAppServerExecutor.reserveSteerRequestID()
                 outstandingSteerTranscripts[requestID] = transcript
                 do {
@@ -767,6 +845,7 @@ final class CompanionManager: ObservableObject {
                         prompt: transcript,
                         transport: liveCodexAppServerTransport
                     )
+                    guard isCurrentSelection(selectionToken) else { return }
                     conversation.append(role: .user, text: "↪ \(transcript)")
                     recordHistory(role: "user", text: transcript)
                     LoreleiAnalytics.capture(.steerSent)
@@ -789,6 +868,7 @@ final class CompanionManager: ObservableObject {
                     outstandingSteerTranscripts.removeValue(forKey: requestID)
                     LoreleiAnalytics.capture(.steerFailed)
                     recordDebugEvent("Steer failed - starting a new turn")
+                    guard isCurrentSelection(selectionToken) else { return }
                     routeFinalTranscriptAsNewTurn(transcript, appendUserEntry: appendUserEntry)
                 }
             }
@@ -815,42 +895,56 @@ final class CompanionManager: ObservableObject {
         let action = commandRouter.route(transcript)
         recordDebugEvent("Route: \(action.debugLabel)")
         let taskID = responseTaskTracker.begin()
+        let selectionToken = currentSelectionToken
+        activeTurnSelectionToken = selectionToken
 
         currentResponseTask = Task { @MainActor in
-            defer { finishResponseTaskIfCurrent(taskID) }
+            defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
             voiceState = .processing
 
             if case let .unsupported(message) = action {
-                finishRun(with: WorkspaceCommandResult(summary: message, status: .failed))
+                finishRun(
+                    with: WorkspaceCommandResult(summary: message, status: .failed),
+                    taskID: taskID,
+                    selectionToken: selectionToken
+                )
                 return
             }
 
-            beginRunStatus()
+            beginRunStatus(taskID: taskID, selectionToken: selectionToken)
 
             switch action {
             case .codexReadOnly(let prompt):
                 let result = await runCodexAppServerTurn(
                     prompt: prompt,
-                    sandboxPolicy: "readOnly"
+                    sandboxPolicy: "readOnly",
+                    taskID: taskID,
+                    selectionToken: selectionToken
                 )
                 guard !Task.isCancelled else { return }
 
-                finishRun(with: result)
+                finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
                 return
             case .codexWorkspaceWrite(let prompt):
                 let result = await runCodexAppServerTurn(
                     prompt: CodexPromptBuilder.workspaceWritePrompt(for: prompt),
-                    sandboxPolicy: "workspaceWrite"
+                    sandboxPolicy: "workspaceWrite",
+                    taskID: taskID,
+                    selectionToken: selectionToken
                 )
                 guard !Task.isCancelled else { return }
 
-                finishRun(with: result)
+                finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
                 return
             case .codexDesktopAction(let prompt):
-                let result = await runCodexAppServerDesktopAction(prompt: prompt)
+                let result = await runCodexAppServerDesktopAction(
+                    prompt: prompt,
+                    taskID: taskID,
+                    selectionToken: selectionToken
+                )
                 guard !Task.isCancelled else { return }
 
-                finishRun(with: result)
+                finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
                 return
             case .codexScreen(let prompt):
                 let ask = currentAskSelection()
@@ -860,16 +954,22 @@ final class CompanionManager: ObservableObject {
                     result = await runCodexSelectionQuestion(
                         question: prompt,
                         selection: selection,
-                        appName: ask.appName
+                        appName: ask.appName,
+                        taskID: taskID,
+                        selectionToken: selectionToken
                     )
                 } else if let codexScreenRequestOverride {
                     result = await codexScreenRequestOverride(prompt)
                 } else {
-                    result = await runCodexScreenRequest(prompt)
+                    result = await runCodexScreenRequest(
+                        prompt,
+                        taskID: taskID,
+                        selectionToken: selectionToken
+                    )
                 }
                 guard !Task.isCancelled else { return }
 
-                finishRun(with: result)
+                finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
                 return
             case .gitStatus, .gitDiff, .runTests, .unsupported:
                 break
@@ -881,14 +981,26 @@ final class CompanionManager: ObservableObject {
             )
             guard !Task.isCancelled else { return }
 
-            finishRun(with: result)
+            finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
         }
     }
 
     private func requestCodexAppServerApproval(
         _ request: CodexAppServerApprovalRequest
     ) async -> CodexAppServerApprovalDecision {
+        guard let selectionToken = activeTurnSelectionToken,
+              selectionToken == currentSelectionToken
+        else {
+            return .cancel
+        }
+
         return await withCheckedContinuation { continuation in
+            guard activeTurnSelectionToken == selectionToken,
+                  currentSelectionToken == selectionToken
+            else {
+                continuation.resume(returning: .cancel)
+                return
+            }
             _ = resolvePendingCodexAppServerApproval(.cancel)
             pendingCodexAppServerApproval = continuation
             pendingApprovalTitle = request.title
@@ -906,7 +1018,9 @@ final class CompanionManager: ObservableObject {
         guard let continuation = pendingCodexAppServerApproval else { return false }
         pendingCodexAppServerApproval = nil
         pendingApprovalTitle = nil
-        runStatus = .working(currentActivity ?? "Thinking…")
+        if let activeTurnSelectionToken, isCurrentSelection(activeTurnSelectionToken) {
+            runStatus = .working(currentActivity ?? "Thinking…")
+        }
         switch decision {
         case .accept:
             recordDebugEvent("App Server approval accepted")
@@ -947,7 +1061,11 @@ final class CompanionManager: ObservableObject {
         await terminateLiveCodexAppServerTransportWhenReady()
     }
 
-    private func runCodexAppServerDesktopAction(prompt: String) async -> WorkspaceCommandResult {
+    private func runCodexAppServerDesktopAction(
+        prompt: String,
+        taskID: UUID,
+        selectionToken: UUID
+    ) async -> WorkspaceCommandResult {
         let located = Self.locatedComputerUseInstallation(
             override: computerUseInstallationOverride
         )
@@ -960,9 +1078,11 @@ final class CompanionManager: ObservableObject {
             for: prompt,
             computerUseAvailable: installation != nil
         )
-        let cwd = codexAppServerWorkingDirectory()
+        guard let prepared = prepareCodexAppServerTurn(selectionToken: selectionToken) else {
+            return cancelledOrUnavailableTurnResult(selectionToken: selectionToken)
+        }
         recordDebugEvent("Codex App Server desktop action started")
-        recordDebugEvent("Codex App Server cwd: \(cwd)")
+        recordDebugEvent("Codex App Server cwd: \(prepared.target.cwd)")
         LoreleiAnalytics.capture(.turnStarted(
             sandboxPolicy: installation != nil ? "desktopActionComputerUse" : "desktopAction"
         ))
@@ -973,14 +1093,18 @@ final class CompanionManager: ObservableObject {
 
         let result = await withDesktopActionOverlayHidden {
             if let codexAppServerDesktopActionRunner = self.codexAppServerDesktopActionRunner {
-                return await codexAppServerDesktopActionRunner(appServerPrompt, cwd)
+                return await codexAppServerDesktopActionRunner(appServerPrompt, prepared.target.cwd)
             }
 
-            let executor = self.sharedCodexAppServerExecutor()
-            return await executor.runDesktopAction(
+            return await self.performCodexAppServerTurn(
                 prompt: appServerPrompt,
-                cwd: cwd,
-                extraInput: extraInput
+                capture: prepared.capture,
+                target: prepared.target,
+                sandboxPolicy: "readOnly",
+                extraInput: extraInput,
+                removeLocalImageInputsAfterRun: false,
+                taskID: taskID,
+                selectionToken: selectionToken
             )
         }
 
@@ -995,22 +1119,28 @@ final class CompanionManager: ObservableObject {
         prompt: String,
         sandboxPolicy: String,
         extraInput: [CodexAppServerTurnInputItem] = [],
-        removeLocalImageInputsAfterRun: Bool = false
+        removeLocalImageInputsAfterRun: Bool = false,
+        taskID: UUID,
+        selectionToken: UUID
     ) async -> WorkspaceCommandResult {
-        let cwd = codexAppServerWorkingDirectory()
+        guard let prepared = prepareCodexAppServerTurn(selectionToken: selectionToken) else {
+            return cancelledOrUnavailableTurnResult(selectionToken: selectionToken)
+        }
         recordDebugEvent("Codex App Server turn started")
-        recordDebugEvent("Codex App Server cwd: \(cwd)")
+        recordDebugEvent("Codex App Server cwd: \(prepared.target.cwd)")
         LoreleiAnalytics.capture(.turnStarted(sandboxPolicy: sandboxPolicy))
         let turnStartedAt = Date()
 
         let result = await withDesktopActionOverlayHidden {
-            let executor = self.sharedCodexAppServerExecutor()
-            return await executor.runTurn(
+            await self.performCodexAppServerTurn(
                 prompt: prompt,
-                cwd: cwd,
+                capture: prepared.capture,
+                target: prepared.target,
                 sandboxPolicy: sandboxPolicy,
                 extraInput: extraInput,
-                removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun
+                removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun,
+                taskID: taskID,
+                selectionToken: selectionToken
             )
         }
 
@@ -1079,7 +1209,11 @@ final class CompanionManager: ObservableObject {
         }
         let transportReadyHandler: @Sendable (CodexAppServerTransporting) -> Void = { [weak self] transport in
             Task { @MainActor [weak self] in
-                self?.liveCodexAppServerTransport = transport
+                guard let self else { return }
+                guard let token = self.activeTurnSelectionToken,
+                      self.isCurrentSelection(token)
+                else { return }
+                self.liveCodexAppServerTransport = transport
             }
         }
         let lifecycleHandler: CodexAppServerSessionLifecycleHandler = { [weak self] event in
@@ -1268,7 +1402,8 @@ final class CompanionManager: ObservableObject {
         transcribingWatchdogTask = nil
     }
 
-    private func beginRunStatus() {
+    private func beginRunStatus(taskID: UUID, selectionToken: UUID) {
+        guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else { return }
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
@@ -1279,6 +1414,11 @@ final class CompanionManager: ObservableObject {
     }
 
     private func handleCodexAppServerProgress(_ progress: CodexAppServerTurnProgress) {
+        guard let activeTurnSelectionToken,
+              isCurrentSelection(activeTurnSelectionToken)
+        else {
+            return
+        }
         switch progress {
         case .turnStarted(let threadID, let turnID):
             activeTurn = (threadID: threadID, turnID: turnID)
@@ -1305,7 +1445,12 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    private func finishRun(with result: WorkspaceCommandResult) {
+    private func finishRun(
+        with result: WorkspaceCommandResult,
+        taskID: UUID,
+        selectionToken: UUID
+    ) {
+        guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else { return }
         updateLatestResultSummary(result.summary)
         // The final summary is the whole turn's streamed text. When the log
         // was split by a steer, rewriting the (post-steer) entry with the
@@ -1337,6 +1482,7 @@ final class CompanionManager: ObservableObject {
         cancelTranscribingWatchdog()
         currentActivity = nil
         runStatus = .finished(success: success)
+        let selectionToken = currentSelectionToken
         runStatusIdleReturnTask = Task { @MainActor [runStatusIdleReturnDelay] in
             do {
                 try await Task.sleep(for: runStatusIdleReturnDelay)
@@ -1344,6 +1490,7 @@ final class CompanionManager: ObservableObject {
                 return
             }
             guard !Task.isCancelled else { return }
+            guard self.isCurrentSelection(selectionToken) else { return }
             runStatus = .idle
             streamText = ""
         }
@@ -1359,6 +1506,12 @@ final class CompanionManager: ObservableObject {
     }
 
     private func codexAppServerWorkingDirectory() -> String {
+        Self.resolvedCodexAppServerWorkingDirectory(from: workspaceSettingsStore)
+    }
+
+    private static func resolvedCodexAppServerWorkingDirectory(
+        from workspaceSettingsStore: WorkspaceSettingsStore
+    ) -> String {
         if let workspacePath = workspaceSettingsStore.selectedWorkspacePath?
             .trimmingCharacters(in: .whitespacesAndNewlines),
            !workspacePath.isEmpty {
@@ -1372,13 +1525,15 @@ final class CompanionManager: ObservableObject {
         return FileManager.default.homeDirectoryForCurrentUser.path
     }
 
-    private func finishResponseTaskIfCurrent(_ taskID: UUID) {
+    private func finishResponseTaskIfCurrent(_ taskID: UUID, selectionToken: UUID) {
         guard responseTaskTracker.finishIfCurrent(taskID) else { return }
         voiceState = .idle
         currentResponseTask = nil
-        liveCodexAppServerTransport = nil
-        activeTurn = nil
-        outstandingSteerTranscripts.removeAll()
+        if isCurrentSelection(selectionToken) {
+            liveCodexAppServerTransport = nil
+            activeTurn = nil
+            outstandingSteerTranscripts.removeAll()
+        }
     }
 
     private func currentAskSelection() -> (snapshot: DictationSelectionSnapshot?, appName: String?) {
@@ -1395,7 +1550,9 @@ final class CompanionManager: ObservableObject {
     private func runCodexSelectionQuestion(
         question: String,
         selection: DictationSelectionSnapshot,
-        appName: String?
+        appName: String?,
+        taskID: UUID,
+        selectionToken: UUID
     ) async -> WorkspaceCommandResult {
         LoreleiDiagLog.log(
             "askSelection: turn begin questionChars=\(question.count) selectedChars=\(selection.text.count)"
@@ -1406,11 +1563,17 @@ final class CompanionManager: ObservableObject {
                 selectedText: selection.text,
                 appName: appName
             ),
-            sandboxPolicy: "readOnly"
+            sandboxPolicy: "readOnly",
+            taskID: taskID,
+            selectionToken: selectionToken
         )
     }
 
-    private func runCodexScreenRequest(_ prompt: String) async -> WorkspaceCommandResult {
+    private func runCodexScreenRequest(
+        _ prompt: String,
+        taskID: UUID,
+        selectionToken: UUID
+    ) async -> WorkspaceCommandResult {
         let runner = CodexScreenContextRequestRunner()
         return await runner.run(
             prompt: prompt,
@@ -1423,8 +1586,231 @@ final class CompanionManager: ObservableObject {
                     prompt: prompt,
                     sandboxPolicy: "readOnly",
                     extraInput: [.localImage(path: imagePath)],
-                    removeLocalImageInputsAfterRun: true
+                    removeLocalImageInputsAfterRun: true,
+                    taskID: taskID,
+                    selectionToken: selectionToken
                 )
+            }
+        )
+    }
+
+    private func isCurrentSelection(_ token: UUID) -> Bool {
+        token == currentSelectionToken
+    }
+
+    private func isCurrentTurn(taskID: UUID, selectionToken: UUID) -> Bool {
+        responseTaskTracker.currentTaskID == taskID && selectionToken == currentSelectionToken
+    }
+
+    private func shouldPersistFirstThreadID(
+        for capture: AgentProjectSessionController.AgentProjectSessionCapture,
+        taskID: UUID,
+        selectionToken: UUID
+    ) -> Bool {
+        if isCurrentTurn(taskID: taskID, selectionToken: selectionToken) {
+            return true
+        }
+        guard let selectedSessionID = selectedSession?.id else {
+            return false
+        }
+        return selectedSessionID != capture.session.id
+    }
+
+    private func beginSelectionEpoch() {
+        currentSelectionToken = UUID()
+        activeTurnSelectionToken = nil
+    }
+
+    private func clearVisibleConversation() {
+        conversation.removeAll()
+        streamText = ""
+        currentActivity = nil
+        latestResultSummary = nil
+        runStatus = .idle
+    }
+
+    private struct AbandonedSessionWork {
+        let task: Task<Void, Never>?
+        let turn: (threadID: String, turnID: String)?
+        let transport: CodexAppServerTransporting?
+        let executor: CodexAppServerExecutor?
+    }
+
+    private func abandonCurrentWorkForSelectionChange() -> AbandonedSessionWork {
+        let abandonedWork = AbandonedSessionWork(
+            task: currentResponseTask,
+            turn: activeTurn,
+            transport: liveCodexAppServerTransport,
+            executor: codexAppServerExecutor
+        )
+        currentResponseTask?.cancel()
+        currentResponseTask = nil
+        activeTurn = nil
+        liveCodexAppServerTransport = nil
+        cancelPendingCodexAppServerApprovalForStop()
+        runStatusIdleReturnTask?.cancel()
+        runStatusIdleReturnTask = nil
+        cancelTranscribingWatchdog()
+        outstandingSteerTranscripts.removeAll()
+        currentActivity = nil
+        pendingApprovalTitle = nil
+        return abandonedWork
+    }
+
+    private func settleAbandonedWork(_ abandonedWork: AbandonedSessionWork) async {
+        if let turn = abandonedWork.turn,
+           let transport = abandonedWork.transport,
+           let executor = abandonedWork.executor {
+            do {
+                let requestID = await executor.reserveRequestID()
+                try await executor.sendInterruptRequest(
+                    id: requestID,
+                    threadID: turn.threadID,
+                    turnID: turn.turnID,
+                    transport: transport
+                )
+            } catch {
+                recordDebugEvent("Selection change interrupt failed")
+            }
+        }
+        await abandonedWork.task?.value
+    }
+
+    private func restoreSelectedConversationNow() async {
+        let restoreToken = currentSelectionToken
+        isSelectionLoading = true
+        selectionError = nil
+        defer {
+            if isCurrentSelection(restoreToken) {
+                isSelectionLoading = false
+            }
+        }
+
+        let capture: AgentProjectSessionController.AgentProjectSessionCapture
+        let target: CodexAppServerThreadTarget
+        do {
+            capture = try agentProjectSessionController.captureSelectedSession()
+            target = try agentProjectSessionController.threadTarget(for: capture)
+        } catch AgentProjectSessionController.Error.projectDirectoryUnavailable(let path) {
+            guard isCurrentSelection(restoreToken) else { return }
+            selectionError = .projectDirectoryUnavailable(path: path)
+            return
+        } catch {
+            guard isCurrentSelection(restoreToken) else { return }
+            selectionError = .selectionUnavailable
+            return
+        }
+
+        guard isCurrentSelection(restoreToken) else { return }
+
+        guard let threadID = target.threadID, !threadID.isEmpty else {
+            conversation.removeAll()
+            streamText = ""
+            return
+        }
+
+        do {
+            let entries = try await sharedCodexAppServerExecutor().loadConversation(target: target)
+            guard isCurrentSelection(restoreToken) else { return }
+            applyRestoredConversation(entries)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard isCurrentSelection(restoreToken) else { return }
+            selectionError = .conversationUnavailable
+            recordDebugEvent("Failed to restore selected conversation")
+        }
+    }
+
+    private func applyRestoredConversation(_ entries: [CodexPersistedConversationEntry]) {
+        conversation.replaceWithRestoredEntries(
+            entries.map { entry in
+                (
+                    role: entry.role == .user ? ConversationEntry.Role.user : .assistant,
+                    text: entry.text
+                )
+            }
+        )
+        streamText = ""
+    }
+
+    private func prepareCodexAppServerTurn(
+        selectionToken: UUID
+    ) -> (capture: AgentProjectSessionController.AgentProjectSessionCapture, target: CodexAppServerThreadTarget)? {
+        guard isCurrentSelection(selectionToken) else {
+            return nil
+        }
+
+        do {
+            let capture = try agentProjectSessionController.captureSelectedSession()
+            let target = try agentProjectSessionController.threadTarget(for: capture)
+            guard isCurrentSelection(selectionToken) else {
+                return nil
+            }
+            return (capture, target)
+        } catch AgentProjectSessionController.Error.projectDirectoryUnavailable(let path) {
+            if isCurrentSelection(selectionToken) {
+                selectionError = .projectDirectoryUnavailable(path: path)
+            }
+            return nil
+        } catch {
+            if isCurrentSelection(selectionToken) {
+                selectionError = .selectionUnavailable
+            }
+            return nil
+        }
+    }
+
+    private func cancelledOrUnavailableTurnResult(selectionToken: UUID) -> WorkspaceCommandResult {
+        if !isCurrentSelection(selectionToken) {
+            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+        }
+        if case .projectDirectoryUnavailable(let path) = selectionError {
+            return WorkspaceCommandResult(
+                summary: "Project directory is unavailable: \(path)",
+                status: .failed
+            )
+        }
+        return WorkspaceCommandResult(
+            summary: "Selected session is unavailable.",
+            status: .failed
+        )
+    }
+
+    private func performCodexAppServerTurn(
+        prompt: String,
+        capture: AgentProjectSessionController.AgentProjectSessionCapture,
+        target: CodexAppServerThreadTarget,
+        sandboxPolicy: String,
+        extraInput: [CodexAppServerTurnInputItem],
+        removeLocalImageInputsAfterRun: Bool,
+        taskID: UUID,
+        selectionToken: UUID
+    ) async -> WorkspaceCommandResult {
+        guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
+            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+        }
+
+        let executor = sharedCodexAppServerExecutor()
+        let dynamicTools = [CodexAppServerDesktopForegroundTool.spec]
+            + CodexAppServerDesktopToolSuite.toolSpecs()
+        return await executor.runTurn(
+            prompt: prompt,
+            target: target,
+            dynamicTools: dynamicTools,
+            sandboxPolicy: sandboxPolicy,
+            extraInput: extraInput,
+            removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun,
+            onThreadStarted: { threadID in
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    guard self.shouldPersistFirstThreadID(
+                        for: capture,
+                        taskID: taskID,
+                        selectionToken: selectionToken
+                    ) else { return }
+                    try? self.agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
+                }
             }
         )
     }

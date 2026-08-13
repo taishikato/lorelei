@@ -29,6 +29,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -70,6 +71,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             transcribingWatchdogDelay: .milliseconds(300)
         )
 
@@ -101,6 +103,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -134,6 +137,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -190,6 +194,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -248,6 +253,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -310,6 +316,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -358,6 +365,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -414,6 +422,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -471,6 +480,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -540,6 +550,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(5)
         )
@@ -578,21 +589,19 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
 
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
         manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
         for _ in 0..<20 {
-            if recorder.statuses.contains(.working("Thinking…")) {
+            if !(await transport.sentLines.isEmpty) {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
+        #expect(!(await transport.sentLines.isEmpty))
 
         manager.stopCurrentRun()
         for _ in 0..<20 {
@@ -619,6 +628,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -661,6 +671,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -685,6 +696,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             runStatusIdleReturnDelay: .seconds(60)
         )
 
@@ -710,6 +722,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             historyRecorder: { role, text in
                 historyRecorder.record(role: role, text: text)
@@ -751,6 +764,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             historyRecorder: { role, text in
                 historyRecorder.record(role: role, text: text)
@@ -788,6 +802,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -845,6 +860,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback

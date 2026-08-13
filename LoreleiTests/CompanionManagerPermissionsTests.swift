@@ -15,7 +15,8 @@ struct CompanionManagerPermissionsTests {
         let store = WorkspaceSettingsStore(defaults: defaults)
         let manager = CompanionManager(
             speechOutput: PermissionTestSpeechOutput(),
-            workspaceSettingsStore: store
+            workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory()
         )
 
         #expect(!manager.allPermissionsGranted)

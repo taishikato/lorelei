@@ -112,6 +112,7 @@ struct PanelPresentationTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -255,6 +256,7 @@ struct PanelPresentationTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )

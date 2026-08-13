@@ -22,7 +22,8 @@ struct CompanionManagerCommandTests {
 
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store
+            workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory()
         )
         store.selectedWorkspacePath = "/Users/example/SharedProject"
 
@@ -39,6 +40,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: recorder.run,
             computerUseInstallationOverride: .some(nil)
         )
@@ -80,6 +82,7 @@ struct CompanionManagerCommandTests {
         let computerUseManager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: computerUseRecorder.run,
             computerUseInstallationOverride: installation,
             isChatGPTRunning: { true }
@@ -101,6 +104,7 @@ struct CompanionManagerCommandTests {
         let fallbackManager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: fallbackRecorder.run,
             computerUseInstallationOverride: .some(nil)
         )
@@ -135,6 +139,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             computerUseInstallationOverride: installation,
             isChatGPTRunning: { true }
@@ -189,6 +194,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             computerUseInstallationOverride: installation,
             isChatGPTRunning: { false }
@@ -235,6 +241,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             computerUseInstallationOverride: installation,
             isChatGPTRunning: { true }
@@ -296,6 +303,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport }
         )
 
@@ -326,6 +334,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport }
         )
 
@@ -369,6 +378,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() }
         )
 
@@ -414,6 +424,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() }
         )
 
@@ -458,6 +469,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: recorder.run,
             computerUseInstallationOverride: .some(nil)
         )
@@ -489,6 +501,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: recorder.run,
             computerUseInstallationOverride: .some(nil)
         )
@@ -521,6 +534,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             overlayWindowManager: overlayWindowManager
         )
 
@@ -539,7 +553,8 @@ struct CompanionManagerCommandTests {
         let store = WorkspaceSettingsStore(defaults: defaults)
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store
+            workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory()
         )
 
         manager.seedConversationEntryForTesting(role: .user, text: "Hello")
@@ -574,6 +589,7 @@ struct CompanionManagerCommandTests {
         manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: recorder.run,
             computerUseInstallationOverride: .some(nil),
             overlayWindowManager: overlayWindowManager
@@ -611,6 +627,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport }
         )
 
@@ -643,6 +660,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerDesktopActionRunner: recorder.run,
             computerUseInstallationOverride: .some(nil)
         )
@@ -710,6 +728,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             computerUseInstallationOverride: .some(nil),
             askSelectionProvider: { (snapshot, "Safari") }
@@ -743,6 +762,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             computerUseInstallationOverride: .some(nil),
             askSelectionProvider: { (nil, nil) },
             codexScreenRequestOverride: { prompt in
@@ -773,6 +793,7 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             computerUseInstallationOverride: .some(nil),
             askSelectionProvider: { (snapshot, "Safari") },
             codexScreenRequestOverride: { prompt in

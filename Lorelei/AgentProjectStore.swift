@@ -57,6 +57,7 @@ enum AgentProjectStoreError: Error, Equatable, Sendable {
     case agentNotFound(UUID)
     case projectNotFound(UUID)
     case sessionNotFound(UUID)
+    case noSelectedSession
     case cannotArchiveLastActiveAgent
     case writeFailed
     case corruptBackupFailed
@@ -72,6 +73,15 @@ nonisolated struct AgentProjectPersistence {
         persistAtomically: livePersistAtomically,
         preserveCorruptOriginal: livePreserveCorruptOriginal
     )
+
+    static func memory() -> AgentProjectPersistence {
+        let box = AgentProjectMemoryBox()
+        return AgentProjectPersistence(
+            dataIfExists: { _ in box.data },
+            persistAtomically: { data, _ in box.data = data },
+            preserveCorruptOriginal: { _ in }
+        )
+    }
 
     private static func liveDataIfExists(_ url: URL) throws -> Data? {
         guard FileManager.default.fileExists(atPath: url.path) else {
@@ -154,6 +164,19 @@ final class AgentProjectStore: ObservableObject {
         url.standardizedFileURL.path(percentEncoded: false)
     }
 
+    static func makeLive(workspaceSettingsStore: WorkspaceSettingsStore? = nil) -> AgentProjectStore {
+        do {
+            return try AgentProjectStore(workspaceSettingsStore: workspaceSettingsStore)
+        } catch {
+            LoreleiDiagLog.log("agents: using in-memory fallback after store load failed \(error)")
+            return makeTransientInMemory()
+        }
+    }
+
+    static func makeTransientInMemory() -> AgentProjectStore {
+        AgentProjectStore(transientInMemory: ())
+    }
+
     init(
         storageURL: URL = AgentProjectStore.defaultStorageURL(),
         workspaceSettingsStore: WorkspaceSettingsStore? = nil,
@@ -174,6 +197,23 @@ final class AgentProjectStore: ObservableObject {
 
         snapshot = try Self.makeBuiltInSnapshot(now: Date())
         snapshot = try loadOrCreateSnapshot()
+    }
+
+    private init(transientInMemory: Void) {
+        storageURL = URL(fileURLWithPath: "/lorelei-transient-agents.json")
+        workspaceSettingsStore = nil
+        persistence = .memory()
+
+        let encoder = JSONEncoder()
+        encoder.dateEncodingStrategy = .iso8601
+        encoder.outputFormatting = [.sortedKeys]
+        self.encoder = encoder
+
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        self.decoder = decoder
+
+        snapshot = Self.makeBuiltInSnapshotValue(now: Date())
     }
 
     @discardableResult
@@ -352,6 +392,26 @@ final class AgentProjectStore: ObservableObject {
         try commit(next)
     }
 
+    func clearSelectedSessionThreadID() throws {
+        guard let selected = selectedSession,
+              let index = snapshot.sessions.firstIndex(where: { $0.id == selected.id }),
+              snapshot.sessions[index].agentID == snapshot.selectedAgentID,
+              snapshot.sessions[index].projectID == snapshot.selectedProjectID
+        else {
+            throw AgentProjectStoreError.noSelectedSession
+        }
+        guard snapshot.sessions[index].threadID != nil else {
+            return
+        }
+
+        let now = Date()
+        var next = snapshot
+        next.sessions[index].threadID = nil
+        next.sessions[index].updatedAt = now
+        next.sessions[index].lastUsedAt = now
+        try commit(next)
+    }
+
     private func loadOrCreateSnapshot() throws -> AgentProjectSnapshot {
         guard let data = try persistence.dataIfExists(storageURL) else {
             return try createDefaultSnapshot(migratingWorkspace: true)
@@ -476,6 +536,12 @@ final class AgentProjectStore: ObservableObject {
     }
 
     private static func makeBuiltInSnapshot(now: Date) throws -> AgentProjectSnapshot {
+        let snapshot = makeBuiltInSnapshotValue(now: now)
+        try validate(snapshot)
+        return snapshot
+    }
+
+    private static func makeBuiltInSnapshotValue(now: Date) -> AgentProjectSnapshot {
         let agent = AgentRecord(
             id: UUID(),
             name: "Lorelei",
@@ -487,7 +553,7 @@ final class AgentProjectStore: ObservableObject {
             isArchived: false
         )
         let session = makeGeneralSession(agentID: agent.id, now: now)
-        let snapshot = AgentProjectSnapshot(
+        return AgentProjectSnapshot(
             schemaVersion: AgentProjectSnapshot.currentSchemaVersion,
             agents: [agent],
             projects: [],
@@ -495,8 +561,6 @@ final class AgentProjectStore: ObservableObject {
             selectedAgentID: agent.id,
             selectedProjectID: nil
         )
-        try validate(snapshot)
-        return snapshot
     }
 
     private static func makeGeneralSession(agentID: UUID, now: Date) -> ProjectSessionRecord {
@@ -647,4 +711,8 @@ final class AgentProjectStore: ObservableObject {
 
 private enum SnapshotValidationError: Error {
     case invalid
+}
+
+nonisolated private final class AgentProjectMemoryBox: @unchecked Sendable {
+    nonisolated(unsafe) var data: Data?
 }
