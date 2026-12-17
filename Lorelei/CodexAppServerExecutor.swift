@@ -706,7 +706,7 @@ final class CodexAppServerExecutor {
         extraInput: [CodexAppServerTurnInputItem] = [],
         removeLocalImageInputsAfterRun: Bool = false,
         binding: CodexAppServerTurnBinding = .unbound,
-        onThreadStarted: @escaping @Sendable (String) -> Void = { _ in }
+        onThreadStarted: @escaping @MainActor (String) -> Void = { _ in }
     ) async -> CodexAppServerTurnOutcome {
         defer {
             if removeLocalImageInputsAfterRun {
@@ -897,7 +897,7 @@ final class CodexAppServerExecutor {
         turnTimeoutSeconds: TimeInterval,
         traceBuffer: CodexAppServerTraceBuffer,
         allowDeadSessionRetry: Bool,
-        onThreadStarted: @escaping @Sendable (String) -> Void,
+        onThreadStarted: @escaping @MainActor (String) -> Void,
         binding: CodexAppServerTurnBinding
     ) async -> CodexAppServerTurnAttemptResult {
         let timeoutState = CodexAppServerTimeoutState()

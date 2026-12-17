@@ -80,41 +80,42 @@ final class AgentProjectSessionController {
 
     /// The capture to start a fresh thread with when thread/resume rejected
     /// the session's stored thread. The store keeps the stale ID until the
-    /// fresh thread actually starts (`replaceUnresumableThreadID`), so a
-    /// failed start loses nothing.
+    /// fresh thread actually starts (`saveStartedThreadID`), so a failed
+    /// start loses nothing.
     func captureForFreshThread(replacing capture: AgentProjectSessionCapture) -> AgentProjectSessionCapture {
         var session = capture.session
         session.threadID = nil
         return AgentProjectSessionCapture(agent: capture.agent, project: capture.project, session: session)
     }
 
-    /// Saves the fresh thread in place of the one thread/resume rejected,
-    /// unless the session's thread changed in the meantime.
-    func replaceUnresumableThreadID(
-        _ staleThreadID: String,
-        with threadID: String,
+    /// Saves the thread a turn ran on as the captured session's thread, if
+    /// the session still holds `expectedThreadID`: nil for a session that
+    /// had no thread, the stored ID that thread/resume rejected, or the
+    /// thread this same turn saved before its dead-session retry started
+    /// another one. Anything else means the session's thread changed in the
+    /// meantime, and it is left alone.
+    ///
+    /// Returns whether the session now holds `threadID`.
+    @discardableResult
+    func saveStartedThreadID(
+        _ threadID: String,
+        replacing expectedThreadID: String?,
         for capture: AgentProjectSessionCapture
-    ) throws {
+    ) throws -> Bool {
         guard let current = store.snapshot.sessions.first(where: { $0.id == capture.session.id }),
               current.agentID == capture.session.agentID,
-              current.projectID == capture.session.projectID,
-              current.threadID == staleThreadID
+              current.projectID == capture.session.projectID
         else {
-            return
+            return false
+        }
+        if current.threadID == threadID {
+            return true
+        }
+        guard current.threadID == expectedThreadID else {
+            return false
         }
 
         try store.setThreadID(threadID, for: current.id)
-    }
-
-    func persistFirstThreadID(_ threadID: String, for capture: AgentProjectSessionCapture) throws {
-        guard let current = store.snapshot.sessions.first(where: { $0.id == capture.session.id }),
-              current.agentID == capture.session.agentID,
-              current.projectID == capture.session.projectID,
-              current.threadID == nil
-        else {
-            return
-        }
-
-        try store.setThreadID(threadID, for: current.id)
+        return true
     }
 }

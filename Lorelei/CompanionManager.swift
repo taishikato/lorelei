@@ -1647,7 +1647,7 @@ final class CompanionManager: ObservableObject {
             && !responseTaskTracker.isStopped(taskID)
     }
 
-    private func shouldPersistFirstThreadID(
+    private func shouldPersistStartedThreadID(
         for capture: AgentProjectSessionController.AgentProjectSessionCapture,
         taskID: UUID,
         selectionToken: UUID
@@ -1850,6 +1850,22 @@ final class CompanionManager: ObservableObject {
             return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
         }
 
+        // The thread the session should end up with is the one the turn ran
+        // on. Each started thread replaces the one before it - the stored
+        // thread (or none), a fresh thread after the stored one was
+        // rejected, then the thread a dead-session retry started - but only
+        // while the session still holds the thread this turn last saved.
+        let savedThread = SavedThreadRecord(threadID: target.threadID)
+        let persistStartedThreadID: @MainActor (String) throws -> Void = { [agentProjectSessionController] threadID in
+            if try agentProjectSessionController.saveStartedThreadID(
+                threadID,
+                replacing: savedThread.threadID,
+                for: capture
+            ) {
+                savedThread.threadID = threadID
+            }
+        }
+
         let outcome = await runCodexAppServerTurnOnce(
             prompt: prompt,
             target: target,
@@ -1857,13 +1873,11 @@ final class CompanionManager: ObservableObject {
             extraInput: extraInput,
             taskID: taskID,
             selectionToken: selectionToken,
-            persistStartedThreadID: { [agentProjectSessionController] threadID in
-                try agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
-            },
+            persistStartedThreadID: persistStartedThreadID,
             capture: capture
         )
         guard case .storedThreadUnavailable(let failure) = outcome,
-              let staleThreadID = target.threadID,
+              target.threadID != nil,
               isCurrentTurn(taskID: taskID, selectionToken: selectionToken)
         else {
             return outcome.result
@@ -1892,13 +1906,7 @@ final class CompanionManager: ObservableObject {
             extraInput: extraInput,
             taskID: taskID,
             selectionToken: selectionToken,
-            persistStartedThreadID: { [agentProjectSessionController] threadID in
-                try agentProjectSessionController.replaceUnresumableThreadID(
-                    staleThreadID,
-                    with: threadID,
-                    for: capture
-                )
-            },
+            persistStartedThreadID: persistStartedThreadID,
             capture: capture
         ).result
     }
@@ -1930,25 +1938,35 @@ final class CompanionManager: ObservableObject {
                     self?.handleCodexAppServerProgress(progress)
                 }
             ),
+            // Runs on the main actor in the order the threads start, so a
+            // retry's thread is always saved after the one it replaces.
             onThreadStarted: { [weak self] threadID in
-                Task { @MainActor [weak self] in
-                    guard let self else { return }
-                    guard self.shouldPersistFirstThreadID(
-                        for: capture,
-                        taskID: taskID,
-                        selectionToken: selectionToken
-                    ) else { return }
-                    do {
-                        try persistStartedThreadID(threadID)
-                    } catch {
-                        LoreleiDiagLog.log("agents: failed to save the session's thread \(error)")
-                        self.recordDebugEvent("Failed to save the session's thread")
-                    }
+                guard let self else { return }
+                guard self.shouldPersistStartedThreadID(
+                    for: capture,
+                    taskID: taskID,
+                    selectionToken: selectionToken
+                ) else { return }
+                do {
+                    try persistStartedThreadID(threadID)
+                } catch {
+                    LoreleiDiagLog.log("agents: failed to save the session's thread \(error)")
+                    self.recordDebugEvent("Failed to save the session's thread")
                 }
             }
         )
     }
 
+}
+
+/// The thread a turn last saved as its session's thread.
+@MainActor
+private final class SavedThreadRecord {
+    var threadID: String?
+
+    init(threadID: String?) {
+        self.threadID = threadID
+    }
 }
 
 /// Lazily creates the production history store so CompanionManager init stays cheap.

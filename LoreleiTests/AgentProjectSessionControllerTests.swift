@@ -135,7 +135,7 @@ struct AgentProjectSessionControllerTests {
         #expect(switchedSession.id != capturedSession.id)
         #expect(store.selectedSession?.id == switchedSession.id)
 
-        try controller.persistFirstThreadID("thread-first", for: capture)
+        #expect(try controller.saveStartedThreadID("thread-first", replacing: nil, for: capture))
 
         let persisted = try #require(store.snapshot.sessions.first { $0.id == capturedSession.id })
         #expect(persisted.threadID == "thread-first")
@@ -144,7 +144,7 @@ struct AgentProjectSessionControllerTests {
         #expect(store.selectedSession?.id == switchedSession.id)
         #expect(store.selectedSession?.threadID != "thread-first")
 
-        try controller.persistFirstThreadID("thread-second", for: capture)
+        #expect(try !controller.saveStartedThreadID("thread-second", replacing: nil, for: capture))
 
         let afterOverwriteAttempt = try #require(store.snapshot.sessions.first { $0.id == capturedSession.id })
         #expect(afterOverwriteAttempt.threadID == "thread-first")
@@ -170,12 +170,16 @@ struct AgentProjectSessionControllerTests {
         // Nothing is dropped from the store until the fresh thread starts.
         #expect(store.selectedSession?.threadID == "thread-stale")
 
-        try controller.replaceUnresumableThreadID("thread-stale", with: "thread-fresh", for: capture)
+        #expect(try controller.saveStartedThreadID("thread-fresh", replacing: "thread-stale", for: capture))
         #expect(store.selectedSession?.threadID == "thread-fresh")
 
         // A replacement for a thread that is no longer the stored one is ignored.
-        try controller.replaceUnresumableThreadID("thread-stale", with: "thread-other", for: capture)
+        #expect(try !controller.saveStartedThreadID("thread-other", replacing: "thread-stale", for: capture))
         #expect(store.selectedSession?.threadID == "thread-fresh")
+
+        // The same turn's retry replaces the thread that turn itself saved.
+        #expect(try controller.saveStartedThreadID("thread-retried", replacing: "thread-fresh", for: capture))
+        #expect(store.selectedSession?.threadID == "thread-retried")
     }
 
     @Test func whitespaceOnlyAgentInstructionsBecomeNilForNewThread() throws {

@@ -249,6 +249,55 @@ struct CompanionManagerSessionSwitchTests {
         #expect(agentStore.selectedSession?.threadID == "thread-fresh")
     }
 
+    /// The first connection starts a fresh thread and dies before the turn
+    /// runs; the dead-session retry starts another thread on a new
+    /// connection. The session must end up with the thread the turn ran
+    /// on, both for a session that had no thread and for one whose stored
+    /// thread could not be resumed.
+    @Test(arguments: [false, true])
+    func freshThreadRetriedOnANewConnectionIsTheOneSaved(storedThreadWasRejected: Bool) async throws {
+        let suiteName = "CompanionManagerSessionSwitchRetriedFreshThread-\(storedThreadWasRejected)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let sessionID = try #require(agentStore.selectedSession).id
+        var deadLines = [#"{"id":1,"result":{"userAgent":"codex-test"}}"#]
+        if storedThreadWasRejected {
+            try agentStore.setThreadID("thread-gone", for: sessionID)
+            deadLines.append(#"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-gone"}}"#)
+            deadLines.append(#"{"id":3,"result":{"thread":{"id":"thread-lost"}}}"#)
+        } else {
+            deadLines.append(#"{"id":2,"result":{"thread":{"id":"thread-lost"}}}"#)
+        }
+        // The connection closes right after the thread starts.
+        let dying = FakeCodexAppServerTransport(lines: deadLines)
+        let fresh = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-kept"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Hello."}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [dying, fresh])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { try await factory.next() },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("what can you do")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(await fresh.sentMethods == ["initialize", "initialized", "thread/start", "turn/start"])
+        #expect(agentStore.selectedSession?.id == sessionID)
+        #expect(agentStore.selectedSession?.threadID == "thread-kept")
+    }
+
     /// A restored turn that Lorelei wrapped in desktop-action instructions
     /// shows the user's own words, and editing it sends them wrapped once.
     @Test func restoredWrappedTurnShowsUserWordsAndEditWrapsOnce() async throws {
