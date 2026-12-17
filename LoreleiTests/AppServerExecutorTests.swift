@@ -513,6 +513,20 @@ struct AppServerExecutorTests {
         ])
     }
 
+    /// Codex's answers to thread/resume as codex-cli 0.178.0 sends them.
+    /// Only the two that name no resumable thread count as a lost thread.
+    @Test(arguments: [
+        (-32600, "no rollout found for thread id 019b0000-0000-7000-8000-000000000000", true),
+        (-32600, "invalid session id: invalid character: expected an optional prefix of `urn:uuid:`", true),
+        (-32600, "thread 019b0000 is closing; retry thread/resume after the thread is closed", false),
+        (-32603, "no rollout found for thread id 019b0000-0000-7000-8000-000000000000", false),
+        (-32603, "error resuming thread: disk I/O error", false)
+    ] as [(Int, String, Bool)])
+    func resumeErrorCountsAsALostThreadOnlyWhenCodexSaysSo(code: Int, message: String, isGone: Bool) {
+        #expect(CodexAppServerSessionStore.saysThreadIsGone(code: code, message: message) == isGone)
+        #expect(!CodexAppServerSessionStore.saysThreadIsGone(code: nil, message: message))
+    }
+
     @Test func appServerResumeJSONRPCErrorKeepsConnectionForNewStart() async throws {
         let startedThreadIDs = StringRecorder()
         let transport = FakeCodexAppServerTransport(lines: [

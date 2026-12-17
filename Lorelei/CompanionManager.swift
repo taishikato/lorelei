@@ -1054,9 +1054,9 @@ final class CompanionManager: ObservableObject {
                     }
                 } catch {
                     outstandingSteerTranscripts.removeValue(forKey: requestID)
+                    guard isCurrentSelection(selectionToken) else { return }
                     LoreleiAnalytics.capture(.steerFailed)
                     recordDebugEvent("Steer failed - starting a new turn")
-                    guard isCurrentSelection(selectionToken) else { return }
                     routeFinalTranscriptAsNewTurn(transcript, appendUserEntry: appendUserEntry)
                 }
             }

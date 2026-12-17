@@ -264,13 +264,17 @@ struct CompanionManagerSessionSwitchTests {
         #expect(Array(texts.suffix(2)) == ["what now", "Back."])
     }
 
-    /// Only codex refusing thread/resume as an invalid request means the
-    /// stored thread is gone. Any other error answering it (an internal
-    /// error, or one without a code) fails this turn but keeps the stored
-    /// thread, so the conversation is not lost to a passing failure.
-    @Test(arguments: [#","code":-32603"#, ""])
-    func transientResumeErrorKeepsTheStoredThread(codeField: String) async throws {
-        let suiteName = "CompanionManagerSessionSwitchTransientResume-\(codeField.isEmpty)"
+    /// Only codex saying the thread does not exist means the stored thread
+    /// is gone. Any other error answering thread/resume (a thread still
+    /// closing, an internal error, one without a code) fails this turn but
+    /// keeps the stored thread, and the next turn resumes it again.
+    @Test(arguments: [
+        #"{"code":-32600,"message":"thread thread-kept is closing; retry thread/resume after the thread is closed"}"#,
+        #"{"code":-32603,"message":"failed to load rollout: resource busy"}"#,
+        #"{"message":"failed to load rollout: resource busy"}"#
+    ])
+    func transientResumeErrorKeepsTheStoredThread(error: String) async throws {
+        let suiteName = "CompanionManagerSessionSwitchTransientResume-\(error.count)"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
         defer { defaults.removePersistentDomain(forName: suiteName) }
@@ -279,7 +283,10 @@ struct CompanionManagerSessionSwitchTests {
         try agentStore.setThreadID("thread-kept", for: sessionID)
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"error":{"message":"failed to load rollout: resource busy""# + codeField + "}}"
+            #"{"id":2,"error":"# + error + "}",
+            #"{"id":3,"result":{"thread":{"id":"thread-kept"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"We talked about TextEdit."}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
@@ -293,9 +300,22 @@ struct CompanionManagerSessionSwitchTests {
         for _ in 0..<200 where manager.runStatus != .finished(success: false) {
             try await Task.sleep(for: .milliseconds(10))
         }
-
         #expect(manager.runStatus == .finished(success: false))
-        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/resume"])
+        #expect(agentStore.selectedSession?.threadID == "thread-kept")
+
+        manager.handleFinalTranscriptForTesting("try again")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(await transport.sentMethods == [
+            "initialize", "initialized", "thread/resume", "thread/resume", "turn/start"
+        ])
+        let resumedThreadIDs = try await transport.sentJSONMessages()
+            .filter { $0["method"] as? String == "thread/resume" }
+            .map { ($0["params"] as? [String: Any])?["threadId"] as? String }
+        #expect(resumedThreadIDs == ["thread-kept", "thread-kept"])
         #expect(!manager.conversationLog.map(\.text).contains(CompanionManager.unresumableConversationNotice))
         #expect(agentStore.selectedSession?.id == sessionID)
         #expect(agentStore.selectedSession?.threadID == "thread-kept")
@@ -347,6 +367,7 @@ struct CompanionManagerSessionSwitchTests {
 
         let methods = await sentMethods(transport)
         #expect(!methods.contains("turn/steer"))
+        #expect(methods.filter { $0 == "thread/start" }.count == 1)
         #expect(methods.filter { $0 == "turn/start" }.count == 1)
         #expect(manager.conversationLog.isEmpty)
         #expect(agentStore.selectedSession?.agentID == secondAgent.id)

@@ -166,8 +166,18 @@ enum CodexAppServerLaunch {
 }
 
 actor CodexAppServerSessionStore {
-    /// JSON-RPC 'Invalid Request'.
-    static let invalidRequestErrorCode = -32600
+    /// Whether codex's answer to thread/resume says the thread cannot be
+    /// resumed at all. codex-cli 0.178.0 answers a missing thread with
+    /// -32600 'no rollout found for thread id …' and a malformed id with
+    /// -32600 'invalid session id: …'. Matching the wording as well as the
+    /// code keeps other -32600 answers, such as a thread still closing,
+    /// from costing the user their conversation.
+    static func saysThreadIsGone(code: Int?, message: String) -> Bool {
+        code == -32600 && (
+            message.hasPrefix("no rollout found for thread id")
+                || message.hasPrefix("invalid session id")
+        )
+    }
 
     struct LiveConnection {
         let transport: CodexAppServerTransporting
@@ -386,14 +396,12 @@ actor CodexAppServerSessionStore {
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
             case .error(let errorRequestID, let message, let code) where errorRequestID == requestID:
-                // Only codex refusing this very thread/resume as an invalid
-                // request says the stored thread is gone: it answers a
-                // missing thread ('no rollout found for thread id …') and a
-                // malformed id ('invalid session id: …') with -32600. Any
-                // other error (internal, a transient load failure, an
-                // id-less notification below) keeps the stored thread, so
-                // the next turn tries it again.
-                if target.threadID != nil, code == Self.invalidRequestErrorCode {
+                // Only codex saying this very thread/resume names no thread
+                // means the stored thread is gone. Any other error keeps it,
+                // so the next turn tries it again - including -32600 'thread
+                // … is closing; retry thread/resume', an internal error, or
+                // an id-less notification below.
+                if target.threadID != nil, Self.saysThreadIsGone(code: code, message: message) {
                     throw CodexAppServerSessionStoreError.threadResumeRejected(message)
                 }
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
