@@ -214,6 +214,74 @@ struct AgentProjectStoreTests {
         #expect(try corruptSiblings(of: storageURL).isEmpty)
     }
 
+    /// Older builds could store one folder twice, once with a trailing
+    /// slash. Loading keeps one project for the folder instead of resetting
+    /// agents.json, and the sessions and selection that pointed at the
+    /// dropped copy move to the survivor.
+    @Test func storedDuplicateProjectFoldersMergeInsteadOfResettingTheFile() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let second = try store.createAgent(name: "Second", title: "", instructions: "")
+        let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
+        let firstSession = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+        try store.setThreadID("thread-original", for: firstSession.id)
+        let firstAgentID = store.selectedAgentID
+        let duplicateID = UUID()
+        let duplicateSessionID = UUID()
+        let secondAgentSessionID = UUID()
+
+        _ = try writeMutatedSnapshotJSON(at: storageURL) { root in
+            var projects = try #require(root["projects"] as? [[String: Any]])
+            var duplicate = projects[0]
+            duplicate["id"] = duplicateID.uuidString
+            duplicate["name"] = "Project copy"
+            duplicate["directoryPath"] = project.directoryPath + "/"
+            projects.append(duplicate)
+            root["projects"] = projects
+
+            var sessions = try #require(root["sessions"] as? [[String: Any]])
+            let original = try #require(sessions.first { $0["id"] as? String == firstSession.id.uuidString })
+            // The first agent has a thread-less session on the copy too;
+            // the second agent only ever used the copy, with a thread.
+            var duplicateSession = original
+            duplicateSession["id"] = duplicateSessionID.uuidString
+            duplicateSession["projectID"] = duplicateID.uuidString
+            duplicateSession.removeValue(forKey: "threadID")
+            sessions.append(duplicateSession)
+            var secondAgentSession = original
+            secondAgentSession["id"] = secondAgentSessionID.uuidString
+            secondAgentSession["agentID"] = second.id.uuidString
+            secondAgentSession["projectID"] = duplicateID.uuidString
+            secondAgentSession["threadID"] = "thread-second"
+            sessions.append(secondAgentSession)
+            root["sessions"] = sessions
+            root["selectedProjectID"] = duplicateID.uuidString
+        }
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        #expect(try corruptSiblings(of: storageURL).isEmpty)
+        #expect(reloaded.activeAgents.map(\.id).contains(second.id))
+        #expect(reloaded.snapshot.projects.map(\.id) == [project.id])
+        #expect(reloaded.snapshot.projects.first?.directoryPath == project.directoryPath)
+        #expect(reloaded.selectedAgentID == firstAgentID)
+        #expect(reloaded.selectedProjectID == project.id)
+        #expect(reloaded.selectedSession?.id == firstSession.id)
+        #expect(reloaded.selectedSession?.threadID == "thread-original")
+        let projectSessions = reloaded.snapshot.sessions.filter { $0.projectID == project.id }
+        let projectSessionIDs = Set(projectSessions.map(\.id))
+        #expect(projectSessionIDs == [firstSession.id, secondAgentSessionID])
+        #expect(projectSessions.first { $0.agentID == second.id }?.threadID == "thread-second")
+
+        // The merged snapshot is valid, so the next change persists it.
+        _ = try reloaded.select(agentID: second.id, projectID: project.id)
+        let again = try AgentProjectStore(storageURL: storageURL)
+        #expect(again.snapshot.projects.map(\.id) == [project.id])
+        #expect(again.selectedSession?.threadID == "thread-second")
+    }
+
     @Test func pathsAreStoredInStandardizedForm() throws {
         let root = try makeTemporaryDirectory()
         let projectDirectory = root.appending(path: "nested/../project", directoryHint: .isDirectory)

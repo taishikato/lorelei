@@ -479,6 +479,7 @@ final class AgentProjectStore: ObservableObject {
                     decoded.projects[index].directoryPath
                 )
             }
+            decoded = Self.mergingProjectsWithSameDirectory(decoded)
             try Self.validate(decoded)
             return decoded
         } catch {
@@ -671,6 +672,71 @@ final class AgentProjectStore: ObservableObject {
         next.selectedProjectID = project.id
         try validate(next)
         return next
+    }
+
+    /// Older builds could store one folder twice in forms that normalize to
+    /// the same path (for example with and without a trailing slash).
+    /// Rejecting that would reset the whole file, so loading keeps one
+    /// project per folder instead.
+    ///
+    /// The survivor is the first active project for the folder in file
+    /// order, or the first one if all are archived. The selection and the
+    /// sessions of the dropped projects move to it. Where an agent then has
+    /// two sessions for the survivor, the one that has a thread is kept,
+    /// then the most recently used one, then the earlier one in the file.
+    private static func mergingProjectsWithSameDirectory(_ snapshot: AgentProjectSnapshot) -> AgentProjectSnapshot {
+        var projectsByPath: [String: [ProjectRecord]] = [:]
+        for project in snapshot.projects {
+            projectsByPath[project.directoryPath, default: []].append(project)
+        }
+        var survivorIDs: [UUID: UUID] = [:]
+        for group in projectsByPath.values where group.count > 1 {
+            let survivor = group.first { !$0.isArchived } ?? group[0]
+            for project in group where project.id != survivor.id {
+                survivorIDs[project.id] = survivor.id
+            }
+        }
+        guard !survivorIDs.isEmpty else {
+            return snapshot
+        }
+
+        var merged = snapshot
+        merged.projects.removeAll { survivorIDs[$0.id] != nil }
+        if let selectedProjectID = merged.selectedProjectID {
+            merged.selectedProjectID = survivorIDs[selectedProjectID] ?? selectedProjectID
+        }
+
+        let remapped = snapshot.sessions.map { session -> ProjectSessionRecord in
+            guard let projectID = session.projectID, let survivorID = survivorIDs[projectID] else {
+                return session
+            }
+            return ProjectSessionRecord(
+                id: session.id,
+                agentID: session.agentID,
+                projectID: survivorID,
+                threadID: session.threadID,
+                createdAt: session.createdAt,
+                updatedAt: session.updatedAt,
+                lastUsedAt: session.lastUsedAt
+            )
+        }
+        func isPreferred(_ candidate: ProjectSessionRecord, over kept: ProjectSessionRecord) -> Bool {
+            if (candidate.threadID != nil) != (kept.threadID != nil) {
+                return candidate.threadID != nil
+            }
+            return candidate.lastUsedAt > kept.lastUsedAt
+        }
+        var keptByPair: [String: ProjectSessionRecord] = [:]
+        for session in remapped {
+            let pair = "\(session.agentID.uuidString)|\(session.projectID?.uuidString ?? "")"
+            if let kept = keptByPair[pair], !isPreferred(session, over: kept) {
+                continue
+            }
+            keptByPair[pair] = session
+        }
+        let keptIDs = Set(keptByPair.values.map(\.id))
+        merged.sessions = remapped.filter { keptIDs.contains($0.id) }
+        return merged
     }
 
     private static func validate(_ snapshot: AgentProjectSnapshot) throws {
