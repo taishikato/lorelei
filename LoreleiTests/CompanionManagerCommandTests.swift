@@ -40,6 +40,37 @@ struct CompanionManagerCommandTests {
         #expect(manager.runStatus == .finished(success: false))
     }
 
+    @Test func generalSessionAnswersEditRequestsWithSelectAProjectWithoutStartingCodex() async throws {
+        let suiteName = "CompanionManagerGeneralWorkspaceWriteTests"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let transport = FakeCodexAppServerTransport(lines: [])
+        let factoryCallCount = AsyncCounter()
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            codexAppServerTransportFactory: {
+                await factoryCallCount.increment()
+                return transport
+            },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("update the readme")
+        for _ in 0..<200 where manager.latestResultSummary == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // General's thread runs in the home folder, so an edit request must
+        // never reach Codex with a writable sandbox there.
+        #expect(manager.latestResultSummary == WorkspaceCommandExecutor.projectRequiredSummary)
+        #expect(manager.runStatus == .finished(success: false))
+        #expect(await factoryCallCount.value == 0)
+        #expect(try await transport.sentJSONMessages().isEmpty)
+    }
+
     @Test func projectSessionRunsWorkspaceCommandsInTheProjectFolder() async throws {
         let suiteName = "CompanionManagerProjectWorkspaceCommandTests"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -662,10 +693,15 @@ struct CompanionManagerCommandTests {
             #"{"method":"item/agentMessage/delta","params":{"delta":"Updated README."}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
+        let projectFolder = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: projectFolder) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let project = try agentStore.addProject(name: "Project", directoryURL: projectFolder)
+        _ = try agentStore.select(agentID: agentStore.selectedAgentID, projectID: project.id)
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            agentProjectStore: agentStore,
             codexAppServerTransportFactory: { transport }
         )
 

@@ -61,7 +61,7 @@ struct WorkspaceCommandExecutor {
 #endif
 
     static let projectRequiredSummary =
-        "Select a project first. Git status, diff and tests run in a project's folder, and General has none."
+        "Select a project first. Git status, diff, tests and file edits run in a project's folder, and General has none."
 
     func run(_ action: LoreleiCommandAction, workspacePath: String?) async -> WorkspaceCommandResult {
         guard action.requiresWorkspace else {

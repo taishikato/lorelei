@@ -95,7 +95,7 @@ General runs in your home folder and is meant for desktop tasks and questions.
 - Commands like 'open …', 'click …', 'type …' become desktop actions.
 - 'What's on my screen?' style questions capture the screen and answer.
   With text selected, questions like 'what does this mean?' are answered about the selection instead - no screenshot taken.
-- Git and coding requests ('what changed?', 'update the readme') run in the selected project's folder; git status, diff and tests ask you to select a project when General is selected.
+- Git and coding requests ('what changed?', 'update the readme') run in the selected project's folder; git status, diff, tests and edits ask you to select a project when General is selected.
 - Prefer typing? The expanded toolbar has a text field; press Return to send the message through the same pipeline as voice.
 - Turn on **Conversation history** in Settings to save transcripts and answers to a local file (`~/Library/Application Support/Lorelei/history/`); the View button opens a history window with past conversations.
 - Press **Stop** in the expanded toolbar to interrupt a run instantly.

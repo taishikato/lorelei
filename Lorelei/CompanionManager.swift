@@ -935,6 +935,20 @@ final class CompanionManager: ObservableObject {
                 finishRun(with: result, taskID: taskID, selectionToken: selectionToken)
                 return
             case .codexWorkspaceWrite(let prompt):
+                // Edits belong to a Project. General has no folder of its
+                // own, and its Codex thread runs in the home folder, which
+                // must never become writable through a voice command.
+                guard selectedProject != nil else {
+                    finishRun(
+                        with: WorkspaceCommandResult(
+                            summary: WorkspaceCommandExecutor.projectRequiredSummary,
+                            status: .missingWorkspace
+                        ),
+                        taskID: taskID,
+                        selectionToken: selectionToken
+                    )
+                    return
+                }
                 let result = await runCodexAppServerTurn(
                     prompt: CodexPromptBuilder.workspaceWritePrompt(for: prompt),
                     sandboxPolicy: "workspaceWrite",

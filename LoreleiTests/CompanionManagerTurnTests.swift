@@ -413,10 +413,15 @@ struct CompanionManagerTurnTests {
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
         let factoryCallCount = AsyncCounter()
+        let projectFolder = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: projectFolder) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let project = try agentStore.addProject(name: "Project", directoryURL: projectFolder)
+        _ = try agentStore.select(agentID: agentStore.selectedAgentID, projectID: project.id)
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            agentProjectStore: agentStore,
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
