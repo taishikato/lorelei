@@ -20,12 +20,6 @@ struct RunningApplicationMatcherTests {
         localizedName: "Open and Save Panel Service (TextEdit)",
         activationPolicy: .prohibited
     )
-    private let textEditHelper = RunningAppCandidate(
-        processIdentifier: 102,
-        bundleIdentifier: "com.example.TextEditHelper",
-        localizedName: "TextEdit Helper",
-        activationPolicy: .regular
-    )
     private let chrome = RunningAppCandidate(
         processIdentifier: 200,
         bundleIdentifier: "com.google.Chrome",
@@ -38,32 +32,76 @@ struct RunningApplicationMatcherTests {
         localizedName: "Google Chrome Helper (Aperitif)",
         activationPolicy: .accessory
     )
-    private let menuBarApp = RunningAppCandidate(
+    private let safariPreview = RunningAppCandidate(
         processIdentifier: 300,
+        bundleIdentifier: "com.apple.SafariTechnologyPreview",
+        localizedName: "Safari Technology Preview",
+        activationPolicy: .regular
+    )
+    private let menuBarApp = RunningAppCandidate(
+        processIdentifier: 400,
         bundleIdentifier: "pl.maketheweb.cleanshotx",
         localizedName: "CleanShot X",
         activationPolicy: .accessory
     )
+    private let code = RunningAppCandidate(
+        processIdentifier: 500,
+        bundleIdentifier: "com.example.Code",
+        localizedName: "Code",
+        activationPolicy: .regular
+    )
+    private let visualStudioCode = RunningAppCandidate(
+        processIdentifier: 501,
+        bundleIdentifier: "com.microsoft.VSCode",
+        localizedName: "Visual Studio Code",
+        activationPolicy: .regular
+    )
 
     @Test func appNameResolvesToTheAppNotItsHelperProcesses() {
         for order in [[savePanelService, textEdit], [textEdit, savePanelService]] {
-            let ranked = RunningAppCandidate.ranked(order, appName: "TextEdit", bundleIdentifier: nil)
-            #expect(ranked == [textEdit])
+            #expect(RunningAppCandidate.ranked(order, appName: "TextEdit", bundleIdentifier: nil) == [textEdit])
         }
     }
 
-    @Test func exactNameMatchOutranksPartialNameMatch() {
-        let ranked = RunningAppCandidate.ranked([textEditHelper, textEdit], appName: "textedit", bundleIdentifier: nil)
-        #expect(ranked.first == textEdit)
+    @Test func bundleIdentifierMustMatchExactly() {
+        let safari = RunningAppCandidate.ranked(
+            [safariPreview],
+            appName: "Safari",
+            bundleIdentifier: "com.apple.Safari"
+        )
+        let chromeByBundle = RunningAppCandidate.ranked(
+            [chromeHelper],
+            appName: "Chrome",
+            bundleIdentifier: "com.google.Chrome"
+        )
+        #expect(safari.isEmpty)
+        #expect(chromeByBundle.isEmpty)
     }
 
-    @Test func bundleIdentifierMatchOutranksNameMatch() {
+    @Test func bundleIdentifierIgnoresTheName() {
         let ranked = RunningAppCandidate.ranked(
-            [textEdit, textEditHelper],
+            [textEdit, chrome],
             appName: "TextEdit",
-            bundleIdentifier: "com.example.TextEditHelper"
+            bundleIdentifier: "com.google.Chrome"
         )
-        #expect(ranked.first == textEditHelper)
+        #expect(ranked == [chrome])
+    }
+
+    @Test func nameNeverResolvesToADifferentApp() {
+        #expect(RunningAppCandidate.ranked([safariPreview], appName: "Safari", bundleIdentifier: nil).isEmpty)
+        #expect(RunningAppCandidate.ranked([chromeHelper], appName: "Chrome", bundleIdentifier: nil).isEmpty)
+        #expect(RunningAppCandidate.ranked([safariPreview], appName: "Safari Technology", bundleIdentifier: nil).isEmpty)
+    }
+
+    @Test func nameWithoutTheVendorPrefixResolvesToTheApp() {
+        for order in [[chromeHelper, chrome], [chrome, chromeHelper]] {
+            #expect(RunningAppCandidate.ranked(order, appName: "Chrome", bundleIdentifier: nil) == [chrome])
+        }
+    }
+
+    @Test func exactNameOutranksNameSuffix() {
+        let ranked = RunningAppCandidate.ranked([visualStudioCode, code], appName: "code", bundleIdentifier: nil)
+        #expect(ranked == [code, visualStudioCode])
     }
 
     @Test func prohibitedHelperIsNeverATargetEvenByBundleIdentifier() {
@@ -75,30 +113,9 @@ struct RunningApplicationMatcherTests {
         #expect(ranked.isEmpty)
     }
 
-    @Test func regularAppOutranksAccessoryHelperWithTheSameMatch() {
-        for order in [[chromeHelper, chrome], [chrome, chromeHelper]] {
-            let ranked = RunningAppCandidate.ranked(order, appName: "Chrome", bundleIdentifier: nil)
-            #expect(ranked.first == chrome)
-        }
-    }
-
-    @Test func longerRequestedNameNeverResolvesToADifferentApp() {
-        let safari = RunningAppCandidate(
-            processIdentifier: 400,
-            bundleIdentifier: "com.apple.Safari",
-            localizedName: "Safari",
-            activationPolicy: .regular
-        )
-        let ranked = RunningAppCandidate.ranked(
-            [safari],
-            appName: "Safari Technology Preview",
-            bundleIdentifier: nil
-        )
-        #expect(ranked.isEmpty)
-    }
-
-    @Test func menuBarAppIsATargetByName() {
-        let ranked = RunningAppCandidate.ranked([chrome, menuBarApp], appName: "CleanShot", bundleIdentifier: nil)
-        #expect(ranked == [menuBarApp])
+    @Test func menuBarAppIsATargetByExactNameOrBundleIdentifier() {
+        #expect(RunningAppCandidate.ranked([chrome, menuBarApp], appName: "CleanShot X", bundleIdentifier: nil) == [menuBarApp])
+        #expect(RunningAppCandidate.ranked([menuBarApp], appName: nil, bundleIdentifier: "pl.maketheweb.cleanshotx") == [menuBarApp])
+        #expect(RunningAppCandidate.ranked([menuBarApp], appName: "X", bundleIdentifier: nil).isEmpty)
     }
 }

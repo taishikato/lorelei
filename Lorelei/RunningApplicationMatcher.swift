@@ -20,47 +20,48 @@ nonisolated struct RunningAppCandidate: Equatable {
     let localizedName: String?
     let activationPolicy: ActivationPolicy
 
-    /// Matching processes, best first: bundle identifier, then exact name,
-    /// then partial name; within each, regular apps before accessory apps.
+    /// The processes the request names, best first.
     ///
-    /// Prohibited processes are never targets. They include the helpers that
-    /// carry an app's name, such as "Open and Save Panel Service (TextEdit)",
-    /// and cannot be activated. Accessory apps stay eligible because menu bar
-    /// apps are accessory too.
+    /// - A bundle identifier, when given, must match exactly; the name is
+    ///   then ignored, so a different app can never stand in for it.
+    /// - Otherwise the app's name must equal the requested name, or end with
+    ///   it as whole words ("Chrome" names "Google Chrome", "Word" names
+    ///   "Microsoft Word"). "Safari" does not name "Safari Technology
+    ///   Preview", and "Chrome" does not name "Google Chrome Helper".
+    /// - Prohibited processes are never targets: they include the helpers
+    ///   that carry an app's name, such as "Open and Save Panel Service
+    ///   (TextEdit)", and cannot be activated. Accessory processes, which
+    ///   include menu bar apps but also helpers, are targets only by bundle
+    ///   identifier or exact name.
     static func ranked(
         _ candidates: [RunningAppCandidate],
         appName: String?,
         bundleIdentifier: String?
     ) -> [RunningAppCandidate] {
-        let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        func matchRank(_ candidate: RunningAppCandidate) -> Int? {
-            if let bundleIdentifier, candidate.bundleIdentifier == bundleIdentifier {
-                return 0
+        let bundleIdentifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        func rank(_ candidate: RunningAppCandidate) -> [Int]? {
+            let policy: Int
+            switch candidate.activationPolicy {
+            case .regular: policy = 0
+            case .accessory: policy = 1
+            case .prohibited: return nil
             }
-            guard let name, !name.isEmpty, let localizedName = candidate.localizedName else { return nil }
-            if localizedName.caseInsensitiveCompare(name) == .orderedSame {
-                return 1
+            if let bundleIdentifier, !bundleIdentifier.isEmpty {
+                return candidate.bundleIdentifier == bundleIdentifier ? [0, policy] : nil
             }
-            // One direction only: "Safari Technology Preview" must not
-            // resolve to a running Safari.
-            if localizedName.localizedCaseInsensitiveContains(name) {
-                return 2
+            guard let name, !name.isEmpty,
+                  let localizedName = candidate.localizedName?.lowercased() else { return nil }
+            if localizedName == name {
+                return [1, policy]
+            }
+            if candidate.activationPolicy == .regular, localizedName.hasSuffix(" " + name) {
+                return [2, policy]
             }
             return nil
         }
-        func policyRank(_ policy: ActivationPolicy) -> Int? {
-            switch policy {
-            case .regular: return 0
-            case .accessory: return 1
-            case .prohibited: return nil
-            }
-        }
         return candidates.enumerated()
-            .compactMap { index, candidate -> (key: [Int], candidate: RunningAppCandidate)? in
-                guard let match = matchRank(candidate),
-                      let policy = policyRank(candidate.activationPolicy) else { return nil }
-                return ([match, policy, index], candidate)
-            }
+            .compactMap { index, candidate in rank(candidate).map { (key: $0 + [index], candidate: candidate) } }
             .sorted { $0.key.lexicographicallyPrecedes($1.key) }
             .map(\.candidate)
     }

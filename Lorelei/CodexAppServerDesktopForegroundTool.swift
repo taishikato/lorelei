@@ -479,8 +479,10 @@ enum LiveDesktopForegrounding {
             appName: appName,
             bundleIdentifier: bundleIdentifier
         )
+        // Only windows of the matched processes count. Matching on the window
+        // owner's name would accept "Safari Technology Preview" for Safari, or
+        // a helper's panel for its app.
         let processIDs = Set(runningApplications.map(\.processIdentifier))
-        let ownerNameCandidates = ownerNameCandidates(appName: appName, bundleIdentifier: bundleIdentifier)
 
         guard let windows = CGWindowListCopyWindowInfo(
             [.optionOnScreenOnly, .excludeDesktopElements],
@@ -495,17 +497,10 @@ enum LiveDesktopForegrounding {
                 return false
             }
 
-            if let ownerProcessID = window[kCGWindowOwnerPID as String] as? pid_t,
-               processIDs.contains(ownerProcessID) {
-                return true
-            }
-
-            guard let ownerName = window[kCGWindowOwnerName as String] as? String else {
+            guard let ownerProcessID = window[kCGWindowOwnerPID as String] as? pid_t else {
                 return false
             }
-            return ownerNameCandidates.contains { candidate in
-                ownerName.localizedCaseInsensitiveContains(candidate)
-            }
+            return processIDs.contains(ownerProcessID)
         }
     }
 
@@ -534,9 +529,11 @@ enum LiveDesktopForegrounding {
 
     @MainActor
     private static func applicationURL(appName: String?, bundleIdentifier: String?) -> URL? {
-        if let bundleIdentifier,
-           let appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier) {
-            return appURL
+        // A named bundle identifier is the only acceptable target; falling
+        // back to a name search could launch a different app.
+        if let bundleIdentifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !bundleIdentifier.isEmpty {
+            return NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleIdentifier)
         }
 
         if let runningApplication = matchingRunningApplications(
@@ -580,19 +577,6 @@ enum LiveDesktopForegrounding {
             candidates.append("Google Chrome")
         }
         return candidates.map { $0.hasSuffix(".app") ? $0 : "\($0).app" }
-    }
-
-    private static func ownerNameCandidates(appName: String?, bundleIdentifier: String?) -> [String] {
-        var candidates: [String] = []
-        if let appName = appName?.trimmingCharacters(in: .whitespacesAndNewlines),
-           !appName.isEmpty {
-            candidates.append(appName)
-        }
-        if bundleIdentifier == "com.google.Chrome" {
-            candidates.append("Google Chrome")
-            candidates.append("Chrome")
-        }
-        return candidates
     }
 
     private static func windowIsNormalLayer(_ window: [String: Any]) -> Bool {
