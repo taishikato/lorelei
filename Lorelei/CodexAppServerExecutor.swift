@@ -609,7 +609,7 @@ private struct CodexAppServerTurnAttemptResult {
     }
 }
 
-private actor CodexAppServerSteerRequestTracker {
+private actor CodexAppServerPendingRequestIDs {
     private var requestIDs = Set<Int>()
 
     func insert(_ requestID: Int) {
@@ -699,7 +699,11 @@ final class CodexAppServerExecutor {
     private let timeoutInterruptGraceSeconds: TimeInterval
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
-    private let steerRequestTracker = CodexAppServerSteerRequestTracker()
+    private let steerRequestTracker = CodexAppServerPendingRequestIDs()
+    /// turn/interrupt requests Lorelei sent. Stop can send one more than
+    /// once, and codex may answer a late one with an error; that answer is
+    /// not a reason to drop the connection.
+    private let interruptRequestTracker = CodexAppServerPendingRequestIDs()
     private let operationGate = CodexAppServerOperationGate()
     private let dynamicToolSpecsResolver: () -> [CodexAppServerDynamicToolSpec]
     private let developerInstructionsResolver: @Sendable (String) -> String?
@@ -945,8 +949,12 @@ final class CodexAppServerExecutor {
         return requestID
     }
 
-    func reserveRequestID() async -> Int {
-        await sessionStore.nextRequestID()
+    /// A request ID for turn/interrupt. An error answering it is ignored
+    /// instead of ending the session.
+    func reserveInterruptRequestID() async -> Int {
+        let requestID = await sessionStore.nextRequestID()
+        await interruptRequestTracker.insert(requestID)
+        return requestID
     }
 
     func sendSteerRequest(
@@ -1224,6 +1232,11 @@ final class CodexAppServerExecutor {
                         emitProgress(.steerFailed(requestID: requestID, message: message), binding: binding)
                         continue
                     }
+                    if await interruptRequestTracker.consume(requestID) {
+                        // For example a repeated Stop's interrupt reaching
+                        // a turn that is already ending.
+                        continue
+                    }
                     await sessionStore.invalidate()
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
                 case .error(nil, let message):
@@ -1231,7 +1244,9 @@ final class CodexAppServerExecutor {
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
                 case .threadWaitingOnApproval(let waitingOnApproval):
                     isWaitingOnApproval = waitingOnApproval
-                case .response, .threadStarted, .ignored:
+                case .response(let requestID):
+                    await interruptRequestTracker.remove(requestID)
+                case .threadStarted, .ignored:
                     break
                 }
 

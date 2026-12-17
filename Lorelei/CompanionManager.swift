@@ -153,6 +153,7 @@ final class CompanionManager: ObservableObject {
     private let isChatGPTRunning: @Sendable () -> Bool
     private let runStatusIdleReturnDelay: Duration
     private let transcribingWatchdogDelay: Duration
+    private let stopEscalationWait: @Sendable () async throws -> Void
     /// Tests inject a fake so no real accessibility action ever runs.
     private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
@@ -161,10 +162,15 @@ final class CompanionManager: ObservableObject {
     private var pendingCodexAppServerApproval: CheckedContinuation<CodexAppServerApprovalDecision, Never>?
     private var liveCodexAppServerTransport: CodexAppServerTransporting?
     private var activeTurn: (threadID: String, turnID: String)?
+    /// The turn the user stopped, until it ends. Kept apart from
+    /// `activeTurn`: a stopping turn can no longer be steered.
+    private var stoppingTurn: StoppingTurn?
     private var outstandingSteerTranscripts: [Int: String] = [:]
     private var responseTaskTracker = CompanionResponseTaskTracker()
     /// The currently running AI response task, if any. Cancelled when the user
-    /// speaks again so a new response can begin immediately.
+    /// speaks again so a new response can begin immediately - unless the user
+    /// stopped it: a stopped turn winds down on its own, and the new turn
+    /// waits for it.
     private var currentResponseTask: Task<Void, Never>?
     private var currentSelectionToken = UUID()
     private var activeTurnSelectionToken: UUID?
@@ -274,6 +280,7 @@ final class CompanionManager: ObservableObject {
         isChatGPTRunning: (@Sendable () -> Bool)? = nil,
         runStatusIdleReturnDelay: Duration = .seconds(4),
         transcribingWatchdogDelay: Duration = .seconds(6),
+        stopEscalationWait: (@Sendable () async throws -> Void)? = nil,
         overlayWindowManager: (any OverlayWindowManaging)? = nil,
         audioFeedback: BuddyAudioFeedbacking? = nil,
         desktopActionExecutor: (any DesktopActionExecuting)? = nil
@@ -321,6 +328,9 @@ final class CompanionManager: ObservableObject {
         }
         self.runStatusIdleReturnDelay = runStatusIdleReturnDelay
         self.transcribingWatchdogDelay = transcribingWatchdogDelay
+        self.stopEscalationWait = stopEscalationWait ?? {
+            try await Task.sleep(for: CompanionManager.stopEscalationDelay)
+        }
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
         self.desktopActionExecutorOverride = desktopActionExecutor
     }
@@ -366,6 +376,8 @@ final class CompanionManager: ObservableObject {
         currentResponseTask = nil
         _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
+        stoppingTurn?.escalation?.cancel()
+        stoppingTurn = nil
         outstandingSteerTranscripts.removeAll()
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
@@ -709,32 +721,135 @@ final class CompanionManager: ObservableObject {
         responseTaskTracker.markCurrentStopped()
         cancelPendingCodexAppServerApprovalForStop()
 
+        // Already stopping: Stop again, or Stop of a turn spoken meanwhile
+        // that waits for the stopped one. Ask codex again; never restart it
+        // for that. The first Stop's deadline still bounds the wait.
+        if let stoppingTurn {
+            showStoppingStatus()
+            sendInterrupt(for: stoppingTurn)
+            return
+        }
+
         if let activeTurn,
            let liveCodexAppServerTransport,
-           let codexAppServerExecutor {
+           let codexAppServerExecutor,
+           let task = currentResponseTask,
+           let taskID = responseTaskTracker.currentTaskID,
+           let selectionToken = activeTurnSelectionToken {
             // Speech after Stop starts a new turn instead of steering the
-            // stopped one.
+            // stopped one; that turn waits for this one to end.
             self.activeTurn = nil
             outstandingSteerTranscripts.removeAll()
-            Task { @MainActor in
+            var stopping = StoppingTurn(
+                taskID: taskID,
+                selectionToken: selectionToken,
+                task: task,
+                threadID: activeTurn.threadID,
+                turnID: activeTurn.turnID,
+                transport: liveCodexAppServerTransport,
+                executor: codexAppServerExecutor
+            )
+            stopping.escalation = Task { @MainActor [weak self, stopEscalationWait] in
                 do {
-                    let requestID = await codexAppServerExecutor.reserveRequestID()
-                    try await codexAppServerExecutor.sendInterruptRequest(
-                        id: requestID,
-                        threadID: activeTurn.threadID,
-                        turnID: activeTurn.turnID,
-                        transport: liveCodexAppServerTransport
-                    )
+                    try await stopEscalationWait()
                 } catch {
-                    await stopCurrentRunByInvalidatingSession()
+                    return
                 }
+                await self?.escalateStop(taskID: taskID)
             }
+            stoppingTurn = stopping
+            showStoppingStatus()
+            sendInterrupt(for: stopping)
             return
         }
 
         Task { @MainActor in
             await stopCurrentRunByInvalidatingSession()
         }
+    }
+
+    /// How long a stopped turn may take to end after Stop before Lorelei
+    /// restarts codex to end it. codex answers turn/interrupt by aborting
+    /// the model stream and the running tool, normally well under a second;
+    /// five seconds also covers a slow tool teardown (a computer-use action
+    /// finishing) without leaving the user on 'Stopping…' long enough to
+    /// look hung. It matches the executor's own wait after its timeout's
+    /// interrupt (`timeoutInterruptGraceSeconds`).
+    static let stopEscalationDelay: Duration = .seconds(5)
+    static let stoppingActivity = "Stopping…"
+
+    /// A turn the user stopped that has not ended yet. codex was asked to
+    /// interrupt it, and Lorelei waits for its turn/completed on the same
+    /// connection instead of killing codex.
+    private struct StoppingTurn {
+        let taskID: UUID
+        let selectionToken: UUID
+        let task: Task<Void, Never>
+        let threadID: String
+        let turnID: String
+        let transport: CodexAppServerTransporting
+        let executor: CodexAppServerExecutor
+        /// Restarts codex if the turn has not ended by the deadline.
+        var escalation: Task<Void, Never>?
+        var isEscalated = false
+
+        /// Returns once the stopped turn ended and anything the deadline
+        /// started has finished, so the next user of the connection never
+        /// overlaps either.
+        func drained() async {
+            await task.value
+            await escalation?.value
+        }
+    }
+
+    private func showStoppingStatus() {
+        runStatusIdleReturnTask?.cancel()
+        runStatusIdleReturnTask = nil
+        cancelTranscribingWatchdog()
+        currentActivity = Self.stoppingActivity
+        runStatus = .working(Self.stoppingActivity)
+    }
+
+    private func sendInterrupt(for stopping: StoppingTurn) {
+        Task { @MainActor in
+            do {
+                let requestID = await stopping.executor.reserveInterruptRequestID()
+                try await stopping.executor.sendInterruptRequest(
+                    id: requestID,
+                    threadID: stopping.threadID,
+                    turnID: stopping.turnID,
+                    transport: stopping.transport
+                )
+            } catch {
+                await escalateStop(taskID: stopping.taskID)
+            }
+        }
+    }
+
+    /// The stopped turn did not end in time, or its interrupt could not be
+    /// sent: restart codex, which ends the turn for certain.
+    private func escalateStop(taskID: UUID) async {
+        guard var stopping = stoppingTurn,
+              stopping.taskID == taskID,
+              !stopping.isEscalated
+        else {
+            return
+        }
+        stopping.isEscalated = true
+        stoppingTurn = stopping
+        LoreleiDiagLog.log("stop: stopped turn did not end; restarting codex")
+        recordDebugEvent("Stopped turn did not end - restarting Codex")
+        await stopping.executor.invalidateSession()
+        stopping.task.cancel()
+        finishRun(with: Self.stoppedResult, taskID: taskID, selectionToken: stopping.selectionToken)
+    }
+
+    /// Called when a response task ends: if it was the stopping turn, it no
+    /// longer needs its deadline.
+    private func endStoppingTurn(ifOwnedBy taskID: UUID) {
+        guard let stoppingTurn, stoppingTurn.taskID == taskID else { return }
+        stoppingTurn.escalation?.cancel()
+        self.stoppingTurn = nil
     }
 
     func startNewChatSession() {
@@ -872,6 +987,11 @@ final class CompanionManager: ObservableObject {
     func seedConversationEntryForTesting(role: ConversationEntry.Role, text: String) {
         conversation.append(role: role, text: text)
     }
+
+    /// True from Stop until the stopped turn has ended.
+    var hasStoppingTurnForTesting: Bool {
+        stoppingTurn != nil
+    }
 #endif
 
     /// Routes final transcripts to Lorelei's current local workspace and Codex actions.
@@ -925,7 +1045,13 @@ final class CompanionManager: ObservableObject {
     }
 
     private func routeFinalTranscriptAsNewTurn(_ transcript: String, appendUserEntry: Bool = true) {
-        currentResponseTask?.cancel()
+        // A stopped turn is left to end on its own (cancelling it would cut
+        // the connection, and the new turn would pay a codex restart); the
+        // new turn waits for it instead.
+        let drainingTurn = stoppingTurn
+        if drainingTurn?.taskID != responseTaskTracker.currentTaskID {
+            currentResponseTask?.cancel()
+        }
         _ = resolvePendingCodexAppServerApproval(.cancel)
         lastTranscript = transcript
         if appendUserEntry {
@@ -950,7 +1076,10 @@ final class CompanionManager: ObservableObject {
         }
 
         currentResponseTask = Task { @MainActor in
-            defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
+            defer {
+                finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken)
+                endStoppingTurn(ifOwnedBy: taskID)
+            }
             voiceState = .processing
 
             if case let .unsupported(message) = action {
@@ -960,6 +1089,20 @@ final class CompanionManager: ObservableObject {
                     selectionToken: selectionToken
                 )
                 return
+            }
+
+            // The stopped turn still owns the connection until it ends;
+            // this turn runs on the same connection after it.
+            if let drainingTurn {
+                if isCurrentTurn(taskID: taskID, selectionToken: selectionToken) {
+                    showStoppingStatus()
+                }
+                await drainingTurn.drained()
+                guard !Task.isCancelled, mayTurnAct(taskID: taskID, selectionToken: selectionToken) else {
+                    // Stopped while it waited: it never ran.
+                    finishRun(with: Self.stoppedResult, taskID: taskID, selectionToken: selectionToken)
+                    return
+                }
             }
 
             beginRunStatus(taskID: taskID, selectionToken: selectionToken)
@@ -1742,7 +1885,7 @@ final class CompanionManager: ObservableObject {
            let transport = abandonedWork.transport,
            let executor = abandonedWork.executor {
             do {
-                let requestID = await executor.reserveRequestID()
+                let requestID = await executor.reserveInterruptRequestID()
                 try await executor.sendInterruptRequest(
                     id: requestID,
                     threadID: turn.threadID,
