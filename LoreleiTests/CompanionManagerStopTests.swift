@@ -368,6 +368,54 @@ struct CompanionManagerStopTests {
         #expect(await factory.callCount == 1)
     }
 
+    /// The user speaks and presses Stop right away: the steer's task has
+    /// not sent anything yet. The words must not go to the stopped turn
+    /// (which will not act on them); they start a new turn once it ends.
+    @Test func steerRacingStopStartsANewTurnInstead() async throws {
+        let suiteName = "CompanionManagerStopSteerRace"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let transport = BlockingCodexAppServerTransport(lines: Self.runningTurnLines)
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            codexAppServerTransportFactory: { try await factory.next() },
+            computerUseInstallationOverride: .some(nil),
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("open TextEdit and press the button")
+        for _ in 0..<200 where manager.streamText != "Working" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        manager.handleFinalTranscriptForTesting("and Chrome too")
+        manager.stopCurrentRun()
+        for _ in 0..<200 where await interrupts(transport).isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"interrupted"}}"#)
+        for _ in 0..<200 where await turnStarts(transport).count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Opened Chrome."}}"#)
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(!(await sentJSON(transport)).contains { $0["method"] as? String == "turn/steer" })
+        let newTurnStart = try #require(await turnStarts(transport).last)
+        let newTurnParams = try #require(newTurnStart["params"] as? [String: Any])
+        #expect(textItems(try #require(newTurnParams["input"] as? [[String: Any]])).contains { $0.contains("and Chrome too") })
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(manager.conversationLog.map(\.text).contains("and Chrome too"))
+        #expect(!manager.conversationLog.contains { $0.text.hasPrefix("↪") })
+        #expect(await factory.callCount == 1)
+    }
+
     private static let runningTurnLines = [
         #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
         #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,

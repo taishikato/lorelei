@@ -1002,6 +1002,16 @@ final class CompanionManager: ObservableObject {
             Task { @MainActor in
                 let selectionToken = self.currentSelectionToken
                 let requestID = await codexAppServerExecutor.reserveSteerRequestID()
+                // Stop (or the turn's end) can land while the ID is
+                // reserved. The stopped turn will not act on the words, so
+                // they start a new turn, which waits for the stopped one.
+                guard isStillActiveTurn(activeTurn) else {
+                    await codexAppServerExecutor.forgetSteerRequestID(requestID)
+                    guard isCurrentSelection(selectionToken) else { return }
+                    recordDebugEvent("Turn ended before the steer - starting a new turn")
+                    routeFinalTranscriptAsNewTurn(transcript, appendUserEntry: appendUserEntry)
+                    return
+                }
                 outstandingSteerTranscripts[requestID] = transcript
                 do {
                     try await codexAppServerExecutor.sendSteerRequest(
@@ -1012,6 +1022,15 @@ final class CompanionManager: ObservableObject {
                         transport: liveCodexAppServerTransport
                     )
                     guard isCurrentSelection(selectionToken) else { return }
+                    // Stopped while the steer was on its way: the stopped
+                    // turn will not act on it. Run the words as a new turn;
+                    // an error answering the steer then finds no entry.
+                    guard isStillActiveTurn(activeTurn) else {
+                        outstandingSteerTranscripts.removeValue(forKey: requestID)
+                        recordDebugEvent("Turn stopped while steering - starting a new turn")
+                        routeFinalTranscriptAsNewTurn(transcript, appendUserEntry: appendUserEntry)
+                        return
+                    }
                     conversation.append(role: .user, text: "↪ \(transcript)")
                     recordHistory(role: "user", text: transcript)
                     LoreleiAnalytics.capture(.steerSent)
@@ -1042,6 +1061,12 @@ final class CompanionManager: ObservableObject {
         }
 
         routeFinalTranscriptAsNewTurn(transcript, appendUserEntry: appendUserEntry)
+    }
+
+    /// Whether `turn` is still the turn speech steers: not stopped, not
+    /// ended, and not replaced.
+    private func isStillActiveTurn(_ turn: (threadID: String, turnID: String)) -> Bool {
+        activeTurn?.threadID == turn.threadID && activeTurn?.turnID == turn.turnID
     }
 
     private func routeFinalTranscriptAsNewTurn(_ transcript: String, appendUserEntry: Bool = true) {

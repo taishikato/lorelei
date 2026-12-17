@@ -949,6 +949,11 @@ final class CodexAppServerExecutor {
         return requestID
     }
 
+    /// For a reserved steer that is never sent.
+    func forgetSteerRequestID(_ requestID: Int) async {
+        await steerRequestTracker.remove(requestID)
+    }
+
     /// A request ID for turn/interrupt. An error answering it is ignored
     /// instead of ending the session.
     func reserveInterruptRequestID() async -> Int {
