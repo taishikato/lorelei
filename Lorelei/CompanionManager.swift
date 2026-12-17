@@ -1416,6 +1416,12 @@ final class CompanionManager: ObservableObject {
         }
         let installationOverride = computerUseInstallationOverride
         let isChatGPTRunning = self.isChatGPTRunning
+        // Known limit: codex runs the computer-use MCP server itself and
+        // calls it directly, so those calls never pass through the turn
+        // binding that gates Lorelei's own dynamic tools and approvals. A
+        // stopped or abandoned turn can keep using it until codex handles
+        // the interrupt (or Lorelei restarts codex). Only the approvals
+        // codex asks Lorelei for are gated.
         let configOverridesResolver: @Sendable () -> [String: Any] = {
             guard let computerUseInstallation = Self.resolveComputerUseInstallation(
                 override: installationOverride,
