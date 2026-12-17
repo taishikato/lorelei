@@ -89,7 +89,7 @@ struct AgentProjectStoreTests {
         let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
         _ = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
 
-        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        let standardizedPath = AgentProjectStore.normalizedDirectoryPath(from: projectDirectory)
         #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
             try store.addProject(name: "Copy", directoryURL: projectDirectory)
         }
@@ -104,7 +104,7 @@ struct AgentProjectStoreTests {
         _ = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
 
         let aliasedDirectory = root.appending(path: "project/../project", directoryHint: .isDirectory)
-        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        let standardizedPath = AgentProjectStore.normalizedDirectoryPath(from: projectDirectory)
         #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
             try store.addProject(name: "Alias", directoryURL: aliasedDirectory)
         }
@@ -118,10 +118,75 @@ struct AgentProjectStoreTests {
         let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
         try store.archiveProject(id: project.id)
 
-        let standardizedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        let standardizedPath = AgentProjectStore.normalizedDirectoryPath(from: projectDirectory)
         #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
             try store.addProject(name: "Replacement", directoryURL: projectDirectory)
         }
+    }
+
+    @Test func normalizedDirectoryPathIsLexical() {
+        #expect(AgentProjectStore.normalizedDirectoryPath("/Users/example/Project") == "/Users/example/Project")
+        #expect(AgentProjectStore.normalizedDirectoryPath("/Users/example/Project/") == "/Users/example/Project")
+        #expect(AgentProjectStore.normalizedDirectoryPath("/Users//example/./nested/../Project//") == "/Users/example/Project")
+        #expect(AgentProjectStore.normalizedDirectoryPath("/private/tmp/missing") == "/private/tmp/missing")
+        #expect(AgentProjectStore.normalizedDirectoryPath("/") == "/")
+        #expect(AgentProjectStore.normalizedDirectoryPath("/..") == "/")
+        #expect(
+            AgentProjectStore.normalizedDirectoryPath(from: URL(fileURLWithPath: "/Users/example/Project", isDirectory: true))
+                == "/Users/example/Project"
+        )
+    }
+
+    @Test func projectSavedWhileFolderMissingSurvivesFolderCreationAndReload() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let missingPath = root.path(percentEncoded: false) + "/later"
+        // Without a directory hint, Foundation decides the URL's form by
+        // looking at the filesystem: no trailing slash while it is missing.
+        let missingURL = URL(fileURLWithPath: missingPath)
+
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let project = try store.addProject(name: "Later", directoryURL: missingURL)
+        _ = try store.select(agentID: store.selectedAgentID, projectID: project.id)
+
+        try FileManager.default.createDirectory(atPath: missingPath, withIntermediateDirectories: true)
+        let session = try #require(store.selectedSession)
+        try store.setThreadID("thread-after-create", for: session.id)
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(project.directoryPath)) {
+            try store.addProject(name: "Copy", directoryURL: URL(fileURLWithPath: missingPath))
+        }
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        #expect(reloaded.activeProjects.map(\.id) == [project.id])
+        #expect(reloaded.selectedProjectID == project.id)
+        #expect(reloaded.selectedSession?.threadID == "thread-after-create")
+        #expect(try corruptSiblings(of: storageURL).isEmpty)
+    }
+
+    /// Stored paths from older builds may carry any lexical variant of the
+    /// folder; loading canonicalizes them instead of resetting agents.json.
+    @Test(arguments: ["", "/", "//", "/."])
+    func storedProjectPathLoadsInAnyLexicalForm(suffix: String) throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
+        _ = try store.select(agentID: store.selectedAgentID, projectID: project.id)
+
+        let data = try Data(contentsOf: storageURL)
+        var root0 = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
+        var projects = try #require(root0["projects"] as? [[String: Any]])
+        projects[0]["directoryPath"] = project.directoryPath + suffix
+        root0["projects"] = projects
+        try JSONSerialization.data(withJSONObject: root0).write(to: storageURL, options: .atomic)
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        #expect(reloaded.activeProjects.map(\.id) == [project.id])
+        #expect(reloaded.activeProjects.first?.directoryPath == project.directoryPath)
+        #expect(reloaded.selectedProjectID == project.id)
+        #expect(try corruptSiblings(of: storageURL).isEmpty)
     }
 
     @Test func pathsAreStoredInStandardizedForm() throws {
@@ -131,7 +196,7 @@ struct AgentProjectStoreTests {
         let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
         let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
 
-        let expectedPath = projectDirectory.standardizedFileURL.path(percentEncoded: false)
+        let expectedPath = AgentProjectStore.normalizedDirectoryPath(from: projectDirectory)
         #expect(project.directoryPath == expectedPath)
         #expect(store.activeProjects[0].directoryPath == expectedPath)
         #expect(!project.directoryPath.contains(".."))
@@ -284,7 +349,7 @@ struct AgentProjectStoreTests {
         let project = try store.addProject(name: "Lorelei", directoryURL: originalDirectory)
 
         let repaired = try store.repairProjectDirectory(id: project.id, directoryURL: repairedDirectory)
-        let expectedPath = repairedDirectory.standardizedFileURL.path(percentEncoded: false)
+        let expectedPath = AgentProjectStore.normalizedDirectoryPath(from: repairedDirectory)
         #expect(repaired.directoryPath == expectedPath)
         #expect(store.activeProjects[0].directoryPath == expectedPath)
     }
@@ -299,12 +364,12 @@ struct AgentProjectStoreTests {
         _ = try store.addProject(name: "First", directoryURL: firstDirectory)
         let second = try store.addProject(name: "Second", directoryURL: secondDirectory)
 
-        let standardizedPath = firstDirectory.standardizedFileURL.path(percentEncoded: false)
+        let standardizedPath = AgentProjectStore.normalizedDirectoryPath(from: firstDirectory)
         #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
             try store.repairProjectDirectory(id: second.id, directoryURL: firstDirectory)
         }
         #expect(store.snapshot.projects.first { $0.id == second.id }?.directoryPath
-            == secondDirectory.standardizedFileURL.path(percentEncoded: false))
+            == AgentProjectStore.normalizedDirectoryPath(from: secondDirectory))
     }
 
     @Test func corruptFileIsPreservedAndReplacedWithDefaults() throws {
@@ -474,7 +539,7 @@ struct AgentProjectStoreTests {
         #expect(store.activeAgents.map(\.name) == ["Lorelei"])
         #expect(store.activeProjects.count == 1)
         let migrated = try #require(store.activeProjects.first)
-        #expect(migrated.directoryPath == workspace.standardizedFileURL.path(percentEncoded: false))
+        #expect(migrated.directoryPath == AgentProjectStore.normalizedDirectoryPath(from: workspace))
         #expect(migrated.name == "OldProject")
         #expect(store.selectedProjectID == migrated.id)
         #expect(store.selectedSession?.agentID == store.selectedAgentID)
@@ -551,15 +616,9 @@ struct AgentProjectStoreTests {
         try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "name", value: "  Project  ") }
     }
 
-    @Test func decodedRelativeBlankAndNonstandardProjectPathsAreCorrupt() throws {
+    @Test func decodedRelativeAndBlankProjectPathsAreCorrupt() throws {
         try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "directoryPath", value: "relative/path") }
         try assertMutatedSnapshotIsCorrupt { $0["projects"] = mutatedRecords($0["projects"], field: "directoryPath", value: "") }
-        try assertMutatedSnapshotIsCorrupt { root in
-            var projects = try #require(root["projects"] as? [[String: Any]])
-            let current = try #require(projects[0]["directoryPath"] as? String)
-            projects[0]["directoryPath"] = current + "/."
-            root["projects"] = projects
-        }
     }
 
     @Test func decodedBlankAndUntrimmedThreadIDsAreCorrupt() throws {

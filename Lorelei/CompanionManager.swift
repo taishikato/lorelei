@@ -1809,7 +1809,12 @@ final class CompanionManager: ObservableObject {
                         taskID: taskID,
                         selectionToken: selectionToken
                     ) else { return }
-                    try? self.agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
+                    do {
+                        try self.agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
+                    } catch {
+                        LoreleiDiagLog.log("agents: failed to save the session's thread \(error)")
+                        self.recordDebugEvent("Failed to save the session's thread")
+                    }
                 }
             }
         )

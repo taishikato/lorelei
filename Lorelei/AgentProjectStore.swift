@@ -160,8 +160,32 @@ final class AgentProjectStore: ObservableObject {
             .appendingPathComponent("agents.json", isDirectory: false)
     }
 
-    static func standardizedDirectoryPath(from url: URL) -> String {
-        url.standardizedFileURL.path(percentEncoded: false)
+    /// The canonical form of a project folder path: absolute, no `.`/`..`
+    /// segments, no repeated or trailing slashes.
+    ///
+    /// Purely lexical on purpose. `URL(fileURLWithPath:)` appends a trailing
+    /// slash and `standardizedFileURL` drops a leading `/private` only when the
+    /// folder exists, so URL-based normalization gives a different string for
+    /// the same folder before and after it is created.
+    nonisolated static func normalizedDirectoryPath(_ path: String) -> String {
+        var components: [Substring] = []
+        for component in path.split(separator: "/", omittingEmptySubsequences: true) {
+            switch component {
+            case ".":
+                continue
+            case "..":
+                if !components.isEmpty {
+                    components.removeLast()
+                }
+            default:
+                components.append(component)
+            }
+        }
+        return "/" + components.joined(separator: "/")
+    }
+
+    nonisolated static func normalizedDirectoryPath(from url: URL) -> String {
+        normalizedDirectoryPath(url.path(percentEncoded: false))
     }
 
     nonisolated static let fallbackProjectName = "Project"
@@ -429,7 +453,16 @@ final class AgentProjectStore: ObservableObject {
         }
 
         do {
-            let decoded = try decoder.decode(AgentProjectSnapshot.self, from: data)
+            var decoded = try decoder.decode(AgentProjectSnapshot.self, from: data)
+            // Older builds stored folder paths in whichever form the
+            // filesystem produced at the time (with or without a trailing
+            // slash); canonicalize them instead of rejecting the file.
+            for index in decoded.projects.indices
+            where (decoded.projects[index].directoryPath as NSString).isAbsolutePath {
+                decoded.projects[index].directoryPath = Self.normalizedDirectoryPath(
+                    decoded.projects[index].directoryPath
+                )
+            }
             try Self.validate(decoded)
             return decoded
         } catch {
@@ -492,7 +525,7 @@ final class AgentProjectStore: ObservableObject {
         excludingProjectID: UUID?,
         in snapshot: AgentProjectSnapshot
     ) throws -> String {
-        let directoryPath = Self.standardizedDirectoryPath(from: directoryURL)
+        let directoryPath = Self.normalizedDirectoryPath(from: directoryURL)
         if snapshot.projects.contains(where: { project in
             project.id != excludingProjectID && project.directoryPath == directoryPath
         }) {
@@ -591,13 +624,12 @@ final class AgentProjectStore: ObservableObject {
         to snapshot: AgentProjectSnapshot,
         now: Date
     ) throws -> AgentProjectSnapshot {
-        let directoryURL = URL(fileURLWithPath: path)
-        let directoryPath = standardizedDirectoryPath(from: directoryURL)
+        let directoryPath = normalizedDirectoryPath(path)
         if snapshot.projects.contains(where: { $0.directoryPath == directoryPath }) {
             return snapshot
         }
 
-        let name = defaultProjectName(from: directoryURL)
+        let name = defaultProjectName(folderLastComponent: (directoryPath as NSString).lastPathComponent)
 
         var next = snapshot
         let project = ProjectRecord(
@@ -705,8 +737,7 @@ final class AgentProjectStore: ObservableObject {
                   (project.directoryPath as NSString).isAbsolutePath else {
                 throw SnapshotValidationError.invalid
             }
-            let standardizedPath = standardizedDirectoryPath(from: URL(fileURLWithPath: project.directoryPath))
-            guard project.directoryPath == standardizedPath else {
+            guard project.directoryPath == normalizedDirectoryPath(project.directoryPath) else {
                 throw SnapshotValidationError.invalid
             }
             guard directoryPaths.insert(project.directoryPath).inserted else {
