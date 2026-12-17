@@ -12,8 +12,9 @@ import Testing
 
 @MainActor
 struct CompanionManagerSessionSwitchTests {
-    private static let restoredHistoryLine =
-        #"{"id":2,"result":{"thread":{"id":"thread-old","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":[{"type":"text","text":"open TextEdit"}]},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]}]}}}"#
+    private static let restoredHistoryResult =
+        #"{"thread":{"id":"thread-old","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":[{"type":"text","text":"open TextEdit"}]},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]}]}}"#
+    private static let restoredHistoryLine = #"{"id":2,"result":"# + restoredHistoryResult + "}"
 
     /// The user speaks while the selected session's conversation is still
     /// being restored. The turn waits for the restore, its progress is not
@@ -296,6 +297,54 @@ struct CompanionManagerSessionSwitchTests {
         #expect(await fresh.sentMethods == ["initialize", "initialized", "thread/start", "turn/start"])
         #expect(agentStore.selectedSession?.id == sessionID)
         #expect(agentStore.selectedSession?.threadID == "thread-kept")
+    }
+
+    /// New Session while the old session's history is still being read:
+    /// the loading state ends with the selection change, and the late
+    /// history never reaches the new session.
+    @Test func newSessionDuringRestoreEndsLoadingAndDropsTheLateHistory() async throws {
+        let suiteName = "CompanionManagerSessionSwitchNewSessionDuringRestore"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let transport = RespondingCodexAppServerTransport(
+            threadReadResult: Self.restoredHistoryResult,
+            replyText: "Hi.",
+            holdsReads: true
+        )
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.restoreSelectedConversation()
+        for _ in 0..<200 where await !transport.sentMethods.contains("thread/read") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.isSelectionLoading)
+
+        manager.startNewChatSession()
+        for _ in 0..<100 where manager.isSelectionLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!manager.isSelectionLoading)
+
+        await transport.releaseReads()
+        manager.handleFinalTranscriptForTesting("hello")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(!manager.isSelectionLoading)
+        #expect(manager.conversationLog.map(\.text) == ["hello", "Hi."])
+        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/read", "thread/start", "turn/start"])
+        #expect(agentStore.selectedSession?.threadID == "thread-new")
     }
 
     /// A restored turn that Lorelei wrapped in desktop-action instructions

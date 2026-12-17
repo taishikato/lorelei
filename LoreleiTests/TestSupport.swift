@@ -643,3 +643,92 @@ final class ForegroundEnvironmentRecorder {
         )
     }
 }
+
+/// A fake codex that answers each request as it is sent: initialize,
+/// thread/read (with `threadReadResult`), thread/resume and thread/start
+/// (with the resumed thread or `startedThreadID`), and turn/start (with
+/// `replyText`). thread/read answers can be held back until `releaseReads()`.
+actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
+    private let threadReadResult: String
+    private let startedThreadID: String
+    private let replyText: String
+    private var holdsReads: Bool
+    private var lines: [String] = []
+    private var heldReadLines: [String] = []
+    private var recordedMethods: [String] = []
+    private var turnCount = 0
+    private var terminated = false
+
+    init(
+        threadReadResult: String,
+        startedThreadID: String = "thread-new",
+        replyText: String,
+        holdsReads: Bool = false
+    ) {
+        self.threadReadResult = threadReadResult
+        self.startedThreadID = startedThreadID
+        self.replyText = replyText
+        self.holdsReads = holdsReads
+    }
+
+    var sentMethods: [String] {
+        recordedMethods
+    }
+
+    var didTerminate: Bool {
+        terminated
+    }
+
+    func releaseReads() {
+        holdsReads = false
+        lines.append(contentsOf: heldReadLines)
+        heldReadLines.removeAll()
+    }
+
+    func send(line: String) async throws {
+        guard let root = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let method = root["method"] as? String
+        else {
+            return
+        }
+        recordedMethods.append(method)
+        guard let id = root["id"] as? Int else {
+            return
+        }
+        let params = root["params"] as? [String: Any]
+        switch method {
+        case "initialize":
+            lines.append(#"{"id":\#(id),"result":{"userAgent":"codex-test"}}"#)
+        case "thread/read":
+            let response = #"{"id":\#(id),"result":\#(threadReadResult)}"#
+            if holdsReads {
+                heldReadLines.append(response)
+            } else {
+                lines.append(response)
+            }
+        case "thread/resume", "thread/start":
+            let threadID = params?["threadId"] as? String ?? startedThreadID
+            lines.append(#"{"id":\#(id),"result":{"thread":{"id":"\#(threadID)"}}}"#)
+        case "turn/start":
+            turnCount += 1
+            let threadID = params?["threadId"] as? String ?? startedThreadID
+            lines.append(#"{"method":"turn/started","params":{"threadId":"\#(threadID)","turn":{"id":"turn-\#(turnCount)","items":[],"status":"inProgress"}}}"#)
+            lines.append(#"{"method":"item/agentMessage/delta","params":{"delta":"\#(replyText)"}}"#)
+            lines.append(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        default:
+            break
+        }
+    }
+
+    func nextLine() async throws -> String? {
+        while lines.isEmpty && !terminated {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard !terminated else { return nil }
+        return lines.removeFirst()
+    }
+
+    func terminate() async {
+        terminated = true
+    }
+}

@@ -174,6 +174,12 @@ final class CompanionManager: ObservableObject {
     /// a selection, and restored history is always older than anything the
     /// user adds meanwhile.
     private var selectionRestoreTask: Task<Void, Never>?
+    /// The restore that owns `isSelectionLoading` and may apply history:
+    /// set when a restore starts, cleared when it ends or the selection
+    /// changes. A restore that outlives its selection (its read cannot be
+    /// interrupted) then neither applies history nor clears another
+    /// restore's loading state.
+    private var currentRestoreID: UUID?
 
     private var shortcutTransitionCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
@@ -743,18 +749,22 @@ final class CompanionManager: ObservableObject {
         let abandonedWork = abandonCurrentWorkForSelectionChange()
         clearVisibleConversation()
         selectionError = nil
-        let restoreToken = currentSelectionToken
-        selectionRestoreTask = Task { @MainActor in
-            await settleAbandonedWork(abandonedWork)
-            await restoreSelectedConversationNow(restoreToken: restoreToken)
-        }
+        startSelectionRestore(settling: abandonedWork)
     }
 
     func restoreSelectedConversation() {
-        let restoreToken = currentSelectionToken
         selectionRestoreTask?.cancel()
+        startSelectionRestore(settling: nil)
+    }
+
+    private func startSelectionRestore(settling abandonedWork: AbandonedSessionWork?) {
+        let restoreID = UUID()
+        currentRestoreID = restoreID
         selectionRestoreTask = Task { @MainActor in
-            await restoreSelectedConversationNow(restoreToken: restoreToken)
+            if let abandonedWork {
+                await settleAbandonedWork(abandonedWork)
+            }
+            await restoreSelectedConversationNow(restoreID: restoreID)
         }
     }
 
@@ -1666,6 +1676,8 @@ final class CompanionManager: ObservableObject {
         activeTurnSelectionToken = nil
         selectionRestoreTask?.cancel()
         selectionRestoreTask = nil
+        currentRestoreID = nil
+        isSelectionLoading = false
     }
 
     private func clearVisibleConversation() {
@@ -1723,15 +1735,16 @@ final class CompanionManager: ObservableObject {
         await abandonedWork.task?.value
     }
 
-    private func restoreSelectedConversationNow(restoreToken: UUID) async {
-        guard !Task.isCancelled, isCurrentSelection(restoreToken) else { return }
-        isSelectionLoading = true
-        selectionError = nil
+    private func restoreSelectedConversationNow(restoreID: UUID) async {
         defer {
-            if isCurrentSelection(restoreToken) {
+            if currentRestoreID == restoreID {
+                currentRestoreID = nil
                 isSelectionLoading = false
             }
         }
+        guard !Task.isCancelled, currentRestoreID == restoreID else { return }
+        isSelectionLoading = true
+        selectionError = nil
 
         let capture: AgentProjectSessionController.AgentProjectSessionCapture
         let target: CodexAppServerThreadTarget
@@ -1739,16 +1752,12 @@ final class CompanionManager: ObservableObject {
             capture = try agentProjectSessionController.captureSelectedSession()
             target = try agentProjectSessionController.threadTarget(for: capture)
         } catch AgentProjectSessionController.Error.projectDirectoryUnavailable(let path) {
-            guard isCurrentSelection(restoreToken) else { return }
             selectionError = .projectDirectoryUnavailable(path: path)
             return
         } catch {
-            guard isCurrentSelection(restoreToken) else { return }
             selectionError = .selectionUnavailable
             return
         }
-
-        guard isCurrentSelection(restoreToken) else { return }
 
         guard let threadID = target.threadID, !threadID.isEmpty else {
             return
@@ -1756,12 +1765,12 @@ final class CompanionManager: ObservableObject {
 
         do {
             let entries = try await sharedCodexAppServerExecutor().loadConversation(target: target)
-            guard isCurrentSelection(restoreToken) else { return }
+            guard currentRestoreID == restoreID else { return }
             applyRestoredConversation(entries)
         } catch is CancellationError {
             return
         } catch {
-            guard isCurrentSelection(restoreToken) else { return }
+            guard currentRestoreID == restoreID else { return }
             selectionError = .conversationUnavailable
             recordDebugEvent("Failed to restore selected conversation")
         }
