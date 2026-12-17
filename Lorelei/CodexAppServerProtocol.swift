@@ -18,7 +18,8 @@ enum CodexAppServerInboundEvent: Equatable, Sendable {
     case approvalRequest(CodexAppServerApprovalRequest)
     case dynamicToolCall(CodexAppServerDynamicToolCallRequest)
     case unsupportedServerRequest(requestID: Int, method: String)
-    case error(requestID: Int?, message: String)
+    /// `code` is the JSON-RPC error code, when codex sent one.
+    case error(requestID: Int?, message: String, code: Int?)
     case ignored
 }
 
@@ -523,7 +524,8 @@ enum CodexAppServerProtocol {
         if let error = root["error"] as? [String: Any] {
             return .error(
                 requestID: root["id"] as? Int,
-                message: (error["message"] as? String) ?? "Codex App Server returned an error."
+                message: (error["message"] as? String) ?? "Codex App Server returned an error.",
+                code: error["code"] as? Int
             )
         }
 
@@ -545,9 +547,9 @@ enum CodexAppServerProtocol {
         case "error":
             if let error = params["error"] as? [String: Any],
                let message = error["message"] as? String {
-                return .error(requestID: root["id"] as? Int, message: message)
+                return .error(requestID: root["id"] as? Int, message: message, code: error["code"] as? Int)
             }
-            return .error(requestID: root["id"] as? Int, message: "Codex App Server returned an error.")
+            return .error(requestID: root["id"] as? Int, message: "Codex App Server returned an error.", code: nil)
         case "item/agentMessage/delta":
             return .agentMessageDelta((params["delta"] as? String) ?? "")
         case "turn/started":
