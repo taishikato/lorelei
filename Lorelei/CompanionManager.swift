@@ -1873,7 +1873,7 @@ final class CompanionManager: ObservableObject {
                     self?.handleCodexAppServerProgress(progress)
                 }
             ),
-            onThreadStarted: { threadID in
+            onThreadStarted: { [weak self] threadID in
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     guard self.shouldPersistFirstThreadID(

@@ -67,7 +67,7 @@ enum CodexAppServerTurnOutcome: Equatable, Sendable {
 /// tool, it asks `isCurrent` on the main actor. Once that answers false (or
 /// the turn's task is cancelled), progress is dropped, approval requests are
 /// declined without reaching the user, and dynamic tools fail without running.
-struct CodexAppServerTurnBinding {
+nonisolated struct CodexAppServerTurnBinding {
     let isCurrent: @MainActor () -> Bool
     let onProgress: @MainActor (CodexAppServerTurnProgress) -> Void
 
