@@ -999,8 +999,11 @@ final class CompanionManager: ObservableObject {
         if let activeTurn,
            let liveCodexAppServerTransport,
            let codexAppServerExecutor {
+            // The words belong to the session selected now. Taken inside the
+            // task, a switch landing before it runs would hand them to the
+            // new session as a turn there.
+            let selectionToken = currentSelectionToken
             Task { @MainActor in
-                let selectionToken = self.currentSelectionToken
                 let requestID = await codexAppServerExecutor.reserveSteerRequestID()
                 // Stop (or the turn's end) can land while the ID is
                 // reserved. The stopped turn will not act on the words, so
