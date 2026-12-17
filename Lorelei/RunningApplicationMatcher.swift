@@ -18,14 +18,17 @@ nonisolated struct RunningAppCandidate: Equatable {
     let processIdentifier: pid_t
     let bundleIdentifier: String?
     let localizedName: String?
+    /// The app bundle's file name without ".app". It can differ from the
+    /// localized name: Visual Studio Code runs as "Code".
+    var bundleName: String? = nil
     let activationPolicy: ActivationPolicy
 
     /// The processes the request names, best first.
     ///
     /// - A bundle identifier, when given, must match exactly; the name is
     ///   then ignored, so a different app can never stand in for it.
-    /// - Otherwise the app's name must equal the requested name, or end with
-    ///   it as whole words ("Chrome" names "Google Chrome", "Word" names
+    /// - Otherwise the app's name (localized or bundle file name) must equal
+    ///   the requested name, or end with it as whole words ("Chrome" names "Google Chrome", "Word" names
     ///   "Microsoft Word"). "Safari" does not name "Safari Technology
     ///   Preview", and "Chrome" does not name "Google Chrome Helper".
     /// - Prohibited processes are never targets: they include the helpers
@@ -50,12 +53,12 @@ nonisolated struct RunningAppCandidate: Equatable {
             if let bundleIdentifier, !bundleIdentifier.isEmpty {
                 return candidate.bundleIdentifier == bundleIdentifier ? [0, policy] : nil
             }
-            guard let name, !name.isEmpty,
-                  let localizedName = candidate.localizedName?.lowercased() else { return nil }
-            if localizedName == name {
+            guard let name, !name.isEmpty else { return nil }
+            let appNames = [candidate.localizedName, candidate.bundleName].compactMap { $0?.lowercased() }
+            if appNames.contains(name) {
                 return [1, policy]
             }
-            if candidate.activationPolicy == .regular, localizedName.hasSuffix(" " + name) {
+            if candidate.activationPolicy == .regular, appNames.contains(where: { $0.hasSuffix(" " + name) }) {
                 return [2, policy]
             }
             return nil
@@ -76,6 +79,7 @@ enum RunningApplicationMatcher {
                 processIdentifier: application.processIdentifier,
                 bundleIdentifier: application.bundleIdentifier,
                 localizedName: application.localizedName,
+                bundleName: application.bundleURL?.deletingPathExtension().lastPathComponent,
                 activationPolicy: activationPolicy(of: application)
             )
         }

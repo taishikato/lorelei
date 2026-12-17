@@ -104,6 +104,19 @@ struct RunningApplicationMatcherTests {
         #expect(ranked == [code, visualStudioCode])
     }
 
+    @Test func bundleFileNameNamesTheAppWhenItsLocalizedNameDiffers() {
+        let vsCode = RunningAppCandidate(
+            processIdentifier: 600,
+            bundleIdentifier: "com.microsoft.VSCode",
+            localizedName: "Code",
+            bundleName: "Visual Studio Code",
+            activationPolicy: .regular
+        )
+        #expect(RunningAppCandidate.ranked([vsCode], appName: "Visual Studio Code", bundleIdentifier: nil) == [vsCode])
+        #expect(RunningAppCandidate.ranked([vsCode], appName: "Studio Code", bundleIdentifier: nil) == [vsCode])
+        #expect(RunningAppCandidate.ranked([vsCode], appName: "Visual Studio", bundleIdentifier: nil).isEmpty)
+    }
+
     @Test func prohibitedHelperIsNeverATargetEvenByBundleIdentifier() {
         let ranked = RunningAppCandidate.ranked(
             [savePanelService],
