@@ -96,7 +96,8 @@ enum CodexAppServerDesktopToolSuite {
     @MainActor
     static func handle(
         _ request: CodexAppServerDynamicToolCallRequest,
-        executor: any DesktopActionExecuting
+        executor: any DesktopActionExecuting,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> CodexAppServerDynamicToolCallResult {
         guard request.namespace == namespace else {
             return .failure("Unsupported dynamic tool namespace for \(qualifiedName(request)).")
@@ -106,9 +107,9 @@ enum CodexAppServerDesktopToolSuite {
         case "desktop_snapshot":
             return await handleSnapshot(request, executor: executor)
         case "desktop_action":
-            return await handleAction(request, executor: executor)
+            return await handleAction(request, executor: executor, isTurnCurrent: isTurnCurrent)
         case "set_text":
-            return await handleSetText(request, executor: executor)
+            return await handleSetText(request, executor: executor, isTurnCurrent: isTurnCurrent)
         case "screenshot":
             return await handleScreenshot(executor: executor)
         default:
@@ -143,7 +144,8 @@ enum CodexAppServerDesktopToolSuite {
     @MainActor
     private static func handleAction(
         _ request: CodexAppServerDynamicToolCallRequest,
-        executor: any DesktopActionExecuting
+        executor: any DesktopActionExecuting,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> CodexAppServerDynamicToolCallResult {
         guard let arguments = request.arguments.objectValue else {
             return .failure("desktop_action arguments must be an object with elementId and action.")
@@ -158,14 +160,15 @@ enum CodexAppServerDesktopToolSuite {
             return .failure("desktop_action action must be one of: press, focus, raise, open, select, showMenu.")
         }
 
-        let outcome = await executor.perform(action, elementID: elementID)
+        let outcome = await executor.perform(action, elementID: elementID, isTurnCurrent: isTurnCurrent)
         return CodexAppServerDynamicToolCallResult(success: outcome.success, contentText: outcome.message)
     }
 
     @MainActor
     private static func handleSetText(
         _ request: CodexAppServerDynamicToolCallRequest,
-        executor: any DesktopActionExecuting
+        executor: any DesktopActionExecuting,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> CodexAppServerDynamicToolCallResult {
         guard let arguments = request.arguments.objectValue else {
             return .failure("set_text arguments must be an object with elementId and text.")
@@ -188,7 +191,12 @@ enum CodexAppServerDesktopToolSuite {
             mode = .replace
         }
 
-        let outcome = await executor.setText(text, elementID: elementID, mode: mode)
+        let outcome = await executor.setText(
+            text,
+            elementID: elementID,
+            mode: mode,
+            isTurnCurrent: isTurnCurrent
+        )
         return CodexAppServerDynamicToolCallResult(success: outcome.success, contentText: outcome.message)
     }
 

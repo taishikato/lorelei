@@ -22,9 +22,12 @@ struct CodexAppServerDesktopForegroundEnvironment {
         _ appName: String?,
         _ bundleIdentifier: String?
     ) async -> Bool
+    /// Stops activating, and fails, once `isTurnCurrent` answers false: an
+    /// activation can poll a launching app for seconds.
     var activateApp: @MainActor (
         _ appName: String?,
-        _ bundleIdentifier: String?
+        _ bundleIdentifier: String?,
+        _ isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> CodexAppServerDesktopForegroundActivationResult
     var appHasOnscreenWindow: @MainActor (
         _ appName: String?,
@@ -37,8 +40,12 @@ struct CodexAppServerDesktopForegroundEnvironment {
         openURLInApp: { url, appName, bundleIdentifier in
             await LiveDesktopForegrounding.openURL(url, appName: appName, bundleIdentifier: bundleIdentifier)
         },
-        activateApp: { appName, bundleIdentifier in
-            await LiveDesktopForegrounding.activateApp(appName: appName, bundleIdentifier: bundleIdentifier)
+        activateApp: { appName, bundleIdentifier, isTurnCurrent in
+            await LiveDesktopForegrounding.activateApp(
+                appName: appName,
+                bundleIdentifier: bundleIdentifier,
+                isTurnCurrent: isTurnCurrent
+            )
         },
         appHasOnscreenWindow: { appName, bundleIdentifier in
             LiveDesktopForegrounding.appHasOnscreenWindow(
@@ -111,7 +118,10 @@ struct CodexAppServerDesktopForegroundTool {
     }
 
     @MainActor
-    func handle(_ request: CodexAppServerDynamicToolCallRequest) async -> CodexAppServerDynamicToolCallResult {
+    func handle(
+        _ request: CodexAppServerDynamicToolCallRequest,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
+    ) async -> CodexAppServerDynamicToolCallResult {
         guard request.namespace == Self.spec.namespace,
               request.tool == Self.spec.name else {
             return .failure("Unsupported dynamic tool: \(request.namespace.map { "\($0)." } ?? "")\(request.tool)")
@@ -129,13 +139,26 @@ struct CodexAppServerDesktopForegroundTool {
         }
 
         if let url = arguments.url {
+            guard isTurnCurrent() else {
+                return .abandonedTurn
+            }
             let didOpen = await environment.openURLInApp(url, arguments.appName, arguments.bundleIdentifier)
             guard didOpen else {
                 return .failure("Could not open \(url.absoluteString) in \(arguments.targetDescription).")
             }
         }
 
-        let activationResult = await environment.activateApp(arguments.appName, arguments.bundleIdentifier)
+        guard isTurnCurrent() else {
+            return .abandonedTurn
+        }
+        let activationResult = await environment.activateApp(
+            arguments.appName,
+            arguments.bundleIdentifier,
+            isTurnCurrent
+        )
+        guard isTurnCurrent() else {
+            return .abandonedTurn
+        }
         guard activationResult.success else {
             return .failure(
                 "Could not make \(arguments.targetDescription) the frontmost active app after waiting \(Self.formatWaitSeconds(activationResult.waitedNanoseconds))."
@@ -147,9 +170,22 @@ struct CodexAppServerDesktopForegroundTool {
         }
 
         for _ in 0..<arguments.maxSpaceSwitches {
+            guard isTurnCurrent() else {
+                return .abandonedTurn
+            }
             await environment.switchSpace(.right)
             await environment.sleep(250_000_000)
-            let activationResult = await environment.activateApp(arguments.appName, arguments.bundleIdentifier)
+            guard isTurnCurrent() else {
+                return .abandonedTurn
+            }
+            let activationResult = await environment.activateApp(
+                arguments.appName,
+                arguments.bundleIdentifier,
+                isTurnCurrent
+            )
+            guard isTurnCurrent() else {
+                return .abandonedTurn
+            }
 
             if activationResult.success, environment.appHasOnscreenWindow(arguments.appName, arguments.bundleIdentifier) {
                 return .success("\(arguments.targetDescription) is frontmost and onscreen after switching macOS Spaces.")
@@ -204,6 +240,10 @@ private extension CodexAppServerDynamicToolCallResult {
 
     static func failure(_ text: String) -> CodexAppServerDynamicToolCallResult {
         CodexAppServerDynamicToolCallResult(success: false, contentText: text)
+    }
+
+    static var abandonedTurn: CodexAppServerDynamicToolCallResult {
+        failure(DesktopActionOutcome.abandonedTurnMessage)
     }
 }
 
@@ -302,8 +342,12 @@ enum LiveDesktopForegrounding {
     @MainActor
     static func activateApp(
         appName: String?,
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> CodexAppServerDesktopForegroundActivationResult {
+        guard isTurnCurrent() else {
+            return .failure()
+        }
         if let runningApplication = matchingRunningApplications(
             appName: appName,
             bundleIdentifier: bundleIdentifier
@@ -330,13 +374,15 @@ enum LiveDesktopForegrounding {
             let launchWait = await waitUntilFinishedLaunching(
                 currentApplication,
                 appName: appName,
-                bundleIdentifier: bundleIdentifier
+                bundleIdentifier: bundleIdentifier,
+                isTurnCurrent: isTurnCurrent
             )
             currentApplication = launchWait.runningApplication
             let verification = await retryActivationUntilFrontmost(
                 currentApplication,
                 appName: appName,
-                bundleIdentifier: bundleIdentifier
+                bundleIdentifier: bundleIdentifier,
+                isTurnCurrent: isTurnCurrent
             )
             return CodexAppServerDesktopForegroundActivationResult(
                 success: verification.success,
@@ -359,13 +405,15 @@ enum LiveDesktopForegrounding {
         let launchWait = await waitUntilFinishedLaunching(
             runningApplication,
             appName: appName,
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            isTurnCurrent: isTurnCurrent
         )
         runningApplication = launchWait.runningApplication
         let verification = await retryActivationUntilFrontmost(
             runningApplication,
             appName: appName,
-            bundleIdentifier: bundleIdentifier
+            bundleIdentifier: bundleIdentifier,
+            isTurnCurrent: isTurnCurrent
         )
         return CodexAppServerDesktopForegroundActivationResult(
             success: verification.success,
@@ -400,7 +448,8 @@ enum LiveDesktopForegrounding {
     private static func waitUntilFinishedLaunching(
         _ runningApplication: NSRunningApplication,
         appName: String?,
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        isTurnCurrent: DesktopActionTurnCheck
     ) async -> (runningApplication: NSRunningApplication, waitedNanoseconds: UInt64) {
         var currentApplication = reResolveRunningApplication(
             runningApplication,
@@ -410,7 +459,8 @@ enum LiveDesktopForegrounding {
         var waitedNanoseconds: UInt64 = 0
 
         while !currentApplication.isFinishedLaunching,
-              waitedNanoseconds < launchPollTimeoutNanoseconds {
+              waitedNanoseconds < launchPollTimeoutNanoseconds,
+              isTurnCurrent() {
             try? await Task.sleep(nanoseconds: launchPollIntervalNanoseconds)
             waitedNanoseconds += launchPollIntervalNanoseconds
             currentApplication = reResolveRunningApplication(
@@ -427,7 +477,8 @@ enum LiveDesktopForegrounding {
     private static func retryActivationUntilFrontmost(
         _ runningApplication: NSRunningApplication,
         appName: String?,
-        bundleIdentifier: String?
+        bundleIdentifier: String?,
+        isTurnCurrent: DesktopActionTurnCheck
     ) async -> (success: Bool, waitedNanoseconds: UInt64) {
         var currentApplication = reResolveRunningApplication(
             runningApplication,
@@ -438,6 +489,9 @@ enum LiveDesktopForegrounding {
         var retryDelays = verificationRetryBackoffNanoseconds.makeIterator()
 
         while true {
+            guard isTurnCurrent() else {
+                return (false, waitedNanoseconds)
+            }
             NSApp.yieldActivation(to: currentApplication)
             _ = currentApplication.activate(options: [.activateAllWindows])
             setAccessibilityFrontmost(currentApplication)

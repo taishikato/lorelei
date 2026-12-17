@@ -56,7 +56,11 @@ final class FakeDesktopActionExecutor: DesktopActionExecuting {
         return snapshotResult
     }
 
-    func perform(_ action: DesktopElementAction, elementID: String) async -> DesktopActionOutcome {
+    func perform(
+        _ action: DesktopElementAction,
+        elementID: String,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
+    ) async -> DesktopActionOutcome {
         performCalls.append((action, elementID))
         return outcome
     }
@@ -64,7 +68,8 @@ final class FakeDesktopActionExecutor: DesktopActionExecuting {
     func setText(
         _ text: String,
         elementID: String,
-        mode: DesktopSetTextMode
+        mode: DesktopSetTextMode,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> DesktopActionOutcome {
         setTextCalls.append((text, elementID, mode))
         return outcome
@@ -604,11 +609,13 @@ final class OverlayWindowManagerRecorder: OverlayWindowManaging {
 @MainActor
 final class ForegroundEnvironmentRecorder {
     private var onscreenResults: [Bool]
+    private let onSleep: @MainActor () -> Void
     private(set) var events: [String] = []
     private(set) var spaceDirections: [CodexAppServerDesktopSpaceDirection] = []
 
-    init(onscreenResults: [Bool]) {
+    init(onscreenResults: [Bool], onSleep: @escaping @MainActor () -> Void = {}) {
         self.onscreenResults = onscreenResults
+        self.onSleep = onSleep
     }
 
     func environment() -> CodexAppServerDesktopForegroundEnvironment {
@@ -617,7 +624,7 @@ final class ForegroundEnvironmentRecorder {
                 self?.events.append("open:\(url.absoluteString):\(appName ?? "nil"):\(bundleIdentifier ?? "nil")")
                 return true
             },
-            activateApp: { [weak self] appName, bundleIdentifier in
+            activateApp: { [weak self] appName, bundleIdentifier, _ in
                 self?.events.append("activate:\(appName ?? "nil"):\(bundleIdentifier ?? "nil")")
                 return .success()
             },
@@ -630,7 +637,9 @@ final class ForegroundEnvironmentRecorder {
                 self?.spaceDirections.append(direction)
                 self?.events.append("switch:\(direction.rawValue)")
             },
-            sleep: { _ in }
+            sleep: { [weak self] _ in
+                self?.onSleep()
+            }
         )
     }
 }

@@ -50,6 +50,23 @@ struct DesktopUINode: Equatable, Sendable {
     }
 }
 
+/// The accessibility calls an element action makes: reading where the
+/// element is, and changing it. Tests replace them to watch whether an
+/// action reaches its mutation.
+struct AXDesktopElementIO {
+    var frame: @MainActor (AXUIElement) -> CGRect?
+    var performAction: @MainActor (AXUIElement, CFString) -> AXError
+    var setAttributeValue: @MainActor (AXUIElement, CFString, CFTypeRef) -> AXError
+
+    static let live = AXDesktopElementIO(
+        frame: { element in AXDesktopActionExecutor.liveFrame(of: element) },
+        performAction: { element, action in AXUIElementPerformAction(element, action) },
+        setAttributeValue: { element, attribute, value in
+            AXUIElementSetAttributeValue(element, attribute, value)
+        }
+    )
+}
+
 @MainActor
 final class AXDesktopActionExecutor: DesktopActionExecuting {
     private static let maxAcceptedElements = 400
@@ -72,13 +89,28 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
     ]
 
     private let hasAccessibilityPermission: @MainActor () -> Bool
+    private let elementIO: AXDesktopElementIO
     private var elementRegistry: [String: Int] = [:]
     private var elements: [AXUIElement] = []
     weak var visualizer: (any DesktopActionVisualizing)?
 
-    init(hasAccessibilityPermission: @escaping @MainActor () -> Bool = WindowPositionManager.hasAccessibilityPermission) {
+    init(
+        hasAccessibilityPermission: @escaping @MainActor () -> Bool = WindowPositionManager.hasAccessibilityPermission,
+        elementIO: AXDesktopElementIO? = nil
+    ) {
         self.hasAccessibilityPermission = hasAccessibilityPermission
+        self.elementIO = elementIO ?? .live
     }
+
+#if DEBUG
+    /// Registers an element as if a snapshot had listed it, and returns its ID.
+    func registerElementForTesting(_ element: AXUIElement) -> String {
+        elements.append(element)
+        let elementID = "e\(elements.count)"
+        elementRegistry[elementID] = elements.count - 1
+        return elementID
+    }
+#endif
 
     static func serialize(
         _ root: DesktopUINode,
@@ -176,38 +208,52 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
         return .success(result)
     }
 
-    func perform(_ action: DesktopElementAction, elementID: String) async -> DesktopActionOutcome {
+    func perform(
+        _ action: DesktopElementAction,
+        elementID: String,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
+    ) async -> DesktopActionOutcome {
         guard let element = element(for: elementID) else {
             return DesktopActionOutcome(
                 success: false,
                 message: DesktopActionError.staleElementID(elementID).toolMessage
             )
         }
+        guard isTurnCurrent() else {
+            return .abandonedTurn
+        }
 
         if shouldVisualize(action),
-           let frame = frame(of: element),
+           let frame = elementIO.frame(element),
            let visualizer {
             await visualizer.animateAction(toAXFrame: frame)
+        }
+
+        // The animation takes up to half a second; the turn may have been
+        // stopped or replaced meanwhile. No await between here and the
+        // mutation.
+        guard isTurnCurrent() else {
+            return .abandonedTurn
         }
 
         let error: AXError
         switch action {
         case .press:
-            error = AXUIElementPerformAction(element, kAXPressAction as CFString)
+            error = elementIO.performAction(element, kAXPressAction as CFString)
         case .open:
-            error = AXUIElementPerformAction(element, Self.axOpenAction as CFString)
+            error = elementIO.performAction(element, Self.axOpenAction as CFString)
         case .showMenu:
-            error = AXUIElementPerformAction(element, kAXShowMenuAction as CFString)
+            error = elementIO.performAction(element, kAXShowMenuAction as CFString)
         case .raise:
-            error = AXUIElementPerformAction(element, kAXRaiseAction as CFString)
+            error = elementIO.performAction(element, kAXRaiseAction as CFString)
         case .focus:
-            error = AXUIElementSetAttributeValue(
+            error = elementIO.setAttributeValue(
                 element,
                 kAXFocusedAttribute as CFString,
                 kCFBooleanTrue
             )
         case .select:
-            error = AXUIElementSetAttributeValue(
+            error = elementIO.setAttributeValue(
                 element,
                 kAXSelectedAttribute as CFString,
                 kCFBooleanTrue
@@ -226,7 +272,8 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
     func setText(
         _ text: String,
         elementID: String,
-        mode: DesktopSetTextMode
+        mode: DesktopSetTextMode,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> DesktopActionOutcome {
         guard let element = element(for: elementID) else {
             return DesktopActionOutcome(
@@ -234,14 +281,22 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
                 message: DesktopActionError.staleElementID(elementID).toolMessage
             )
         }
+        guard isTurnCurrent() else {
+            return .abandonedTurn
+        }
 
-        if let frame = frame(of: element),
+        if let frame = elementIO.frame(element),
            let visualizer {
             await visualizer.animateAction(toAXFrame: frame)
         }
 
+        // See perform: re-check after the animation, then mutate at once.
+        guard isTurnCurrent() else {
+            return .abandonedTurn
+        }
+
         let attribute = mode == .replace ? kAXValueAttribute : kAXSelectedTextAttribute
-        let error = AXUIElementSetAttributeValue(element, attribute as CFString, text as CFString)
+        let error = elementIO.setAttributeValue(element, attribute as CFString, text as CFString)
 
         if error == .success {
             return DesktopActionOutcome(success: true, message: "ok")
@@ -739,6 +794,18 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
     }
 
     private func frame(of element: AXUIElement) -> CGRect? {
+        Self.liveFrame(of: element)
+    }
+
+    static func liveFrame(of element: AXUIElement) -> CGRect? {
+        func attribute<T>(_ name: CFString, of element: AXUIElement) -> T? {
+            var value: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(element, name, &value) == .success else {
+                return nil
+            }
+            return value as? T
+        }
+
         if let frameValue: AXValue = attribute("AXFrame" as CFString, of: element) {
             var frame = CGRect.zero
             if AXValueGetValue(frameValue, .cgRect, &frame) {

@@ -12,8 +12,12 @@ enum CodexAppServerApprovalDecision: Equatable, Sendable {
     case cancel
 }
 
+/// Runs one dynamic tool call. `isTurnCurrent` answers whether the turn
+/// that made the call still owns the desktop; the handler asks it again
+/// right before every desktop change, since the call can outlive its turn.
 typealias CodexAppServerDynamicToolHandler = @MainActor (
-    _ request: CodexAppServerDynamicToolCallRequest
+    _ request: CodexAppServerDynamicToolCallRequest,
+    _ isTurnCurrent: @escaping DesktopActionTurnCheck
 ) async -> CodexAppServerDynamicToolCallResult
 
 struct CodexAppServerTraceEvent: Equatable, Sendable {
@@ -632,7 +636,7 @@ final class CodexAppServerExecutor {
         dynamicToolSpecsResolver: @escaping () -> [CodexAppServerDynamicToolSpec] = { [] },
         developerInstructionsResolver: @escaping @Sendable (String) -> String? = { _ in nil },
         configOverridesResolver: @escaping @Sendable () -> [String: Any] = { [:] },
-        dynamicToolHandler: @escaping CodexAppServerDynamicToolHandler = { request in
+        dynamicToolHandler: @escaping CodexAppServerDynamicToolHandler = { request, _ in
             CodexAppServerDynamicToolCallResult(
                 success: false,
                 contentText: "Unsupported dynamic tool: \(request.namespace.map { "\($0)." } ?? "")\(request.tool)"
@@ -1056,7 +1060,12 @@ final class CodexAppServerExecutor {
                         )
                     } else {
                         emitProgress(.toolCallStarted(name: request.displayName), binding: binding)
-                        result = await dynamicToolHandler(request)
+                        // Asked from inside the handler, which runs in this
+                        // turn's task, so it sees this turn's cancellation.
+                        result = await dynamicToolHandler(request) { [weak self] in
+                            guard let self else { return false }
+                            return !self.isAbandoned(binding)
+                        }
                     }
                     recordTrace(
                         .dynamicToolCompleted("\(request.traceIdentifier):success=\(result.success)"),

@@ -1235,10 +1235,10 @@ final class CompanionManager: ObservableObject {
                 ]
             ]
         }
-        let dynamicToolHandler: CodexAppServerDynamicToolHandler = { [weak self] request in
+        let dynamicToolHandler: CodexAppServerDynamicToolHandler = { [weak self] request, isTurnCurrent in
             if request.namespace == CodexAppServerDesktopForegroundTool.spec.namespace,
                request.tool == CodexAppServerDesktopForegroundTool.spec.name {
-                return await foregroundTool.handle(request)
+                return await foregroundTool.handle(request, isTurnCurrent: isTurnCurrent)
             }
             guard let self else {
                 return CodexAppServerDynamicToolCallResult(
@@ -1248,7 +1248,8 @@ final class CompanionManager: ObservableObject {
             }
             return await CodexAppServerDesktopToolSuite.handle(
                 request,
-                executor: self.sharedDesktopActionExecutor()
+                executor: self.sharedDesktopActionExecutor(),
+                isTurnCurrent: isTurnCurrent
             )
         }
         let traceHandler: CodexAppServerTraceHandler = { [weak self] event in

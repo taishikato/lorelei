@@ -3,7 +3,9 @@
 //  LoreleiTests
 //
 
+import ApplicationServices
 import CoreGraphics
+import Foundation
 import Testing
 @testable import Lorelei
 
@@ -47,7 +49,7 @@ struct LoreleiCursorOrbTests {
         let visualizer = RecordingDesktopActionVisualizer()
         executor.visualizer = visualizer
 
-        let outcome = await executor.perform(.press, elementID: "e99")
+        let outcome = await executor.perform(.press, elementID: "e99", isTurnCurrent: { true })
 
         #expect(outcome == DesktopActionOutcome(
             success: false,
@@ -55,14 +57,71 @@ struct LoreleiCursorOrbTests {
         ))
         #expect(visualizer.animatedFrames.isEmpty)
     }
+
+    /// The orb animation takes up to half a second. A turn stopped or
+    /// replaced during it must not press the element or set its text.
+    @MainActor
+    @Test(arguments: [(setsText: false, abandons: true), (false, false), (true, true), (true, false)])
+    func executorChecksTheTurnAgainAfterTheAnimation(setsText: Bool, abandons: Bool) async throws {
+        let mutations = StringRecorder()
+        let executor = AXDesktopActionExecutor(
+            hasAccessibilityPermission: { true },
+            elementIO: AXDesktopElementIO(
+                frame: { _ in CGRect(x: 10, y: 10, width: 40, height: 20) },
+                performAction: { _, action in
+                    mutations.record("perform:\(action as String)")
+                    return .success
+                },
+                setAttributeValue: { _, attribute, _ in
+                    mutations.record("set:\(attribute as String)")
+                    return .success
+                }
+            )
+        )
+        let ownership = TurnOwnership()
+        let visualizer = RecordingDesktopActionVisualizer(onAnimate: {
+            if abandons {
+                ownership.isCurrent = false
+            }
+        })
+        executor.visualizer = visualizer
+        let elementID = executor.registerElementForTesting(AXUIElementCreateApplication(getpid()))
+
+        let outcome: DesktopActionOutcome
+        if setsText {
+            outcome = await executor.setText(
+                "hello",
+                elementID: elementID,
+                mode: .replace,
+                isTurnCurrent: { ownership.isCurrent }
+            )
+        } else {
+            outcome = await executor.perform(.press, elementID: elementID, isTurnCurrent: { ownership.isCurrent })
+        }
+
+        #expect(visualizer.animatedFrames.count == 1)
+        if abandons {
+            #expect(outcome == .abandonedTurn)
+            #expect(mutations.values.isEmpty)
+        } else {
+            #expect(outcome == DesktopActionOutcome(success: true, message: "ok"))
+            #expect(mutations.values == [setsText ? "set:AXValue" : "perform:AXPress"])
+        }
+    }
 }
 
 @MainActor
 private final class RecordingDesktopActionVisualizer: DesktopActionVisualizing {
     var animatedFrames: [CGRect] = []
+    private let onAnimate: @MainActor () -> Void
+
+    init(onAnimate: @escaping @MainActor () -> Void = {}) {
+        self.onAnimate = onAnimate
+    }
 
     func animateAction(toAXFrame frame: CGRect) async {
         animatedFrames.append(frame)
+        onAnimate()
     }
 
     func concealForScreenshot() {}

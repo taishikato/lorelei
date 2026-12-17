@@ -909,7 +909,7 @@ struct AppServerExecutorTests {
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
             dynamicToolSpecsResolver: { [dynamicTool] },
-            dynamicToolHandler: { request in
+            dynamicToolHandler: { request, _ in
                 dynamicToolRequestRecorder.record(request.tool)
                 return CodexAppServerDynamicToolCallResult(
                     success: true,
@@ -955,7 +955,7 @@ struct AppServerExecutorTests {
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
             dynamicToolSpecsResolver: { [dynamicTool] },
-            dynamicToolHandler: { _ in
+            dynamicToolHandler: { _, _ in
                 CodexAppServerDynamicToolCallResult(
                     success: true,
                     contentText: "Google Chrome is onscreen."
@@ -997,7 +997,7 @@ struct AppServerExecutorTests {
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
             dynamicToolSpecsResolver: { [dynamicTool] },
-            dynamicToolHandler: { _ in
+            dynamicToolHandler: { _, _ in
                 CodexAppServerDynamicToolCallResult(success: true, contentText: "snapshot")
             },
             progressHandler: { progress in
@@ -1060,7 +1060,7 @@ struct AppServerExecutorTests {
         let ownership = TurnOwnership()
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            dynamicToolHandler: { request in
+            dynamicToolHandler: { request, _ in
                 toolCalls.record(request.tool)
                 return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
             },
@@ -1122,7 +1122,7 @@ struct AppServerExecutorTests {
         let progress = AppServerProgressRecorder()
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            dynamicToolHandler: { request in
+            dynamicToolHandler: { request, _ in
                 handlerCalls.record("tool:\(request.tool)")
                 return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
             },
@@ -1154,6 +1154,40 @@ struct AppServerExecutorTests {
         }
         let toolResponse = try #require(sent.first { $0["id"] as? Int == 62 })
         #expect((toolResponse["result"] as? [String: Any])?["success"] as? Bool == false)
+    }
+
+    /// A tool call can outlive its turn while it runs. The check the
+    /// executor hands the tool follows the turn's binding live, so the tool
+    /// sees the turn go away before its next desktop change.
+    @Test func dynamicToolSeesItsTurnAbandonedWhileItRuns() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
+            #"{"id":62,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call-1","namespace":"lorelei","tool":"desktop_action","arguments":{}}}"#,
+            #"{"method":"turn/completed","params":{"status":"interrupted"}}"#
+        ])
+        let ownership = TurnOwnership()
+        let answers = StringRecorder()
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            dynamicToolHandler: { _, isTurnCurrent in
+                answers.record("\(isTurnCurrent())")
+                ownership.isCurrent = false
+                answers.record("\(isTurnCurrent())")
+                return CodexAppServerDynamicToolCallResult(success: false, contentText: "abandoned")
+            },
+            approvalHandler: { _ in .cancel }
+        )
+
+        _ = await executor.runTurn(
+            prompt: CodexTurnPrompt(userText: "press it"),
+            target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+            dynamicTools: [],
+            binding: CodexAppServerTurnBinding(isCurrent: { ownership.isCurrent })
+        )
+
+        #expect(answers.values == ["true", "false"])
     }
 
     @Test func turnWaitingForTheGateCanBeCancelled() async throws {
