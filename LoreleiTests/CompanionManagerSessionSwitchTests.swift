@@ -153,7 +153,9 @@ struct CompanionManagerSessionSwitchTests {
 
     /// A codex that accepts the conversation read but never answers must not
     /// hold every later turn hostage: Stop ends the waiting turn and frees
-    /// the connection, and the next turn runs.
+    /// the connection, and the next turn runs. The read failed only because
+    /// Stop cut its connection, so the session is not reported as broken,
+    /// and the next turn reads the history again before it runs.
     @Test func stopReleasesATurnWaitingOnASilentRestore() async throws {
         let suiteName = "CompanionManagerSessionSwitchSilentRestore"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -164,12 +166,10 @@ struct CompanionManagerSessionSwitchTests {
         let silentTransport = HangingAfterLinesCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#
         ])
-        let freshTransport = FakeCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-old"}}}"#,
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Back."}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
-        ])
+        let freshTransport = RespondingCodexAppServerTransport(
+            threadReadResult: Self.restoredHistoryResult,
+            replyText: "Back."
+        )
         let factory = AppServerTransportFactoryRecorder(transports: [silentTransport, freshTransport])
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
@@ -187,20 +187,27 @@ struct CompanionManagerSessionSwitchTests {
         #expect(manager.canStopCurrentRun)
 
         manager.stopCurrentRun()
-        for _ in 0..<200 where manager.canStopCurrentRun {
+        for _ in 0..<200 where manager.canStopCurrentRun || manager.isSelectionLoading {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(!manager.canStopCurrentRun)
         #expect(manager.runStatus == .finished(success: false))
         #expect(await silentTransport.didTerminate)
+        #expect(!manager.isSelectionLoading)
+        #expect(manager.selectionError == nil)
 
         manager.handleFinalTranscriptForTesting("what now")
         for _ in 0..<200 where manager.runStatus != .finished(success: true) {
             try await Task.sleep(for: .milliseconds(10))
         }
         #expect(manager.runStatus == .finished(success: true))
-        #expect(manager.conversationLog.last?.text == "Back.")
-        #expect(await freshTransport.sentMethods == ["initialize", "initialized", "thread/resume", "turn/start"])
+        #expect(manager.selectionError == nil)
+        #expect(await freshTransport.sentMethods == [
+            "initialize", "initialized", "thread/read", "thread/resume", "turn/start"
+        ])
+        let texts = manager.conversationLog.map(\.text)
+        #expect(Array(texts.prefix(3)) == ["open TextEdit", "Opened TextEdit.", "what did you do"])
+        #expect(Array(texts.suffix(2)) == ["what now", "Back."])
     }
 
     /// A stored thread that thread/resume rejects must not fail every turn

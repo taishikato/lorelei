@@ -369,6 +369,30 @@ actor CodexAppServerSessionStore {
             recordTrace: recordTrace,
             onTransportReady: onTransportReady
         )
+        do {
+            return try await readConversation(
+                target: target,
+                on: connection,
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace
+            )
+        } catch {
+            // Lorelei itself cut this connection while the read waited (for
+            // example Stop). Report that, not whatever the dying connection
+            // produced, so the caller can tell it from a broken thread.
+            if currentConnectionToken != connection.connectionToken {
+                throw CodexAppServerSessionStoreError.sessionInvalidated
+            }
+            throw error
+        }
+    }
+
+    private func readConversation(
+        target: CodexAppServerThreadTarget,
+        on connection: LiveConnection,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder
+    ) async throws -> [CodexPersistedConversationEntry] {
         guard let threadID = target.threadID ?? compatibleThreadID(for: target.cwd) else {
             throw CodexAppServerSessionStoreError.recoverableThreadError(
                 "Codex App Server did not start a thread."
@@ -598,11 +622,20 @@ private actor CodexAppServerOperationGate {
     }
 }
 
-private enum CodexAppServerConversationReadError: Error, LocalizedError {
+enum CodexAppServerConversationReadError: Error, LocalizedError, Equatable {
     case timedOut
+    /// Lorelei itself cut the read's connection, for example because the
+    /// user pressed Stop. The stored conversation is fine; read it again
+    /// later.
+    case interrupted
 
     var errorDescription: String? {
-        "Codex App Server did not return the conversation in time."
+        switch self {
+        case .timedOut:
+            return "Codex App Server did not return the conversation in time."
+        case .interrupted:
+            return "The conversation read was interrupted."
+        }
     }
 }
 
@@ -816,6 +849,9 @@ final class CodexAppServerExecutor {
             await operationGate.release()
             if await timeoutState.didTimeOut {
                 throw CodexAppServerConversationReadError.timedOut
+            }
+            if case .sessionInvalidated? = error as? CodexAppServerSessionStoreError {
+                throw CodexAppServerConversationReadError.interrupted
             }
             throw error
         }

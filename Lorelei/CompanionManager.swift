@@ -180,6 +180,10 @@ final class CompanionManager: ObservableObject {
     /// interrupted) then neither applies history nor clears another
     /// restore's loading state.
     private var currentRestoreID: UUID?
+    /// Set when the selection's restore ended because Lorelei itself cut
+    /// its connection (Stop), not because the conversation is unavailable.
+    /// The next turn restores again before it runs.
+    private var isRestoreOwed = false
 
     private var shortcutTransitionCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
@@ -763,6 +767,7 @@ final class CompanionManager: ObservableObject {
     private func startSelectionRestore(settling abandonedWork: AbandonedSessionWork?) {
         let restoreID = UUID()
         currentRestoreID = restoreID
+        isRestoreOwed = false
         selectionRestoreTask = Task { @MainActor in
             if let abandonedWork {
                 await settleAbandonedWork(abandonedWork)
@@ -936,6 +941,11 @@ final class CompanionManager: ObservableObject {
         let taskID = responseTaskTracker.begin()
         let selectionToken = currentSelectionToken
         activeTurnSelectionToken = selectionToken
+        // The selection's history read was cut short (Stop); read it again
+        // first, so it lands above this turn instead of being lost.
+        if isRestoreOwed {
+            restoreSelectedConversation()
+        }
 
         currentResponseTask = Task { @MainActor in
             defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
@@ -1683,6 +1693,7 @@ final class CompanionManager: ObservableObject {
         selectionRestoreTask = nil
         currentRestoreID = nil
         isSelectionLoading = false
+        isRestoreOwed = false
     }
 
     private func clearVisibleConversation() {
@@ -1774,6 +1785,10 @@ final class CompanionManager: ObservableObject {
             applyRestoredConversation(entries)
         } catch is CancellationError {
             return
+        } catch CodexAppServerConversationReadError.interrupted {
+            guard currentRestoreID == restoreID else { return }
+            isRestoreOwed = true
+            recordDebugEvent("Conversation restore interrupted - it runs again before the next turn")
         } catch {
             guard currentRestoreID == restoreID else { return }
             selectionError = .conversationUnavailable
