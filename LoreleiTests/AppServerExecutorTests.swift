@@ -1259,6 +1259,40 @@ struct AppServerExecutorTests {
         #expect(await dying.sentMethods.filter { $0 == "turn/start" }.count == 1)
     }
 
+    /// Request IDs restart with every codex. A steer or interrupt that was
+    /// never answered on an earlier connection must not make the next
+    /// connection's error for the same ID look like its answer: the turn
+    /// fails on that error instead of ignoring it.
+    @Test(arguments: [false, true])
+    func unansweredRequestFromAnEarlierConnectionDoesNotSwallowAnError(steer: Bool) async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"id":3,"error":{"message":"turn rejected"}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+        // Reserved before this connection existed (IDs 1 to 3), never answered.
+        for _ in 0..<3 {
+            if steer {
+                _ = await executor.reserveSteerRequestID()
+            } else {
+                _ = await executor.reserveInterruptRequestID()
+            }
+        }
+
+        let outcome = await executor.runTurn(
+            prompt: CodexTurnPrompt(userText: "hello"),
+            target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+            dynamicTools: []
+        )
+
+        #expect(outcome.result.status == .failed)
+        #expect(outcome.result.summary == "Codex App Server error: turn rejected")
+    }
+
     @Test func turnWaitingForTheGateCanBeCancelled() async throws {
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,

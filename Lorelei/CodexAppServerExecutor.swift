@@ -185,6 +185,11 @@ actor CodexAppServerSessionStore {
     private var liveConnection: LiveConnection?
     private var liveThread: LiveThread?
     private var nextID = 1
+    /// Requests sent outside an operation (steers, interrupts) whose answer
+    /// a turn's loop reads. Request IDs restart with every connection, so
+    /// these are forgotten with it: an old ID must never claim a new
+    /// connection's answer.
+    private var trackedRequests: [Int: CodexAppServerTrackedRequest] = [:]
 
     init(
         makeTransport: @escaping () async throws -> CodexAppServerTransporting,
@@ -226,6 +231,7 @@ actor CodexAppServerSessionStore {
         liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        trackedRequests.removeAll()
         let connectionToken = currentConnectionToken
         guard adoptConnection(connectionToken) else {
             throw CodexAppServerSessionStoreError.sessionInvalidated
@@ -491,6 +497,21 @@ actor CodexAppServerSessionStore {
         takeNextRequestID()
     }
 
+    func reserveRequestID(tracking kind: CodexAppServerTrackedRequest) -> Int {
+        let requestID = takeNextRequestID()
+        trackedRequests[requestID] = kind
+        return requestID
+    }
+
+    func forgetTrackedRequest(_ requestID: Int) {
+        trackedRequests[requestID] = nil
+    }
+
+    /// The tracked request an answer belongs to, if any; it is answered now.
+    func takeTrackedRequest(_ requestID: Int) -> CodexAppServerTrackedRequest? {
+        trackedRequests.removeValue(forKey: requestID)
+    }
+
     func invalidate() async {
         await invalidateCurrentConnection(onlyIfToken: currentConnectionToken)
     }
@@ -524,6 +545,7 @@ actor CodexAppServerSessionStore {
         liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        trackedRequests.removeAll()
         if let transport {
             await transport.terminate()
         }
@@ -609,20 +631,11 @@ private struct CodexAppServerTurnAttemptResult {
     }
 }
 
-private actor CodexAppServerPendingRequestIDs {
-    private var requestIDs = Set<Int>()
-
-    func insert(_ requestID: Int) {
-        requestIDs.insert(requestID)
-    }
-
-    func remove(_ requestID: Int) {
-        requestIDs.remove(requestID)
-    }
-
-    func consume(_ requestID: Int) -> Bool {
-        requestIDs.remove(requestID) != nil
-    }
+nonisolated enum CodexAppServerTrackedRequest: Sendable {
+    case steer
+    /// Stop can send one more than once, and codex may answer a late one
+    /// with an error; that answer is not a reason to drop the connection.
+    case interrupt
 }
 
 /// Serializes turns and conversation reads on the one shared connection.
@@ -699,11 +712,6 @@ final class CodexAppServerExecutor {
     private let timeoutInterruptGraceSeconds: TimeInterval
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
-    private let steerRequestTracker = CodexAppServerPendingRequestIDs()
-    /// turn/interrupt requests Lorelei sent. Stop can send one more than
-    /// once, and codex may answer a late one with an error; that answer is
-    /// not a reason to drop the connection.
-    private let interruptRequestTracker = CodexAppServerPendingRequestIDs()
     private let operationGate = CodexAppServerOperationGate()
     private let dynamicToolSpecsResolver: () -> [CodexAppServerDynamicToolSpec]
     private let developerInstructionsResolver: @Sendable (String) -> String?
@@ -951,22 +959,18 @@ final class CodexAppServerExecutor {
     }
 
     func reserveSteerRequestID() async -> Int {
-        let requestID = await sessionStore.nextRequestID()
-        await steerRequestTracker.insert(requestID)
-        return requestID
+        await sessionStore.reserveRequestID(tracking: .steer)
     }
 
     /// For a reserved steer that is never sent.
     func forgetSteerRequestID(_ requestID: Int) async {
-        await steerRequestTracker.remove(requestID)
+        await sessionStore.forgetTrackedRequest(requestID)
     }
 
     /// A request ID for turn/interrupt. An error answering it is ignored
     /// instead of ending the session.
     func reserveInterruptRequestID() async -> Int {
-        let requestID = await sessionStore.nextRequestID()
-        await interruptRequestTracker.insert(requestID)
-        return requestID
+        await sessionStore.reserveRequestID(tracking: .interrupt)
     }
 
     func sendSteerRequest(
@@ -988,7 +992,7 @@ final class CodexAppServerExecutor {
                 traceBuffer: CodexAppServerTraceBuffer()
             )
         } catch {
-            await steerRequestTracker.remove(requestID)
+            await sessionStore.forgetTrackedRequest(requestID)
             throw error
         }
     }
@@ -1240,14 +1244,16 @@ final class CodexAppServerExecutor {
                         )
                     )
                 case .error(let requestID?, let message):
-                    if await steerRequestTracker.consume(requestID) {
+                    switch await sessionStore.takeTrackedRequest(requestID) {
+                    case .steer:
                         emitProgress(.steerFailed(requestID: requestID, message: message), binding: binding)
                         continue
-                    }
-                    if await interruptRequestTracker.consume(requestID) {
+                    case .interrupt:
                         // For example a repeated Stop's interrupt reaching
                         // a turn that is already ending.
                         continue
+                    case nil:
+                        break
                     }
                     await sessionStore.invalidate()
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
@@ -1257,7 +1263,7 @@ final class CodexAppServerExecutor {
                 case .threadWaitingOnApproval(let waitingOnApproval):
                     isWaitingOnApproval = waitingOnApproval
                 case .response(let requestID):
-                    await interruptRequestTracker.remove(requestID)
+                    _ = await sessionStore.takeTrackedRequest(requestID)
                 case .threadStarted, .ignored:
                     break
                 }
