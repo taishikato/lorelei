@@ -481,19 +481,20 @@ actor CodexAppServerSessionStore {
             return
         }
 
-        let hadConnection = currentTransport != nil || liveConnection != nil
-        if let currentTransport {
-            await currentTransport.terminate()
-        }
-
-        guard currentConnectionToken == connectionToken else {
-            return
-        }
+        // Retire the connection before terminating its transport. An
+        // operation that fails because the transport closed then always
+        // sees that Lorelei invalidated it, and nothing reuses the
+        // connection while it shuts down.
+        let transport = currentTransport
+        let hadConnection = transport != nil || liveConnection != nil
         currentTransport = nil
         liveConnection = nil
         liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        if let transport {
+            await transport.terminate()
+        }
         if hadConnection {
             onLifecycleEvent(.reset)
         }
