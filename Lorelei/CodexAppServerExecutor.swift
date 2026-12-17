@@ -42,6 +42,32 @@ struct CodexAppServerTraceEvent: Equatable, Sendable {
 
 typealias CodexAppServerTraceHandler = @Sendable (_ event: CodexAppServerTraceEvent) -> Void
 
+/// Ties one turn's server callbacks to the caller that started it.
+///
+/// The executor's approval and dynamic-tool handlers are shared by every
+/// turn, so on their own they cannot tell a late request from an abandoned
+/// turn apart from one for the turn the user is looking at. Before the
+/// executor emits progress, surfaces an approval request, or runs a dynamic
+/// tool, it asks `isCurrent` on the main actor. Once that answers false (or
+/// the turn's task is cancelled), progress is dropped, approval requests are
+/// declined without reaching the user, and dynamic tools fail without running.
+struct CodexAppServerTurnBinding {
+    let isCurrent: @MainActor () -> Bool
+    let onProgress: @MainActor (CodexAppServerTurnProgress) -> Void
+
+    init(
+        isCurrent: @escaping @MainActor () -> Bool,
+        onProgress: @escaping @MainActor (CodexAppServerTurnProgress) -> Void = { _ in }
+    ) {
+        self.isCurrent = isCurrent
+        self.onProgress = onProgress
+    }
+
+    static var unbound: CodexAppServerTurnBinding {
+        CodexAppServerTurnBinding(isCurrent: { true })
+    }
+}
+
 enum CodexAppServerSessionLifecycleEvent: Sendable {
     case started
     case reused
@@ -488,19 +514,6 @@ private actor CodexAppServerSteerRequestTracker {
     }
 }
 
-private actor SelectionGeneration {
-    var value = 0
-
-    func begin() -> Int {
-        value += 1
-        return value
-    }
-
-    func isCurrent(_ generation: Int) -> Bool {
-        generation == value
-    }
-}
-
 private actor CodexAppServerOperationGate {
     private var isHeld = false
     private var waiters: [CheckedContinuation<Void, Never>] = []
@@ -530,7 +543,6 @@ final class CodexAppServerExecutor {
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
     private let steerRequestTracker = CodexAppServerSteerRequestTracker()
-    private let selectionGeneration = SelectionGeneration()
     private let operationGate = CodexAppServerOperationGate()
     private let dynamicToolSpecsResolver: () -> [CodexAppServerDynamicToolSpec]
     private let developerInstructionsResolver: @Sendable (String) -> String?
@@ -621,6 +633,7 @@ final class CodexAppServerExecutor {
         turnTimeoutOverrideSeconds: TimeInterval? = nil,
         extraInput: [CodexAppServerTurnInputItem] = [],
         removeLocalImageInputsAfterRun: Bool = false,
+        binding: CodexAppServerTurnBinding = .unbound,
         onThreadStarted: @escaping @Sendable (String) -> Void = { _ in }
     ) async -> WorkspaceCommandResult {
         defer {
@@ -633,11 +646,10 @@ final class CodexAppServerExecutor {
             }
         }
 
-        let generation = await selectionGeneration.begin()
         await operationGate.acquire()
         if Task.isCancelled {
             await operationGate.release()
-            await emitProgress(.turnEnded, generation: generation)
+            emitProgress(.turnEnded, binding: binding)
             return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
         }
         let effectiveTurnTimeoutSeconds = turnTimeoutOverrideSeconds ?? turnTimeoutSeconds
@@ -659,7 +671,7 @@ final class CodexAppServerExecutor {
                     traceBuffer: traceBuffer,
                     allowDeadSessionRetry: attempt == 0,
                     onThreadStarted: onThreadStarted,
-                    generation: generation
+                    binding: binding
                 )
                 if result.shouldRetryDeadSession {
                     await sessionStore.invalidate()
@@ -673,7 +685,7 @@ final class CodexAppServerExecutor {
                 ?? lastFailure
                 ?? WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed)
         }
-        await emitProgress(.turnEnded, generation: generation)
+        emitProgress(.turnEnded, binding: binding)
         await operationGate.release()
         return commandResult
     }
@@ -681,7 +693,6 @@ final class CodexAppServerExecutor {
     func loadConversation(
         target: CodexAppServerThreadTarget
     ) async throws -> [CodexPersistedConversationEntry] {
-        _ = await selectionGeneration.begin()
         await operationGate.acquire()
         if Task.isCancelled {
             await operationGate.release()
@@ -783,7 +794,7 @@ final class CodexAppServerExecutor {
         traceBuffer: CodexAppServerTraceBuffer,
         allowDeadSessionRetry: Bool,
         onThreadStarted: @escaping @Sendable (String) -> Void,
-        generation: Int
+        binding: CodexAppServerTurnBinding
     ) async -> CodexAppServerTurnAttemptResult {
         let timeoutState = CodexAppServerTimeoutState()
         let timeoutTask = Task { [
@@ -905,19 +916,28 @@ final class CodexAppServerExecutor {
                         transport: connection.transport,
                         connectionToken: connection.connectionToken
                     )
-                    await emitProgress(.turnStarted(threadID: threadID, turnID: turnID), generation: generation)
+                    emitProgress(.turnStarted(threadID: threadID, turnID: turnID), binding: binding)
                 case .agentMessageDelta(let delta):
-                    await emitProgress(.agentMessageDelta(delta), generation: generation)
+                    emitProgress(.agentMessageDelta(delta), binding: binding)
                     finalText += delta
                 case .toolCallCompleted(let status, let failureMessage, let name):
-                    await emitProgress(.toolCallCompleted(name: name ?? "tool", success: status != "failed"), generation: generation)
+                    emitProgress(.toolCallCompleted(name: name ?? "tool", success: status != "failed"), binding: binding)
                     if status == "failed" {
                         pendingToolFailure = failureMessage ?? "Codex App Server tool call failed."
                     } else {
                         pendingToolFailure = nil
                     }
                 case .approvalRequest(let request):
-                    let decision = await approvalHandler(request)
+                    // A request that arrives after the turn was abandoned
+                    // (session switch, new turn, stop) is declined here and
+                    // never reaches the user.
+                    let decision: CodexAppServerApprovalDecision
+                    if isAbandoned(binding) {
+                        recordTrace(.inbound("approvalDeclinedForAbandonedTurn#\(request.requestID)"), to: traceBuffer)
+                        decision = .cancel
+                    } else {
+                        decision = await approvalHandler(request)
+                    }
                     let payload = decision == .accept ? request.acceptPayload : request.declinePayload
                     try await send(
                         CodexAppServerProtocol.approvalResponse(id: request.requestID, payload: payload),
@@ -926,13 +946,23 @@ final class CodexAppServerExecutor {
                     )
                 case .dynamicToolCall(let request):
                     recordTrace(.dynamicToolStarted(request.traceIdentifier), to: traceBuffer)
-                    await emitProgress(.toolCallStarted(name: request.displayName), generation: generation)
-                    let result = await dynamicToolHandler(request)
+                    let result: CodexAppServerDynamicToolCallResult
+                    if isAbandoned(binding) {
+                        // Never drive the desktop for a turn the user has
+                        // already left.
+                        result = CodexAppServerDynamicToolCallResult(
+                            success: false,
+                            contentText: Self.abandonedTurnToolResultText
+                        )
+                    } else {
+                        emitProgress(.toolCallStarted(name: request.displayName), binding: binding)
+                        result = await dynamicToolHandler(request)
+                    }
                     recordTrace(
                         .dynamicToolCompleted("\(request.traceIdentifier):success=\(result.success)"),
                         to: traceBuffer
                     )
-                    await emitProgress(.toolCallCompleted(name: request.displayName, success: result.success), generation: generation)
+                    emitProgress(.toolCallCompleted(name: request.displayName, success: result.success), binding: binding)
                     try await send(
                         CodexAppServerProtocol.dynamicToolCallResponse(
                             id: request.requestID,
@@ -974,7 +1004,7 @@ final class CodexAppServerExecutor {
                     )
                 case .error(let requestID?, let message):
                     if await steerRequestTracker.consume(requestID) {
-                        await emitProgress(.steerFailed(requestID: requestID, message: message), generation: generation)
+                        emitProgress(.steerFailed(requestID: requestID, message: message), binding: binding)
                         continue
                     }
                     await sessionStore.invalidate()
@@ -1086,10 +1116,18 @@ final class CodexAppServerExecutor {
         )
     }
 
-    private func emitProgress(_ event: CodexAppServerTurnProgress, generation: Int) async {
-        guard await selectionGeneration.isCurrent(generation) else {
+    static let abandonedTurnToolResultText =
+        "Lorelei did not run this tool: the turn was stopped or replaced before the call arrived."
+
+    private func isAbandoned(_ binding: CodexAppServerTurnBinding) -> Bool {
+        Task.isCancelled || !binding.isCurrent()
+    }
+
+    private func emitProgress(_ event: CodexAppServerTurnProgress, binding: CodexAppServerTurnBinding) {
+        guard binding.isCurrent() else {
             return
         }
+        binding.onProgress(event)
         progressHandler(event)
     }
 

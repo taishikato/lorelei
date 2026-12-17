@@ -154,6 +154,12 @@ final class CompanionManager: ObservableObject {
     private var currentResponseTask: Task<Void, Never>?
     private var currentSelectionToken = UUID()
     private var activeTurnSelectionToken: UUID?
+    /// Settles the previous selection's work and restores the selected
+    /// session's conversation. New turns wait for it, so the conversation
+    /// read always happens before (never interleaved with) the first turn of
+    /// a selection, and restored history is always older than anything the
+    /// user adds meanwhile.
+    private var selectionRestoreTask: Task<Void, Never>?
 
     private var shortcutTransitionCancellable: AnyCancellable?
     private var voiceStateCancellable: AnyCancellable?
@@ -718,17 +724,18 @@ final class CompanionManager: ObservableObject {
         let abandonedWork = abandonCurrentWorkForSelectionChange()
         clearVisibleConversation()
         selectionError = nil
-        Task { @MainActor in
+        let restoreToken = currentSelectionToken
+        selectionRestoreTask = Task { @MainActor in
             await settleAbandonedWork(abandonedWork)
-            await restoreSelectedConversationNow()
+            await restoreSelectedConversationNow(restoreToken: restoreToken)
         }
     }
 
     func restoreSelectedConversation() {
         let restoreToken = currentSelectionToken
-        Task { @MainActor in
-            guard restoreToken == currentSelectionToken else { return }
-            await restoreSelectedConversationNow()
+        selectionRestoreTask?.cancel()
+        selectionRestoreTask = Task { @MainActor in
+            await restoreSelectedConversationNow(restoreToken: restoreToken)
         }
     }
 
@@ -898,9 +905,17 @@ final class CompanionManager: ObservableObject {
         let selectionToken = currentSelectionToken
         activeTurnSelectionToken = selectionToken
 
+        let pendingRestore = selectionRestoreTask
         currentResponseTask = Task { @MainActor in
             defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
             voiceState = .processing
+
+            if let pendingRestore {
+                await pendingRestore.value
+                guard !Task.isCancelled, isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
+                    return
+                }
+            }
 
             if case let .unsupported(message) = action {
                 finishRun(
@@ -1202,11 +1217,6 @@ final class CompanionManager: ObservableObject {
                 self?.recordDebugEvent("App Server: \(event.logLine)")
             }
         }
-        let progressHandler: CodexAppServerTurnProgressHandler = { [weak self] progress in
-            Task { @MainActor [weak self] in
-                self?.handleCodexAppServerProgress(progress)
-            }
-        }
         let transportReadyHandler: @Sendable (CodexAppServerTransporting) -> Void = { [weak self] transport in
             Task { @MainActor [weak self] in
                 guard let self else { return }
@@ -1233,7 +1243,6 @@ final class CompanionManager: ObservableObject {
                 configOverridesResolver: configOverridesResolver,
                 dynamicToolHandler: dynamicToolHandler,
                 traceHandler: traceHandler,
-                progressHandler: progressHandler,
                 onTransportReady: transportReadyHandler,
                 onSessionLifecycleEvent: lifecycleHandler,
                 approvalHandler: approvalHandler
@@ -1244,7 +1253,6 @@ final class CompanionManager: ObservableObject {
                 configOverridesResolver: configOverridesResolver,
                 dynamicToolHandler: dynamicToolHandler,
                 traceHandler: traceHandler,
-                progressHandler: progressHandler,
                 onTransportReady: transportReadyHandler,
                 onSessionLifecycleEvent: lifecycleHandler,
                 approvalHandler: approvalHandler
@@ -1413,12 +1421,10 @@ final class CompanionManager: ObservableObject {
         runStatus = .working("Thinking…")
     }
 
+    /// Applies progress for the current turn. The turn's binding only
+    /// delivers progress while `isCurrentTurn` holds for it, so a late event
+    /// from an abandoned turn never reaches this point.
     private func handleCodexAppServerProgress(_ progress: CodexAppServerTurnProgress) {
-        guard let activeTurnSelectionToken,
-              isCurrentSelection(activeTurnSelectionToken)
-        else {
-            return
-        }
         switch progress {
         case .turnStarted(let threadID, let turnID):
             activeTurn = (threadID: threadID, turnID: turnID)
@@ -1619,6 +1625,8 @@ final class CompanionManager: ObservableObject {
     private func beginSelectionEpoch() {
         currentSelectionToken = UUID()
         activeTurnSelectionToken = nil
+        selectionRestoreTask?.cancel()
+        selectionRestoreTask = nil
     }
 
     private func clearVisibleConversation() {
@@ -1676,8 +1684,8 @@ final class CompanionManager: ObservableObject {
         await abandonedWork.task?.value
     }
 
-    private func restoreSelectedConversationNow() async {
-        let restoreToken = currentSelectionToken
+    private func restoreSelectedConversationNow(restoreToken: UUID) async {
+        guard !Task.isCancelled, isCurrentSelection(restoreToken) else { return }
         isSelectionLoading = true
         selectionError = nil
         defer {
@@ -1704,8 +1712,6 @@ final class CompanionManager: ObservableObject {
         guard isCurrentSelection(restoreToken) else { return }
 
         guard let threadID = target.threadID, !threadID.isEmpty else {
-            conversation.removeAll()
-            streamText = ""
             return
         }
 
@@ -1722,8 +1728,11 @@ final class CompanionManager: ObservableObject {
         }
     }
 
+    /// Puts the restored history above whatever the user added since the
+    /// selection changed (the log is cleared on every selection change, and
+    /// turns wait for the restore, so everything already in the log is newer).
     private func applyRestoredConversation(_ entries: [CodexPersistedConversationEntry]) {
-        conversation.replaceWithRestoredEntries(
+        conversation.prependRestoredEntries(
             entries.map { entry in
                 (
                     role: entry.role == .user ? ConversationEntry.Role.user : .assistant,
@@ -1731,7 +1740,6 @@ final class CompanionManager: ObservableObject {
                 )
             }
         )
-        streamText = ""
     }
 
     private func prepareCodexAppServerTurn(
@@ -1801,6 +1809,14 @@ final class CompanionManager: ObservableObject {
             sandboxPolicy: sandboxPolicy,
             extraInput: extraInput,
             removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun,
+            binding: CodexAppServerTurnBinding(
+                isCurrent: { [weak self] in
+                    self?.isCurrentTurn(taskID: taskID, selectionToken: selectionToken) ?? false
+                },
+                onProgress: { [weak self] progress in
+                    self?.handleCodexAppServerProgress(progress)
+                }
+            ),
             onThreadStarted: { threadID in
                 Task { @MainActor [weak self] in
                     guard let self else { return }

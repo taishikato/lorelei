@@ -1,0 +1,156 @@
+//
+//  CompanionManagerSessionSwitchTests.swift
+//  LoreleiTests
+//
+//  Races between session selection, conversation restore, and turns.
+//
+
+import Combine
+import Foundation
+import Testing
+@testable import Lorelei
+
+@MainActor
+struct CompanionManagerSessionSwitchTests {
+    private static let restoredHistoryLine =
+        #"{"id":2,"result":{"thread":{"id":"thread-old","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":[{"type":"text","text":"open TextEdit"}]},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]}]}}}"#
+
+    /// The user speaks while the selected session's conversation is still
+    /// being restored. The turn waits for the restore, its progress is not
+    /// dropped as stale, the restore does not erase the user's entry, and the
+    /// turn can be steered.
+    @Test(arguments: [false, true])
+    func turnSpokenDuringRestoreKeepsItsEntryProgressAndSteering(viaStartupRestore: Bool) async throws {
+        let suiteName = "CompanionManagerSessionSwitchRestoreRace-\(viaStartupRestore)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let transport = BlockingCodexAppServerTransport(lines: [])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        if viaStartupRestore {
+            manager.restoreSelectedConversation()
+        } else {
+            manager.selectSession(agentID: agentStore.selectedAgentID, projectID: nil)
+        }
+        manager.handleFinalTranscriptForTesting("what did you just do")
+        #expect(manager.conversationLog.map(\.text) == ["what did you just do"])
+
+        await transport.enqueue(#"{"id":1,"result":{"userAgent":"codex-test"}}"#)
+        await transport.enqueue(Self.restoredHistoryLine)
+        await transport.enqueue(#"{"id":3,"result":{"thread":{"id":"thread-old"}}}"#)
+        await transport.enqueue(#"{"method":"turn/started","params":{"threadId":"thread-old","turn":{"id":"turn-2","items":[],"status":"inProgress"}}}"#)
+        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"I opened TextEdit."}}"#)
+        for _ in 0..<200 where manager.streamText != "I opened TextEdit." {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.streamText == "I opened TextEdit.")
+
+        manager.handleFinalTranscriptForTesting("and Chrome too")
+        for _ in 0..<200 where await sentMethods(transport).contains("turn/steer") == false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(await sentMethods(transport) == [
+            "initialize", "initialized", "thread/read", "thread/resume", "turn/start", "turn/steer"
+        ])
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(manager.conversationLog.map(\.role) == [.user, .assistant, .user, .assistant, .user])
+        #expect(manager.conversationLog.map(\.text) == [
+            "open TextEdit",
+            "Opened TextEdit.",
+            "what did you just do",
+            "I opened TextEdit.",
+            "↪ and Chrome too"
+        ])
+    }
+
+    /// After a session switch, a late approval request from the old session's
+    /// turn must not surface in the new session - even once a new turn there
+    /// has taken over the manager's turn state - and must be declined.
+    @Test func lateApprovalFromOldTurnAfterSwitchIsDeclinedAndNeverSurfaces() async throws {
+        let suiteName = "CompanionManagerSessionSwitchLateApproval"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let secondAgent = try agentStore.createAgent(name: "Second", title: "", instructions: "")
+        let oldTransport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-a"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-a","turn":{"id":"turn-a","items":[],"status":"inProgress"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Working"}}"#
+        ])
+        let newTransport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-b"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-b","turn":{"id":"turn-b","items":[],"status":"inProgress"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"It is noon."}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [oldTransport, newTransport])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { try await factory.next() },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+        let recorder = RunStatusRecorder()
+        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
+        defer { statusCancellable.cancel() }
+
+        manager.handleFinalTranscriptForTesting("what did you change yesterday")
+        for _ in 0..<200 where manager.streamText != "Working" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.streamText == "Working")
+
+        manager.selectSession(agentID: secondAgent.id, projectID: nil)
+        manager.handleFinalTranscriptForTesting("what time is it")
+        for _ in 0..<200 where await sentMethods(oldTransport).contains("turn/interrupt") == false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        await oldTransport.enqueue(#"{"id":71,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-a","turnId":"turn-a","itemId":"item-9","command":"rm -rf build","reason":"cleanup"}}"#)
+        for _ in 0..<300 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(!recorder.statuses.contains { status in
+            if case .needsApproval = status { return true }
+            return false
+        })
+        #expect(manager.pendingApprovalTitle == nil)
+        let oldSent = try await oldTransport.sentLines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        let approvalResponse = try #require(oldSent.first { $0["id"] as? Int == 71 })
+        #expect((approvalResponse["result"] as? [String: Any])?["decision"] as? String == "cancel")
+        #expect(manager.conversationLog.map(\.text) == ["what time is it", "It is noon."])
+        #expect(agentStore.selectedSession?.agentID == secondAgent.id)
+        #expect(agentStore.selectedSession?.threadID == "thread-b")
+    }
+
+    private func sentMethods(_ transport: BlockingCodexAppServerTransport) async -> [String] {
+        await transport.sentLines.compactMap { line in
+            guard let root = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
+                return nil
+            }
+            return root["method"] as? String
+        }
+    }
+}

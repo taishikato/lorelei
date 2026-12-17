@@ -991,6 +991,157 @@ struct AppServerExecutorTests {
             .turnEnded
         ])
     }
+
+    // MARK: - Turn binding, gate, and conversation read bounds
+
+    @Test func lateApprovalAndToolCallFromAbandonedTurnAreRefusedWithoutReachingHandlers() async throws {
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
+        ])
+        let approvalRequests = StringRecorder()
+        let toolCalls = StringRecorder()
+        let progress = AppServerProgressRecorder()
+        let ownership = TurnOwnership()
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            dynamicToolHandler: { request in
+                toolCalls.record(request.tool)
+                return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
+            },
+            approvalHandler: { request in
+                approvalRequests.record(request.title)
+                return .accept
+            }
+        )
+
+        let turn = Task { @MainActor in
+            await executor.runTurn(
+                prompt: "old turn",
+                target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+                dynamicTools: [],
+                binding: CodexAppServerTurnBinding(
+                    isCurrent: { ownership.isCurrent },
+                    onProgress: { progress.record($0) }
+                )
+            )
+        }
+        for _ in 0..<200 where !progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(progress.progress == [.turnStarted(threadID: "thread-1", turnID: "turn-1")])
+
+        // The user leaves the turn (session switch); then the old turn's
+        // requests arrive.
+        ownership.isCurrent = false
+        await transport.enqueue(#"{"id":61,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"rm -rf build","reason":"cleanup"}}"#)
+        await transport.enqueue(#"{"id":62,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call-1","namespace":"lorelei","tool":"desktop_action","arguments":{}}}"#)
+        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"late"}}"#)
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"interrupted"}}"#)
+        _ = await turn.value
+
+        #expect(approvalRequests.values.isEmpty)
+        #expect(toolCalls.values.isEmpty)
+        #expect(progress.progress == [.turnStarted(threadID: "thread-1", turnID: "turn-1")])
+        let sent = try await transport.sentLines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        let approvalResponse = try #require(sent.first { $0["id"] as? Int == 61 })
+        #expect((approvalResponse["result"] as? [String: Any])?["decision"] as? String == "cancel")
+        let toolResponse = try #require(sent.first { $0["id"] as? Int == 62 })
+        let toolResult = try #require(toolResponse["result"] as? [String: Any])
+        #expect(toolResult["success"] as? Bool == false)
+        #expect(
+            (toolResult["contentItems"] as? [[String: Any]])?.first?["text"] as? String
+                == CodexAppServerExecutor.abandonedTurnToolResultText
+        )
+    }
+
+    @Test func cancelledTurnRefusesApprovalAndToolCallWithoutReachingHandlers() async throws {
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
+        ])
+        let handlerCalls = StringRecorder()
+        let progress = AppServerProgressRecorder()
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            dynamicToolHandler: { request in
+                handlerCalls.record("tool:\(request.tool)")
+                return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
+            },
+            approvalHandler: { _ in
+                handlerCalls.record("approval")
+                return .accept
+            }
+        )
+
+        let turn = Task { @MainActor in
+            await executor.runTurn(
+                prompt: "old turn",
+                target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+                dynamicTools: [],
+                binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
+            )
+        }
+        for _ in 0..<200 where progress.progress.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        turn.cancel()
+        await transport.enqueue(#"{"id":62,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call-1","namespace":"lorelei","tool":"desktop_action","arguments":{}}}"#)
+        let result = await turn.value
+
+        #expect(result.status == .cancelled)
+        #expect(handlerCalls.values.isEmpty)
+        let sent = try await transport.sentLines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        let toolResponse = try #require(sent.first { $0["id"] as? Int == 62 })
+        #expect((toolResponse["result"] as? [String: Any])?["success"] as? Bool == false)
+    }
+
+    @Test func conversationReadDoesNotSilenceTheNextTurnsProgress() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1","turns":[]}}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Hi"}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let progress = AppServerProgressRecorder()
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
+
+        // The turn is queued first, the read second; the read must not mark
+        // the turn's progress stale.
+        let turn = Task { @MainActor in
+            await executor.runTurn(
+                prompt: "hello",
+                target: target,
+                dynamicTools: [],
+                binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
+            )
+        }
+        _ = try await executor.loadConversation(target: target)
+        _ = await turn.value
+
+        #expect(progress.progress == [
+            .turnStarted(threadID: "thread-1", turnID: "turn-1"),
+            .agentMessageDelta("Hi"),
+            .turnEnded
+        ])
+    }
+}
+
+@MainActor
+final class TurnOwnership {
+    var isCurrent = true
 }
 
 actor ArmedTimeoutSecondsBox {
