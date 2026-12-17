@@ -12,6 +12,12 @@ import Testing
 
 @MainActor
 struct CompanionManagerStopTests {
+    /// Holds the 5 s Stop deadline shut, so a slow test host can never
+    /// escalate a Stop that the test expects to wind down by itself.
+    static let neverEscalateStop: @Sendable () async throws -> Void = {
+        try await SleepGate().wait()
+    }
+
     /// codex can write a tool call or an approval request before it handles
     /// the interrupt that Stop sends. Neither may reach the desktop or the
     /// user, and the run still ends as stopped.
@@ -34,6 +40,7 @@ struct CompanionManagerStopTests {
             codexAppServerTransportFactory: { transport },
             computerUseInstallationOverride: .some(nil),
             runStatusIdleReturnDelay: .seconds(60),
+            stopEscalationWait: Self.neverEscalateStop,
             desktopActionExecutor: desktop
         )
         let recorder = RunStatusRecorder()
@@ -93,7 +100,8 @@ struct CompanionManagerStopTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() },
             computerUseInstallationOverride: .some(nil),
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            stopEscalationWait: Self.neverEscalateStop
         )
 
         manager.handleFinalTranscriptForTesting("open TextEdit and press the button")
@@ -154,7 +162,8 @@ struct CompanionManagerStopTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() },
             computerUseInstallationOverride: .some(nil),
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            stopEscalationWait: Self.neverEscalateStop
         )
         let recorder = RunStatusRecorder()
         let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
@@ -339,7 +348,8 @@ struct CompanionManagerStopTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() },
             computerUseInstallationOverride: .some(nil),
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            stopEscalationWait: Self.neverEscalateStop
         )
 
         manager.handleFinalTranscriptForTesting("open TextEdit and press the button")
@@ -384,7 +394,8 @@ struct CompanionManagerStopTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { try await factory.next() },
             computerUseInstallationOverride: .some(nil),
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            stopEscalationWait: Self.neverEscalateStop
         )
 
         manager.handleFinalTranscriptForTesting("open TextEdit and press the button")

@@ -485,6 +485,34 @@ struct AppServerExecutorTests {
         #expect(params["includeTurns"] as? Bool == true)
     }
 
+    @Test func conversationReadIgnoresALateErrorAnsweringAnotherRequest() async throws {
+        // A repeated turn/interrupt after Stop can be answered with an error
+        // while the next restore's thread/read is waiting on the same
+        // connection. That answer is not about the read.
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":41,"error":{"code":-32600,"message":"no active turn"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":[{"type":"text","text":"open TextEdit"}]},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]}]}}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let entries = try await executor.loadConversation(
+            target: CodexAppServerThreadTarget(
+                threadID: "thread-1",
+                cwd: "/Users/example",
+                developerInstructions: nil
+            )
+        )
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "open TextEdit"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened TextEdit.")
+        ])
+    }
+
     @Test func appServerResumeJSONRPCErrorKeepsConnectionForNewStart() async throws {
         let startedThreadIDs = StringRecorder()
         let transport = FakeCodexAppServerTransport(lines: [

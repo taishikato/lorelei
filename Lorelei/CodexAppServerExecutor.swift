@@ -483,8 +483,12 @@ actor CodexAppServerSessionStore {
             switch event {
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
-            case .error(_, let message):
+            case .error(nil, let message):
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .error:
+                // A late answer to another request (for example a repeated
+                // turn/interrupt after Stop) says nothing about this read.
+                break
             default:
                 break
             }
@@ -1098,6 +1102,9 @@ final class CodexAppServerExecutor {
 
             // Abandoned while its thread was selected: the prompt must
             // never reach the thread. The connection is healthy and stays.
+            // The request ID is reserved first so that nothing suspends
+            // between this check and the send.
+            let turnStartRequestID = await sessionStore.nextRequestID()
             if isAbandoned(binding) {
                 return .finished(Self.cancelledResult)
             }
@@ -1105,7 +1112,7 @@ final class CodexAppServerExecutor {
             do {
                 try await send(
                     CodexAppServerProtocol.turnStartRequest(
-                        id: await sessionStore.nextRequestID(),
+                        id: turnStartRequestID,
                         threadID: threadID,
                         prompt: prompt,
                         cwd: target.cwd,
