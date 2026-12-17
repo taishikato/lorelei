@@ -246,6 +246,28 @@ actor CodexAppServerSessionStore {
         currentTransport = transport
         onTransportReady(transport)
 
+        do {
+            return try await initialize(
+                transport,
+                connectionToken: connectionToken,
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace
+            )
+        } catch {
+            // Lorelei itself cut the connection while codex started (Stop,
+            // or a read's timeout). Report that, not whatever the dying
+            // process produced, so callers can tell it from a broken codex.
+            try ensureConnectionIsCurrent(connectionToken)
+            throw error
+        }
+    }
+
+    private func initialize(
+        _ transport: CodexAppServerTransporting,
+        connectionToken: Int,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder
+    ) async throws -> LiveConnection {
         let initializeID = takeNextRequestID()
         try await send(
             CodexAppServerProtocol.initializeRequest(id: initializeID),
@@ -382,13 +404,22 @@ actor CodexAppServerSessionStore {
         onTransportReady: @Sendable (CodexAppServerTransporting) -> Void,
         adoptConnection: @Sendable (Int) -> Bool
     ) async throws -> [CodexPersistedConversationEntry] {
-        let connection = try await ensureConnection(
-            traceBuffer: traceBuffer,
-            recordTrace: recordTrace,
-            onTransportReady: onTransportReady,
-            adoptConnection: adoptConnection
-        )
+        // The connection the read uses, learned before anything is sent on
+        // it - even while codex still starts.
+        let readConnection = CodexAppServerAdoptedConnection()
         do {
+            let connection = try await ensureConnection(
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace,
+                onTransportReady: onTransportReady,
+                adoptConnection: { token in
+                    guard adoptConnection(token) else {
+                        return false
+                    }
+                    readConnection.token = token
+                    return true
+                }
+            )
             return try await readConversation(
                 target: target,
                 on: connection,
@@ -396,10 +427,11 @@ actor CodexAppServerSessionStore {
                 recordTrace: recordTrace
             )
         } catch {
-            // Lorelei itself cut this connection while the read waited (for
-            // example Stop). Report that, not whatever the dying connection
-            // produced, so the caller can tell it from a broken thread.
-            if currentConnectionToken != connection.connectionToken {
+            // Lorelei itself cut this connection while the read waited, at
+            // any step from codex's start to the answer (for example Stop).
+            // Report that, not whatever the dying connection produced, so
+            // the caller can tell it from a broken thread.
+            if let token = readConnection.token, currentConnectionToken != token {
                 throw CodexAppServerSessionStoreError.sessionInvalidated
             }
             throw error
@@ -1383,6 +1415,25 @@ nonisolated private func codexAppServerTraceDetail(forOutboundMessage message: [
 private extension CodexAppServerDynamicToolCallRequest {
     var displayName: String {
         "\(namespace.map { "\($0)." } ?? "")\(tool)"
+    }
+}
+
+/// Remembers the connection an operation adopted.
+nonisolated private final class CodexAppServerAdoptedConnection: @unchecked Sendable {
+    private let lock = NSLock()
+    private var adoptedToken: Int?
+
+    var token: Int? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return adoptedToken
+        }
+        set {
+            lock.lock()
+            adoptedToken = newValue
+            lock.unlock()
+        }
     }
 }
 

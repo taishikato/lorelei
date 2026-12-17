@@ -210,6 +210,60 @@ struct CompanionManagerSessionSwitchTests {
         #expect(Array(texts.suffix(2)) == ["what now", "Back."])
     }
 
+    /// Stop while the restore's codex is still starting (it never answers
+    /// initialize) cuts the handshake, not a broken session: no error, and
+    /// the next turn reads the history again before it runs.
+    @Test func stopDuringTheRestoreHandshakeDoesNotReportTheSessionBroken() async throws {
+        let suiteName = "CompanionManagerSessionSwitchStopDuringHandshake"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let silentTransport = HangingAfterLinesCodexAppServerTransport(lines: [])
+        let freshTransport = RespondingCodexAppServerTransport(
+            threadReadResult: Self.restoredHistoryResult,
+            replyText: "Back."
+        )
+        let factory = AppServerTransportFactoryRecorder(transports: [silentTransport, freshTransport])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { try await factory.next() },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.restoreSelectedConversation()
+        manager.handleFinalTranscriptForTesting("what did you do")
+        for _ in 0..<200 where !(((try? await silentTransport.sentJSONMessages()) ?? []).contains { $0["method"] as? String == "initialize" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.canStopCurrentRun)
+
+        manager.stopCurrentRun()
+        for _ in 0..<200 where manager.canStopCurrentRun || manager.isSelectionLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!manager.canStopCurrentRun)
+        #expect(await silentTransport.didTerminate)
+        #expect(!manager.isSelectionLoading)
+        #expect(manager.selectionError == nil)
+
+        manager.handleFinalTranscriptForTesting("what now")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(manager.selectionError == nil)
+        #expect(await freshTransport.sentMethods == [
+            "initialize", "initialized", "thread/read", "thread/resume", "turn/start"
+        ])
+        let texts = manager.conversationLog.map(\.text)
+        #expect(Array(texts.prefix(3)) == ["open TextEdit", "Opened TextEdit.", "what did you do"])
+        #expect(Array(texts.suffix(2)) == ["what now", "Back."])
+    }
+
     /// A stored thread that thread/resume rejects must not fail every turn
     /// until the user presses New Session: the turn starts a fresh thread
     /// once, says so, and the fresh thread replaces the stored one.

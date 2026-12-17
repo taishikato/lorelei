@@ -1440,6 +1440,30 @@ struct AppServerExecutorTests {
         #expect(await transport.didTerminate)
     }
 
+    /// Lorelei cuts the read's connection while codex has not answered
+    /// initialize yet. That is an interrupted read, not a broken thread.
+    @Test func conversationReadCutDuringTheHandshakeIsInterrupted() async throws {
+        let transport = HangingAfterLinesCodexAppServerTransport(lines: [])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
+
+        let read = Task { @MainActor in
+            try await executor.loadConversation(target: target)
+        }
+        for _ in 0..<200 where !((try? await transport.sentJSONMessages()) ?? []).contains(where: { $0["method"] as? String == "initialize" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await executor.invalidateSession()
+
+        await #expect(throws: CodexAppServerConversationReadError.interrupted) {
+            try await read.value
+        }
+        #expect(await transport.didTerminate)
+    }
+
     /// The bug this guards: a conversation read that starts while a turn is
     /// already running (a restore queued behind it) used to advance a
     /// shared generation, and every later progress event of the running
