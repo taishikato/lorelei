@@ -80,16 +80,29 @@ enum CompanionVoiceState {
 
 struct CompanionResponseTaskTracker {
     private(set) var currentTaskID: UUID?
+    /// The current task once the user pressed Stop on it. Its run still
+    /// ends and reports as stopped, but it may no longer act.
+    private var stoppedTaskID: UUID?
 
     mutating func begin() -> UUID {
         let taskID = UUID()
         currentTaskID = taskID
+        stoppedTaskID = nil
         return taskID
+    }
+
+    mutating func markCurrentStopped() {
+        stoppedTaskID = currentTaskID
+    }
+
+    func isStopped(_ taskID: UUID) -> Bool {
+        stoppedTaskID == taskID
     }
 
     mutating func finishIfCurrent(_ taskID: UUID) -> Bool {
         guard currentTaskID == taskID else { return false }
         currentTaskID = nil
+        stoppedTaskID = nil
         return true
     }
 }
@@ -140,6 +153,8 @@ final class CompanionManager: ObservableObject {
     private let isChatGPTRunning: @Sendable () -> Bool
     private let runStatusIdleReturnDelay: Duration
     private let transcribingWatchdogDelay: Duration
+    /// Tests inject a fake so no real accessibility action ever runs.
+    private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
     private var codexAppServerExecutor: CodexAppServerExecutor?
@@ -250,7 +265,8 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnDelay: Duration = .seconds(4),
         transcribingWatchdogDelay: Duration = .seconds(6),
         overlayWindowManager: (any OverlayWindowManaging)? = nil,
-        audioFeedback: BuddyAudioFeedbacking? = nil
+        audioFeedback: BuddyAudioFeedbacking? = nil,
+        desktopActionExecutor: (any DesktopActionExecuting)? = nil
     ) {
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
@@ -296,6 +312,7 @@ final class CompanionManager: ObservableObject {
         self.runStatusIdleReturnDelay = runStatusIdleReturnDelay
         self.transcribingWatchdogDelay = transcribingWatchdogDelay
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
+        self.desktopActionExecutorOverride = desktopActionExecutor
     }
 
     func start() {
@@ -675,9 +692,20 @@ final class CompanionManager: ObservableObject {
 
         LoreleiAnalytics.capture(.runStopped)
 
+        // codex may already have written a tool call or an approval request
+        // that it sends before it handles the interrupt. From this moment
+        // the turn's binding answers not-current, so those are refused; the
+        // run itself still ends, and shows as stopped, on turn/completed.
+        responseTaskTracker.markCurrentStopped()
+        cancelPendingCodexAppServerApprovalForStop()
+
         if let activeTurn,
            let liveCodexAppServerTransport,
            let codexAppServerExecutor {
+            // Speech after Stop starts a new turn instead of steering the
+            // stopped one.
+            self.activeTurn = nil
+            outstandingSteerTranscripts.removeAll()
             Task { @MainActor in
                 do {
                     let requestID = await codexAppServerExecutor.reserveRequestID()
@@ -687,7 +715,6 @@ final class CompanionManager: ObservableObject {
                         turnID: activeTurn.turnID,
                         transport: liveCodexAppServerTransport
                     )
-                    cancelPendingCodexAppServerApprovalForStop()
                 } catch {
                     await stopCurrentRunByInvalidatingSession()
                 }
@@ -1014,7 +1041,9 @@ final class CompanionManager: ObservableObject {
         _ request: CodexAppServerApprovalRequest
     ) async -> CodexAppServerApprovalDecision {
         guard let selectionToken = activeTurnSelectionToken,
-              selectionToken == currentSelectionToken
+              selectionToken == currentSelectionToken,
+              let taskID = responseTaskTracker.currentTaskID,
+              !responseTaskTracker.isStopped(taskID)
         else {
             return .cancel
         }
@@ -1219,7 +1248,7 @@ final class CompanionManager: ObservableObject {
             }
             return await CodexAppServerDesktopToolSuite.handle(
                 request,
-                executor: self.sharedAXDesktopActionExecutor()
+                executor: self.sharedDesktopActionExecutor()
             )
         }
         let traceHandler: CodexAppServerTraceHandler = { [weak self] event in
@@ -1304,7 +1333,10 @@ final class CompanionManager: ObservableObject {
         return installation
     }
 
-    private func sharedAXDesktopActionExecutor() -> AXDesktopActionExecutor {
+    private func sharedDesktopActionExecutor() -> any DesktopActionExecuting {
+        if let desktopActionExecutorOverride {
+            return desktopActionExecutorOverride
+        }
         if let axDesktopActionExecutor {
             return axDesktopActionExecutor
         }
@@ -1606,6 +1638,14 @@ final class CompanionManager: ObservableObject {
         responseTaskTracker.currentTaskID == taskID && selectionToken == currentSelectionToken
     }
 
+    /// Whether the turn may still act: drive the desktop, ask the user for
+    /// an approval, or show progress. A stopped turn is still current (its
+    /// run ends and reports) but may no longer act.
+    private func mayTurnAct(taskID: UUID, selectionToken: UUID) -> Bool {
+        isCurrentTurn(taskID: taskID, selectionToken: selectionToken)
+            && !responseTaskTracker.isStopped(taskID)
+    }
+
     private func shouldPersistFirstThreadID(
         for capture: AgentProjectSessionController.AgentProjectSessionCapture,
         taskID: UUID,
@@ -1883,7 +1923,7 @@ final class CompanionManager: ObservableObject {
             extraInput: extraInput,
             binding: CodexAppServerTurnBinding(
                 isCurrent: { [weak self] in
-                    self?.isCurrentTurn(taskID: taskID, selectionToken: selectionToken) ?? false
+                    self?.mayTurnAct(taskID: taskID, selectionToken: selectionToken) ?? false
                 },
                 onProgress: { [weak self] progress in
                     self?.handleCodexAppServerProgress(progress)
