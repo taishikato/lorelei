@@ -78,6 +78,10 @@ struct RunningApplicationMatcherTests {
         #expect(chromeByBundle.isEmpty)
     }
 
+    @Test func bundleIdentifierMatchIgnoresCase() {
+        #expect(RunningAppCandidate.ranked([textEdit], appName: nil, bundleIdentifier: "com.apple.textedit") == [textEdit])
+    }
+
     @Test func bundleIdentifierIgnoresTheName() {
         let ranked = RunningAppCandidate.ranked(
             [textEdit, chrome],

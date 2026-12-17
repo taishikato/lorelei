@@ -41,7 +41,8 @@ nonisolated struct RunningAppCandidate: Equatable {
         appName: String?,
         bundleIdentifier: String?
     ) -> [RunningAppCandidate] {
-        let bundleIdentifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Launch Services treats bundle identifiers case-insensitively.
+        let bundleIdentifier = bundleIdentifier?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         func rank(_ candidate: RunningAppCandidate) -> [Int]? {
             let policy: Int
@@ -51,7 +52,7 @@ nonisolated struct RunningAppCandidate: Equatable {
             case .prohibited: return nil
             }
             if let bundleIdentifier, !bundleIdentifier.isEmpty {
-                return candidate.bundleIdentifier == bundleIdentifier ? [0, policy] : nil
+                return candidate.bundleIdentifier?.lowercased() == bundleIdentifier ? [0, policy] : nil
             }
             guard let name, !name.isEmpty else { return nil }
             let appNames = [candidate.localizedName, candidate.bundleName].compactMap { $0?.lowercased() }
