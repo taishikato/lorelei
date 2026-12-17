@@ -318,9 +318,25 @@ final class AgentProjectStore: ObservableObject {
         try commit(next)
     }
 
+    /// Adds the folder as a project. When an archived project already owns
+    /// the folder, that project comes back under the new name instead, with
+    /// its sessions, so a folder can always be added again after archiving.
     @discardableResult
     func addProject(name: String, directoryURL: URL) throws -> ProjectRecord {
         let trimmedName = try trimmedRequiredName(name)
+        let normalizedPath = Self.normalizedDirectoryPath(from: directoryURL)
+        if let archivedIndex = snapshot.projects.firstIndex(where: { project in
+            project.isArchived && project.directoryPath == normalizedPath
+        }) {
+            let now = Date()
+            var next = snapshot
+            next.projects[archivedIndex].isArchived = false
+            next.projects[archivedIndex].name = trimmedName
+            next.projects[archivedIndex].updatedAt = now
+            next.projects[archivedIndex].lastOpenedAt = now
+            try commit(next)
+            return next.projects[archivedIndex]
+        }
         let directoryPath = try uniqueDirectoryPath(from: directoryURL, excludingProjectID: nil, in: snapshot)
         let now = Date()
         let project = ProjectRecord(

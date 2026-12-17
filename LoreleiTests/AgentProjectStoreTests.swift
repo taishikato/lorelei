@@ -110,17 +110,42 @@ struct AgentProjectStoreTests {
         }
     }
 
-    @Test func archivedProjectDirectoryStillRejectsDuplicates() throws {
+    @Test func reAddingArchivedProjectFolderUnarchivesItWithItsSessions() throws {
         let root = try makeTemporaryDirectory()
         let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
         let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
         let project = try store.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        let session = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+        try store.setThreadID("thread-kept", for: session.id)
         try store.archiveProject(id: project.id)
+        #expect(store.activeProjects.isEmpty)
 
-        let standardizedPath = AgentProjectStore.normalizedDirectoryPath(from: projectDirectory)
-        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(standardizedPath)) {
-            try store.addProject(name: "Replacement", directoryURL: projectDirectory)
+        let restored = try store.addProject(name: "Replacement", directoryURL: projectDirectory)
+
+        #expect(restored.id == project.id)
+        #expect(restored.name == "Replacement")
+        #expect(!restored.isArchived)
+        #expect(store.activeProjects.map(\.id) == [project.id])
+        #expect(store.snapshot.projects.count == 1)
+        let reselected = try #require(try store.select(agentID: store.selectedAgentID, projectID: restored.id))
+        #expect(reselected.id == session.id)
+        #expect(reselected.threadID == "thread-kept")
+    }
+
+    @Test func repairIntoArchivedProjectFolderIsStillRejected() throws {
+        let root = try makeTemporaryDirectory()
+        let archivedDirectory = root.appending(path: "archived", directoryHint: .isDirectory)
+        let activeDirectory = root.appending(path: "active", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: archivedDirectory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: activeDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let archived = try store.addProject(name: "Archived", directoryURL: archivedDirectory)
+        let active = try store.addProject(name: "Active", directoryURL: activeDirectory)
+        try store.archiveProject(id: archived.id)
+
+        #expect(throws: AgentProjectStoreError.duplicateProjectDirectory(archived.directoryPath)) {
+            try store.repairProjectDirectory(id: active.id, directoryURL: archivedDirectory)
         }
     }
 
