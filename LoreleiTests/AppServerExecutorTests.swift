@@ -1357,6 +1357,7 @@ struct AppServerExecutorTests {
             #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
         ])
         let readTimeout = UncancellableGate()
+        let readTimeoutActed = UncancellableGate()
         let progress = AppServerProgressRecorder()
         let executor = CodexAppServerExecutor(
             conversationReadTimeoutSeconds: 7,
@@ -1368,6 +1369,7 @@ struct AppServerExecutorTests {
                 }
             },
             makeTransport: { transport },
+            onConversationReadTimeoutActed: { await readTimeoutActed.release() },
             approvalHandler: { _ in .cancel }
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
@@ -1387,8 +1389,8 @@ struct AppServerExecutorTests {
         #expect(progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")))
 
         await readTimeout.release()
-        // Give a late timeout every chance to act before the turn ends.
-        try await Task.sleep(for: .milliseconds(100))
+        // The late timeout has done whatever it does before the turn ends.
+        await readTimeoutActed.wait()
         await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Hi"}}"#)
         await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
         let result = await turn.value
@@ -1408,6 +1410,7 @@ struct AppServerExecutorTests {
         )
         let transportStart = UncancellableGate()
         let readTimeout = UncancellableGate()
+        let readTimeoutActed = UncancellableGate()
         let factoryCalls = AsyncCounter()
         let executor = CodexAppServerExecutor(
             conversationReadTimeoutSeconds: 7,
@@ -1417,6 +1420,7 @@ struct AppServerExecutorTests {
                 await transportStart.wait()
                 return transport
             },
+            onConversationReadTimeoutActed: { await readTimeoutActed.release() },
             approvalHandler: { _ in .cancel }
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
@@ -1428,9 +1432,8 @@ struct AppServerExecutorTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         await readTimeout.release()
-        // The timeout acts on the main actor, which parallel tests share;
-        // there is nothing to wait on, so leave it a wide margin.
-        try await Task.sleep(for: .seconds(1))
+        // The transport appears only after the timeout has acted.
+        await readTimeoutActed.wait()
         await transportStart.release()
 
         await #expect(throws: CodexAppServerConversationReadError.timedOut) {

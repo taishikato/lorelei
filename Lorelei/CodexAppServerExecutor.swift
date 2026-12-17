@@ -712,6 +712,9 @@ final class CodexAppServerExecutor {
     private let traceHandler: CodexAppServerTraceHandler
     private let progressHandler: CodexAppServerTurnProgressHandler
     private let onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+    /// Called once a conversation read's timeout fired and finished acting,
+    /// whether it cut the read's connection or found the read already over.
+    private let onConversationReadTimeoutActed: @Sendable () async -> Void
     private let approvalHandler: (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
 
     init(
@@ -737,6 +740,7 @@ final class CodexAppServerExecutor {
         progressHandler: @escaping CodexAppServerTurnProgressHandler = { _ in },
         onTransportReady: @escaping @Sendable (CodexAppServerTransporting) -> Void = { _ in },
         onSessionLifecycleEvent: @escaping CodexAppServerSessionLifecycleHandler = { _ in },
+        onConversationReadTimeoutActed: @escaping @Sendable () async -> Void = {},
         approvalHandler: @escaping (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
     ) {
         self.turnTimeoutSeconds = turnTimeoutSeconds
@@ -754,6 +758,7 @@ final class CodexAppServerExecutor {
         self.traceHandler = traceHandler
         self.progressHandler = progressHandler
         self.onTransportReady = onTransportReady
+        self.onConversationReadTimeoutActed = onConversationReadTimeoutActed
         self.approvalHandler = approvalHandler
     }
 
@@ -885,7 +890,8 @@ final class CodexAppServerExecutor {
             conversationReadTimeoutSeconds,
             timeoutSleep,
             deadline,
-            sessionStore
+            sessionStore,
+            onConversationReadTimeoutActed
         ] in
             do {
                 try await timeoutSleep(conversationReadTimeoutSeconds)
@@ -895,6 +901,7 @@ final class CodexAppServerExecutor {
             if let connectionToken = deadline.expire() {
                 await sessionStore.invalidate(onlyIfToken: connectionToken)
             }
+            await onConversationReadTimeoutActed()
         }
         defer { timeoutTask.cancel() }
         let traceBuffer = CodexAppServerTraceBuffer()
