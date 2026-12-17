@@ -54,7 +54,7 @@ struct AppServerProtocolTests {
         )
         let params = try #require(request["params"] as? [String: Any])
 
-        #expect(params["model"] as? String == "gpt-5.5")
+        #expect(params["model"] as? String == "gpt-6.1-terra")
     }
 
     @Test func appServerTurnStartRequestEncodesSandboxPolicyAndLocalImage() throws {

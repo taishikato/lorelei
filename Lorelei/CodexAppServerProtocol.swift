@@ -153,8 +153,9 @@ enum CodexAppServerApprovalPayload: Equatable, Sendable {
 }
 
 enum CodexAppServerModel {
-    /// Spec decision: App Server turns run on gpt-5.5, pinned per-turn.
-    static let turnModel = "gpt-5.5"
+    /// App Server turns run on gpt-6.1-terra, pinned per-turn. Codex rejects
+    /// the previous pin, gpt-5.5, for ChatGPT accounts.
+    static let turnModel = "gpt-6.1-terra"
 }
 
 enum CodexAppServerProtocol {

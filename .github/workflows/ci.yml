@@ -21,6 +21,7 @@ jobs:
           ls /Applications | grep -i xcode || true
           sudo xcode-select -s "$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer"
           xcodebuild -version
+          xcrun swift --version
 
       - name: Run tests
         run: |

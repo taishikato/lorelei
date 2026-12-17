@@ -771,57 +771,9 @@ struct CompanionManagerTurnTests {
         #expect(manager.streamText == "Hello")
     }
 
-    @Test func companionManagerAutoAcceptsRepeatedApprovalTitleWithinTurn() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalMemoryRepeatTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalMemoryRepeatTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
-            Self.computerUseApprovalRequestLine(id: 44),
-            Self.computerUseApprovalRequestLine(id: 45),
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Done"}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
-        ])
-        let audioFeedback = BuddyAudioFeedbackRecorder()
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            audioFeedback: audioFeedback
-        )
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<40 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-
-        manager.acceptPendingApproval()
-        for _ in 0..<200 {
-            if case .finished(success: true) = manager.runStatus {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(manager.runStatus == .finished(success: true))
-        #expect(recorder.statuses.filter { $0 == .needsApproval("Computer Use") }.count == 1)
-        #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 1)
-        #expect(manager.latestResultSummary == "Done")
-    }
-
     @Test func companionManagerSurfacesApprovalAgainAfterDecline() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalMemoryDeclineTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalMemoryDeclineTests")
+        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalDeclineTests")!
+        defaults.removePersistentDomain(forName: "CompanionManagerApprovalDeclineTests")
         let store = WorkspaceSettingsStore(defaults: defaults)
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
@@ -874,16 +826,18 @@ struct CompanionManagerTurnTests {
         #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 2)
     }
 
-    @Test func companionManagerSurfacesRepeatedApprovalWhenMemoryDisabled() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalMemoryDisabledTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalMemoryDisabledTests")
+    @Test(arguments: RepeatedApprovalCase.all)
+    func companionManagerSurfacesEveryApprovalRequestWithinTurn(_ approvalCase: RepeatedApprovalCase) async throws {
+        let suiteName = "CompanionManagerRepeatedApproval-\(approvalCase.name)"
+        let defaults = UserDefaults(suiteName: suiteName)!
+        defaults.removePersistentDomain(forName: suiteName)
         let store = WorkspaceSettingsStore(defaults: defaults)
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
             #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
-            Self.computerUseApprovalRequestLine(id: 44),
-            Self.computerUseApprovalRequestLine(id: 45),
+            approvalCase.firstRequest,
+            approvalCase.secondRequest,
             #"{"method":"item/agentMessage/delta","params":{"delta":"Done"}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
@@ -892,31 +846,31 @@ struct CompanionManagerTurnTests {
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
             codexAppServerTransportFactory: { transport },
-            approvalMemoryEnabled: { false },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
         )
         let recorder = RunStatusRecorder()
         let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
         defer { statusCancellable.cancel() }
+        let needsApproval = LoreleiRunStatus.needsApproval(approvalCase.title)
 
         manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
         for _ in 0..<40 {
-            if manager.runStatus == .needsApproval("Computer Use") {
+            if manager.runStatus == needsApproval {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
+        #expect(manager.runStatus == needsApproval)
 
         manager.acceptPendingApproval()
         for _ in 0..<40 {
-            if manager.runStatus == .needsApproval("Computer Use") {
+            if manager.runStatus == needsApproval {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
+        #expect(manager.runStatus == needsApproval)
 
         manager.acceptPendingApproval()
         for _ in 0..<200 {
@@ -927,12 +881,86 @@ struct CompanionManagerTurnTests {
         }
 
         #expect(manager.runStatus == .finished(success: true))
-        #expect(recorder.statuses.filter { $0 == .needsApproval("Computer Use") }.count == 2)
+        #expect(recorder.statuses.filter { $0 == needsApproval }.count == 2)
         #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 2)
     }
 
     private static func computerUseApprovalRequestLine(id: Int) -> String {
         #"{"id":\#(id),"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
+    }
+}
+
+struct RepeatedApprovalCase: Sendable, CustomTestStringConvertible {
+    let name: String
+    let title: String
+    let firstRequest: String
+    let secondRequest: String
+
+    var testDescription: String { name }
+
+    static let all: [RepeatedApprovalCase] = [
+        RepeatedApprovalCase(
+            name: "different-commands",
+            title: "Codex command approval",
+            firstRequest: commandRequest(id: 44, command: "/usr/bin/open -a TextEdit"),
+            secondRequest: commandRequest(id: 45, command: "/usr/bin/curl https://example.com")
+        ),
+        RepeatedApprovalCase(
+            name: "identical-commands",
+            title: "Codex command approval",
+            firstRequest: commandRequest(id: 44, command: "/usr/bin/open -a TextEdit"),
+            secondRequest: commandRequest(id: 45, command: "/usr/bin/open -a TextEdit")
+        ),
+        RepeatedApprovalCase(
+            name: "file-changes",
+            title: "Codex file-change approval",
+            firstRequest: fileChangeRequest(id: 44, itemID: "item-2"),
+            secondRequest: fileChangeRequest(id: 45, itemID: "item-3")
+        ),
+        RepeatedApprovalCase(
+            name: "permissions",
+            title: "Codex permissions approval",
+            firstRequest: permissionsRequest(id: 44, itemID: "item-2"),
+            secondRequest: permissionsRequest(id: 45, itemID: "item-3")
+        ),
+        RepeatedApprovalCase(
+            name: "mcp-elicitations",
+            title: "MCP server approval",
+            firstRequest: mcpElicitationRequest(id: 44, message: "Allow Codex to inspect Google Chrome?"),
+            secondRequest: mcpElicitationRequest(id: 45, message: "Allow Codex to send this email?")
+        ),
+        RepeatedApprovalCase(
+            name: "user-input-different-question",
+            title: "Computer Use",
+            firstRequest: userInputRequest(id: 44, question: "Allow control of TextEdit?"),
+            secondRequest: userInputRequest(id: 45, question: "Allow control of Mail?")
+        ),
+        RepeatedApprovalCase(
+            name: "identical-user-input-prompts",
+            title: "Computer Use",
+            firstRequest: userInputRequest(id: 44, question: "Allow control?"),
+            secondRequest: userInputRequest(id: 45, question: "Allow control?")
+        )
+    ]
+
+    private static func commandRequest(id: Int, command: String) -> String {
+        #"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-\#(id)","reason":"Need to run a command.","command":"\#(command)","cwd":"/Users/example"}}"#
+    }
+
+    private static func fileChangeRequest(id: Int, itemID: String) -> String {
+        #"{"id":\#(id),"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"\#(itemID)","reason":"Need to edit files."}}"#
+    }
+
+    private static func permissionsRequest(id: Int, itemID: String) -> String {
+        #"{"id":\#(id),"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"\#(itemID)","startedAtMs":1779912000000,"cwd":"/Users/example","reason":"Need network access.","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#
+    }
+
+    private static func mcpElicitationRequest(id: Int, message: String) -> String {
+        #"{"id":\#(id),"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"\#(message)","requestedSchema":{"type":"object","properties":{}}}}"#
+    }
+
+    private static func userInputRequest(id: Int, question: String) -> String {
+        #"{"id":\#(id),"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-\#(id)","questions":[{"id":"approval","header":"Computer Use","question":"\#(question)","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
     }
 }
 
