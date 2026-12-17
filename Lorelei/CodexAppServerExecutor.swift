@@ -89,7 +89,7 @@ final class CodexAppServerTraceBuffer: @unchecked Sendable {
     }
 }
 
-protocol CodexAppServerTransporting: Sendable {
+nonisolated protocol CodexAppServerTransporting: Sendable {
     func send(line: String) async throws
     func nextLine() async throws -> String?
     func terminate() async
