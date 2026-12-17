@@ -517,7 +517,7 @@ struct AppServerExecutorTests {
         let startedThreadIDs = StringRecorder()
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"error":{"message":"Thread not found"}}"#,
+            #"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-missing"}}"#,
             #"{"id":3,"result":{"thread":{"id":"thread-new"}}}"#,
             #"{"method":"item/agentMessage/delta","params":{"delta":"Recovered"}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
@@ -559,7 +559,7 @@ struct AppServerExecutorTests {
         ).result
 
         #expect(failed.status == .failed)
-        #expect(failed.summary.contains("Thread not found"))
+        #expect(failed.summary.contains("no rollout found"))
         #expect(startedThreadIDs.values == ["thread-new"])
         #expect(recovered.status == .succeeded)
         #expect(recovered.summary == "Recovered")

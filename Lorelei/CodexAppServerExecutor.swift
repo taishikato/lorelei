@@ -166,6 +166,9 @@ enum CodexAppServerLaunch {
 }
 
 actor CodexAppServerSessionStore {
+    /// JSON-RPC 'Invalid Request'.
+    static let invalidRequestErrorCode = -32600
+
     struct LiveConnection {
         let transport: CodexAppServerTransporting
         let connectionToken: Int
@@ -305,7 +308,7 @@ actor CodexAppServerSessionStore {
                 return connection
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
-            case .error(_, let message):
+            case .error(_, let message, _):
                 throw CodexAppServerSessionStoreError.serverError(message)
             case .ignored:
                 break
@@ -382,16 +385,19 @@ actor CodexAppServerSessionStore {
                 return (connection, threadID)
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
-            case .error(let errorRequestID, let message) where errorRequestID == requestID:
-                // Only an error answering this very thread/resume says the
-                // stored thread is unusable. An id-less error notification
-                // (for example a transient reconnect) must never cost the
-                // user their stored conversation.
-                if target.threadID != nil {
+            case .error(let errorRequestID, let message, let code) where errorRequestID == requestID:
+                // Only codex refusing this very thread/resume as an invalid
+                // request says the stored thread is gone: it answers a
+                // missing thread ('no rollout found for thread id …') and a
+                // malformed id ('invalid session id: …') with -32600. Any
+                // other error (internal, a transient load failure, an
+                // id-less notification below) keeps the stored thread, so
+                // the next turn tries it again.
+                if target.threadID != nil, code == Self.invalidRequestErrorCode {
                     throw CodexAppServerSessionStoreError.threadResumeRejected(message)
                 }
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
-            case .error(nil, let message):
+            case .error(nil, let message, _):
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
             case .ignored:
                 break
@@ -472,7 +478,7 @@ actor CodexAppServerSessionStore {
                id == requestID {
                 let event = try await CodexAppServerProtocol.parseInboundLine(line)
                 recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
-                if case .error(_, let message) = event {
+                if case .error(_, let message, _) = event {
                     throw CodexAppServerSessionStoreError.recoverableThreadError(message)
                 }
                 return try CodexAppServerProtocol.parseThreadReadResponse(object)
@@ -483,7 +489,7 @@ actor CodexAppServerSessionStore {
             switch event {
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
-            case .error(nil, let message):
+            case .error(nil, let message, _):
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
             case .error:
                 // A late answer to another request (for example a repeated
@@ -1250,7 +1256,7 @@ final class CodexAppServerExecutor {
                             status: .failed
                         )
                     )
-                case .error(let requestID?, let message):
+                case .error(let requestID?, let message, _):
                     switch await sessionStore.takeTrackedRequest(requestID) {
                     case .steer:
                         emitProgress(.steerFailed(requestID: requestID, message: message), binding: binding)
@@ -1264,7 +1270,7 @@ final class CodexAppServerExecutor {
                     }
                     await sessionStore.invalidate()
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
-                case .error(nil, let message):
+                case .error(nil, let message, _):
                     await sessionStore.invalidate()
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
                 case .threadWaitingOnApproval(let waitingOnApproval):
@@ -1427,7 +1433,7 @@ nonisolated private func codexAppServerTraceDetail(for event: CodexAppServerInbo
         return "dynamicToolCall#\(request.traceIdentifier)"
     case .unsupportedServerRequest(let requestID, let method):
         return "unsupportedServerRequest#\(requestID):\(method)"
-    case .error(let requestID, let message):
+    case .error(let requestID, let message, _):
         if let requestID {
             return "error#\(requestID):\(message)"
         }

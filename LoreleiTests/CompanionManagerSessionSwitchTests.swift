@@ -264,6 +264,94 @@ struct CompanionManagerSessionSwitchTests {
         #expect(Array(texts.suffix(2)) == ["what now", "Back."])
     }
 
+    /// Only codex refusing thread/resume as an invalid request means the
+    /// stored thread is gone. Any other error answering it (an internal
+    /// error, or one without a code) fails this turn but keeps the stored
+    /// thread, so the conversation is not lost to a passing failure.
+    @Test(arguments: [#","code":-32603"#, ""])
+    func transientResumeErrorKeepsTheStoredThread(codeField: String) async throws {
+        let suiteName = "CompanionManagerSessionSwitchTransientResume-\(codeField.isEmpty)"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let sessionID = try #require(agentStore.selectedSession).id
+        try agentStore.setThreadID("thread-kept", for: sessionID)
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"error":{"message":"failed to load rollout: resource busy""# + codeField + "}}"
+        ])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("what did we talk about")
+        for _ in 0..<200 where manager.runStatus != .finished(success: false) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: false))
+        #expect(await transport.sentMethods == ["initialize", "initialized", "thread/resume"])
+        #expect(!manager.conversationLog.map(\.text).contains(CompanionManager.unresumableConversationNotice))
+        #expect(agentStore.selectedSession?.id == sessionID)
+        #expect(agentStore.selectedSession?.threadID == "thread-kept")
+    }
+
+    /// The user speaks while a turn runs and switches session before the
+    /// steer's task gets to run. The words belonged to the old session:
+    /// they must neither steer its abandoned turn nor start a turn in the
+    /// session the user switched to.
+    @Test func steerSpokenRightBeforeASwitchStaysWithTheOldSession() async throws {
+        let suiteName = "CompanionManagerSessionSwitchSteerRace"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let secondAgent = try agentStore.createAgent(name: "Second", title: "", instructions: "")
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-a"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-a","turn":{"id":"turn-a","items":[],"status":"inProgress"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Working"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { try await factory.next() },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("open the report in project A")
+        for _ in 0..<200 where manager.streamText != "Working" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.streamText == "Working")
+
+        manager.handleFinalTranscriptForTesting("and delete the draft")
+        manager.selectSession(agentID: secondAgent.id, projectID: nil)
+        for _ in 0..<200 where await sentMethods(transport).contains("turn/interrupt") == false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"interrupted"}}"#)
+        for _ in 0..<200 where manager.canStopCurrentRun || manager.isSelectionLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Give a misrouted steer every chance to show up.
+        try await Task.sleep(for: .milliseconds(300))
+
+        let methods = await sentMethods(transport)
+        #expect(!methods.contains("turn/steer"))
+        #expect(methods.filter { $0 == "turn/start" }.count == 1)
+        #expect(manager.conversationLog.isEmpty)
+        #expect(agentStore.selectedSession?.agentID == secondAgent.id)
+    }
+
     /// A stored thread that thread/resume rejects must not fail every turn
     /// until the user presses New Session: the turn starts a fresh thread
     /// once, says so, and the fresh thread replaces the stored one.
