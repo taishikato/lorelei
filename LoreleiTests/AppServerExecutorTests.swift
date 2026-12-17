@@ -1369,14 +1369,16 @@ struct AppServerExecutorTests {
         #expect(await transport.didTerminate)
     }
 
+    /// The bug this guards: a conversation read that starts while a turn is
+    /// already running (a restore queued behind it) used to advance a
+    /// shared generation, and every later progress event of the running
+    /// turn was dropped as stale. Here the read is requested after the turn
+    /// holds the connection and before the turn's text arrives.
     @Test func conversationReadDoesNotSilenceTheNextTurnsProgress() async throws {
-        let transport = FakeCodexAppServerTransport(lines: [
+        let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1","turns":[]}}}"#,
-            #"{"id":3,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Hi"}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
         ])
         let progress = AppServerProgressRecorder()
         let executor = CodexAppServerExecutor(
@@ -1385,8 +1387,6 @@ struct AppServerExecutorTests {
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
 
-        // The turn is queued first, the read second; the read must not mark
-        // the turn's progress stale.
         let turn = Task { @MainActor in
             await executor.runTurn(
                 prompt: CodexTurnPrompt(userText: "hello"),
@@ -1395,14 +1395,32 @@ struct AppServerExecutorTests {
                 binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
             ).result
         }
-        _ = try await executor.loadConversation(target: target)
-        _ = await turn.value
+        for _ in 0..<200 where !progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(progress.progress == [.turnStarted(threadID: "thread-1", turnID: "turn-1")])
+
+        // The read queues behind the running turn. The pause only gives a
+        // regression time to act; the fix does not depend on it.
+        let read = Task { @MainActor in
+            try await executor.loadConversation(target: target)
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Hi"}}"#)
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        #expect(await turn.value.status == .succeeded)
+        await transport.enqueue(#"{"id":4,"result":{"thread":{"id":"thread-1","turns":[]}}}"#)
+        _ = try await read.value
 
         #expect(progress.progress == [
             .turnStarted(threadID: "thread-1", turnID: "turn-1"),
             .agentMessageDelta("Hi"),
             .turnEnded
         ])
+        let sentMethods = await transport.sentLines.compactMap { line in
+            (try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])?["method"] as? String
+        }
+        #expect(sentMethods == ["initialize", "initialized", "thread/resume", "turn/start", "thread/read"])
     }
 }
 
