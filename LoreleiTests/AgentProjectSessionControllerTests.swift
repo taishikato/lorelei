@@ -151,6 +151,33 @@ struct AgentProjectSessionControllerTests {
         #expect(store.snapshot.sessions.first { $0.id == switchedSession.id }?.threadID != "thread-second")
     }
 
+    @Test func freshThreadForRejectedStoredThreadGetsInstructionsAndReplacesOnlyTheStaleID() throws {
+        let store = AgentProjectStore.makeTransientInMemory()
+        let agent = try store.createAgent(name: "Marketing Bot", title: "", instructions: "Own market research.")
+        let session = try #require(try store.select(agentID: agent.id, projectID: nil))
+        try store.setThreadID("thread-stale", for: session.id)
+        let controller = AgentProjectSessionController(
+            store: store,
+            generalWorkingDirectory: { "/injected/general/cwd" }
+        )
+        let capture = try controller.captureSelectedSession()
+        #expect(try controller.threadTarget(for: capture).threadID == "thread-stale")
+
+        let fresh = controller.captureForFreshThread(replacing: capture)
+        let freshTarget = try controller.threadTarget(for: fresh)
+        #expect(freshTarget.threadID == nil)
+        #expect(freshTarget.developerInstructions == "Own market research.")
+        // Nothing is dropped from the store until the fresh thread starts.
+        #expect(store.selectedSession?.threadID == "thread-stale")
+
+        try controller.replaceUnresumableThreadID("thread-stale", with: "thread-fresh", for: capture)
+        #expect(store.selectedSession?.threadID == "thread-fresh")
+
+        // A replacement for a thread that is no longer the stored one is ignored.
+        try controller.replaceUnresumableThreadID("thread-stale", with: "thread-other", for: capture)
+        #expect(store.selectedSession?.threadID == "thread-fresh")
+    }
+
     @Test func whitespaceOnlyAgentInstructionsBecomeNilForNewThread() throws {
         let store = try AgentProjectStore(storageURL: makeTemporaryDirectory().appending(path: "agents.json"))
         let agent = try store.createAgent(name: "Blank Bot", title: "Blank", instructions: " \n\t ")

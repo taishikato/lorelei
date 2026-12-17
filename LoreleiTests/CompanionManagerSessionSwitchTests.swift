@@ -197,6 +197,53 @@ struct CompanionManagerSessionSwitchTests {
         #expect(await freshTransport.sentMethods == ["initialize", "initialized", "thread/resume", "turn/start"])
     }
 
+    /// A stored thread that thread/resume rejects must not fail every turn
+    /// until the user presses New Session: the turn starts a fresh thread
+    /// once, says so, and the fresh thread replaces the stored one.
+    @Test func rejectedStoredThreadStartsAFreshThreadOnceAndSaysSo() async throws {
+        let suiteName = "CompanionManagerSessionSwitchRejectedThread"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let sessionID = try #require(agentStore.selectedSession).id
+        try agentStore.setThreadID("thread-gone", for: sessionID)
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"error":{"code":-32600,"message":"no rollout found for thread id thread-gone"}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-fresh"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Hello again."}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("what did we talk about")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        for _ in 0..<200 where agentStore.selectedSession?.threadID != "thread-fresh" {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(await transport.sentMethods == [
+            "initialize", "initialized", "thread/resume", "thread/start", "turn/start"
+        ])
+        #expect(manager.conversationLog.map(\.text) == [
+            "what did we talk about",
+            CompanionManager.unresumableConversationNotice,
+            "Hello again."
+        ])
+        #expect(agentStore.selectedSession?.id == sessionID)
+        #expect(agentStore.selectedSession?.threadID == "thread-fresh")
+    }
+
     private func sentMethods(_ transport: BlockingCodexAppServerTransport) async -> [String] {
         await transport.sentLines.compactMap { line in
             guard let root = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {

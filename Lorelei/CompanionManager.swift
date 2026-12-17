@@ -1785,6 +1785,9 @@ final class CompanionManager: ObservableObject {
         )
     }
 
+    static let unresumableConversationNotice =
+        "I couldn't reopen this session's earlier conversation, so this starts a new one."
+
     private func performCodexAppServerTurn(
         prompt: String,
         capture: AgentProjectSessionController.AgentProjectSessionCapture,
@@ -1795,10 +1798,82 @@ final class CompanionManager: ObservableObject {
         taskID: UUID,
         selectionToken: UUID
     ) async -> WorkspaceCommandResult {
+        // The manager owns the image files: a turn whose stored thread is
+        // rejected is retried with the same input.
+        defer {
+            if removeLocalImageInputsAfterRun {
+                for case .localImage(let path) in extraInput {
+                    try? FileManager.default.removeItem(atPath: path)
+                }
+            }
+        }
         guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
             return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
         }
 
+        let outcome = await runCodexAppServerTurnOnce(
+            prompt: prompt,
+            target: target,
+            sandboxPolicy: sandboxPolicy,
+            extraInput: extraInput,
+            taskID: taskID,
+            selectionToken: selectionToken,
+            persistStartedThreadID: { [agentProjectSessionController] threadID in
+                try agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
+            },
+            capture: capture
+        )
+        guard case .storedThreadUnavailable(let failure) = outcome,
+              let staleThreadID = target.threadID,
+              isCurrentTurn(taskID: taskID, selectionToken: selectionToken)
+        else {
+            return outcome.result
+        }
+
+        // The session's stored thread is gone (thread/resume rejected it).
+        // Start a fresh thread for this turn, once, and say so.
+        let freshCapture = agentProjectSessionController.captureForFreshThread(replacing: capture)
+        let freshTarget: CodexAppServerThreadTarget
+        do {
+            freshTarget = try agentProjectSessionController.threadTarget(for: freshCapture)
+        } catch {
+            return failure
+        }
+        LoreleiDiagLog.log("agents: stored thread could not be resumed; starting a new thread")
+        recordDebugEvent("Stored conversation could not be resumed - starting a new one")
+        conversation.append(role: .assistant, text: Self.unresumableConversationNotice)
+        conversation.closeAssistantEntry()
+        if selectionError == .conversationUnavailable {
+            selectionError = nil
+        }
+        return await runCodexAppServerTurnOnce(
+            prompt: prompt,
+            target: freshTarget,
+            sandboxPolicy: sandboxPolicy,
+            extraInput: extraInput,
+            taskID: taskID,
+            selectionToken: selectionToken,
+            persistStartedThreadID: { [agentProjectSessionController] threadID in
+                try agentProjectSessionController.replaceUnresumableThreadID(
+                    staleThreadID,
+                    with: threadID,
+                    for: capture
+                )
+            },
+            capture: capture
+        ).result
+    }
+
+    private func runCodexAppServerTurnOnce(
+        prompt: String,
+        target: CodexAppServerThreadTarget,
+        sandboxPolicy: String,
+        extraInput: [CodexAppServerTurnInputItem],
+        taskID: UUID,
+        selectionToken: UUID,
+        persistStartedThreadID: @escaping @MainActor (String) throws -> Void,
+        capture: AgentProjectSessionController.AgentProjectSessionCapture
+    ) async -> CodexAppServerTurnOutcome {
         let executor = sharedCodexAppServerExecutor()
         let dynamicTools = [CodexAppServerDesktopForegroundTool.spec]
             + CodexAppServerDesktopToolSuite.toolSpecs()
@@ -1808,7 +1883,6 @@ final class CompanionManager: ObservableObject {
             dynamicTools: dynamicTools,
             sandboxPolicy: sandboxPolicy,
             extraInput: extraInput,
-            removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun,
             binding: CodexAppServerTurnBinding(
                 isCurrent: { [weak self] in
                     self?.isCurrentTurn(taskID: taskID, selectionToken: selectionToken) ?? false
@@ -1826,7 +1900,7 @@ final class CompanionManager: ObservableObject {
                         selectionToken: selectionToken
                     ) else { return }
                     do {
-                        try self.agentProjectSessionController.persistFirstThreadID(threadID, for: capture)
+                        try persistStartedThreadID(threadID)
                     } catch {
                         LoreleiDiagLog.log("agents: failed to save the session's thread \(error)")
                         self.recordDebugEvent("Failed to save the session's thread")

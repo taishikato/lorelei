@@ -42,6 +42,22 @@ struct CodexAppServerTraceEvent: Equatable, Sendable {
 
 typealias CodexAppServerTraceHandler = @Sendable (_ event: CodexAppServerTraceEvent) -> Void
 
+/// How a turn on an explicit thread target ended.
+enum CodexAppServerTurnOutcome: Equatable, Sendable {
+    case finished(WorkspaceCommandResult)
+    /// thread/resume rejected the target's stored thread ID (for example its
+    /// rollout no longer exists). No turn ran; the connection is still good,
+    /// so the caller can start a fresh thread instead.
+    case storedThreadUnavailable(WorkspaceCommandResult)
+
+    var result: WorkspaceCommandResult {
+        switch self {
+        case .finished(let result), .storedThreadUnavailable(let result):
+            return result
+        }
+    }
+}
+
 /// Ties one turn's server callbacks to the caller that started it.
 ///
 /// The executor's approval and dynamic-tool handlers are shared by every
@@ -317,8 +333,16 @@ actor CodexAppServerSessionStore {
                 return (connection, threadID)
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
-            case .error(let errorRequestID, let message)
-                where errorRequestID == requestID || errorRequestID == nil:
+            case .error(let errorRequestID, let message) where errorRequestID == requestID:
+                // Only an error answering this very thread/resume says the
+                // stored thread is unusable. An id-less error notification
+                // (for example a transient reconnect) must never cost the
+                // user their stored conversation.
+                if target.threadID != nil {
+                    throw CodexAppServerSessionStoreError.threadResumeRejected(message)
+                }
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .error(nil, let message):
                 throw CodexAppServerSessionStoreError.recoverableThreadError(message)
             case .ignored:
                 break
@@ -462,6 +486,7 @@ private enum CodexAppServerSessionStoreError: Error, LocalizedError {
     case sessionInvalidated
     case serverError(String)
     case recoverableThreadError(String)
+    case threadResumeRejected(String)
     case transportStartFailed(String)
     case unsupportedClientMethod(String)
 
@@ -475,7 +500,7 @@ private enum CodexAppServerSessionStoreError: Error, LocalizedError {
             return "Codex App Server session was invalidated."
         case .serverError(let message):
             return "Codex App Server error: \(message)"
-        case .recoverableThreadError(let message):
+        case .recoverableThreadError(let message), .threadResumeRejected(let message):
             return "Codex App Server error: \(message)"
         case .transportStartFailed(let message):
             return "Codex App Server failed to start: \(message)"
@@ -486,15 +511,19 @@ private enum CodexAppServerSessionStoreError: Error, LocalizedError {
 }
 
 private struct CodexAppServerTurnAttemptResult {
-    let commandResult: WorkspaceCommandResult
+    let outcome: CodexAppServerTurnOutcome
     let shouldRetryDeadSession: Bool
 
     static func finished(_ commandResult: WorkspaceCommandResult) -> Self {
-        Self(commandResult: commandResult, shouldRetryDeadSession: false)
+        Self(outcome: .finished(commandResult), shouldRetryDeadSession: false)
     }
 
     static func retry(_ commandResult: WorkspaceCommandResult) -> Self {
-        Self(commandResult: commandResult, shouldRetryDeadSession: true)
+        Self(outcome: .finished(commandResult), shouldRetryDeadSession: true)
+    }
+
+    static func storedThreadUnavailable(_ commandResult: WorkspaceCommandResult) -> Self {
+        Self(outcome: .storedThreadUnavailable(commandResult), shouldRetryDeadSession: false)
     }
 }
 
@@ -661,7 +690,7 @@ final class CodexAppServerExecutor {
             turnTimeoutOverrideSeconds: turnTimeoutOverrideSeconds,
             extraInput: extraInput,
             removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun
-        )
+        ).result
     }
 
     func runTurn(
@@ -674,7 +703,7 @@ final class CodexAppServerExecutor {
         removeLocalImageInputsAfterRun: Bool = false,
         binding: CodexAppServerTurnBinding = .unbound,
         onThreadStarted: @escaping @Sendable (String) -> Void = { _ in }
-    ) async -> WorkspaceCommandResult {
+    ) async -> CodexAppServerTurnOutcome {
         defer {
             if removeLocalImageInputsAfterRun {
                 for item in extraInput {
@@ -687,21 +716,21 @@ final class CodexAppServerExecutor {
 
         guard await operationGate.acquire() else {
             emitProgress(.turnEnded, binding: binding)
-            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+            return .finished(WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled))
         }
         if Task.isCancelled {
             await operationGate.release()
             emitProgress(.turnEnded, binding: binding)
-            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+            return .finished(WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled))
         }
         let effectiveTurnTimeoutSeconds = turnTimeoutOverrideSeconds ?? turnTimeoutSeconds
-        let commandResult: WorkspaceCommandResult
+        let outcome: CodexAppServerTurnOutcome
         if effectiveTurnTimeoutSeconds <= 0 {
-            commandResult = WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed)
+            outcome = .finished(WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed))
         } else {
             let traceBuffer = CodexAppServerTraceBuffer()
-            var lastFailure: WorkspaceCommandResult?
-            var finished: WorkspaceCommandResult?
+            var lastFailure: CodexAppServerTurnOutcome?
+            var finished: CodexAppServerTurnOutcome?
             for attempt in 0..<2 {
                 let result = await runTurnAttempt(
                     prompt: prompt,
@@ -717,19 +746,19 @@ final class CodexAppServerExecutor {
                 )
                 if result.shouldRetryDeadSession {
                     await sessionStore.invalidate()
-                    lastFailure = result.commandResult
+                    lastFailure = result.outcome
                     continue
                 }
-                finished = result.commandResult
+                finished = result.outcome
                 break
             }
-            commandResult = finished
+            outcome = finished
                 ?? lastFailure
-                ?? WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed)
+                ?? .finished(WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed))
         }
         emitProgress(.turnEnded, binding: binding)
         await operationGate.release()
-        return commandResult
+        return outcome
     }
 
     /// Reads a stored thread's conversation.
@@ -1121,6 +1150,9 @@ final class CodexAppServerExecutor {
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
             if let sessionStoreError = error as? CodexAppServerSessionStoreError {
+                if case .threadResumeRejected = sessionStoreError {
+                    return .storedThreadUnavailable(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
+                }
                 if case .recoverableThreadError = sessionStoreError {
                     return .finished(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
                 }
@@ -1150,7 +1182,8 @@ final class CodexAppServerExecutor {
         switch error {
         case .transportStartFailed:
             suffix = traceBuffer.diagnosticSuffix()
-        case .closedBeforeInitialize, .closedBeforeThreadStart, .sessionInvalidated, .serverError, .recoverableThreadError, .unsupportedClientMethod:
+        case .closedBeforeInitialize, .closedBeforeThreadStart, .sessionInvalidated, .serverError,
+             .recoverableThreadError, .threadResumeRejected, .unsupportedClientMethod:
             suffix = ""
         }
 

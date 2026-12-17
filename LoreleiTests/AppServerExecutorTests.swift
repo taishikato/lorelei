@@ -395,7 +395,7 @@ struct AppServerExecutorTests {
             onThreadStarted: { threadID in
                 startedThreadIDs.record(threadID)
             }
-        )
+        ).result
 
         #expect(result.status == .succeeded)
         #expect(result.summary == "Done")
@@ -436,7 +436,7 @@ struct AppServerExecutorTests {
             onThreadStarted: { threadID in
                 startedThreadIDs.record(threadID)
             }
-        )
+        ).result
 
         #expect(result.status == .succeeded)
         #expect(result.summary == "Resumed")
@@ -500,7 +500,7 @@ struct AppServerExecutorTests {
             approvalHandler: { _ in .cancel }
         )
 
-        let failed = await executor.runTurn(
+        let failedOutcome = await executor.runTurn(
             prompt: "resume missing",
             target: CodexAppServerThreadTarget(
                 threadID: "thread-missing",
@@ -512,6 +512,10 @@ struct AppServerExecutorTests {
                 startedThreadIDs.record(threadID)
             }
         )
+        guard case .storedThreadUnavailable(let failed) = failedOutcome else {
+            Issue.record("Expected a rejected stored thread, got \(failedOutcome)")
+            return
+        }
         let didTerminateAfterResumeError = await transport.didTerminate
         let recovered = await executor.runTurn(
             prompt: "start fresh",
@@ -524,7 +528,7 @@ struct AppServerExecutorTests {
             onThreadStarted: { threadID in
                 startedThreadIDs.record(threadID)
             }
-        )
+        ).result
 
         #expect(failed.status == .failed)
         #expect(failed.summary.contains("Thread not found"))
@@ -539,6 +543,56 @@ struct AppServerExecutorTests {
         let start = try #require(sentMessages.first { $0["method"] as? String == "thread/start" })
         #expect(resume["id"] as? Int == 2)
         #expect(start["id"] as? Int == 3)
+    }
+
+    @Test func idLessErrorDuringResumeDoesNotCountAsUnavailableStoredThread() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"method":"error","params":{"error":{"message":"Reconnecting... 1/5"}}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let outcome = await executor.runTurn(
+            prompt: "continue",
+            target: CodexAppServerThreadTarget(
+                threadID: "thread-stored",
+                cwd: "/Users/example",
+                developerInstructions: nil
+            ),
+            dynamicTools: []
+        )
+
+        guard case .finished(let result) = outcome else {
+            Issue.record("A transient error must not mark the stored thread unavailable: \(outcome)")
+            return
+        }
+        #expect(result.status == .failed)
+    }
+
+    @Test func errorAnsweringThreadStartIsNotAnUnavailableStoredThread() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"error":{"message":"cwd not allowed"}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let outcome = await executor.runTurn(
+            prompt: "start",
+            target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+            dynamicTools: []
+        )
+
+        guard case .finished(let result) = outcome else {
+            Issue.record("thread/start errors have no stored thread to drop: \(outcome)")
+            return
+        }
+        #expect(result.summary.contains("cwd not allowed"))
     }
 
     @Test func appServerReadJSONRPCErrorKeepsConnection() async throws {
@@ -1025,7 +1079,7 @@ struct AppServerExecutorTests {
                     isCurrent: { ownership.isCurrent },
                     onProgress: { progress.record($0) }
                 )
-            )
+            ).result
         }
         for _ in 0..<200 where !progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")) {
             try await Task.sleep(for: .milliseconds(10))
@@ -1084,7 +1138,7 @@ struct AppServerExecutorTests {
                 target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
                 dynamicTools: [],
                 binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
-            )
+            ).result
         }
         for _ in 0..<200 where progress.progress.isEmpty {
             try await Task.sleep(for: .milliseconds(10))
@@ -1114,7 +1168,7 @@ struct AppServerExecutorTests {
         let target = CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil)
 
         let holder = Task { @MainActor in
-            await executor.runTurn(prompt: "holds the gate", target: target, dynamicTools: [])
+            await executor.runTurn(prompt: "holds the gate", target: target, dynamicTools: []).result
         }
         func turnStartCount() async -> Int {
             await transport.sentLines.filter { $0.contains(#""method":"turn\/start""#) }.count
@@ -1123,7 +1177,7 @@ struct AppServerExecutorTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let waiter = Task { @MainActor in
-            await executor.runTurn(prompt: "waits for the gate", target: target, dynamicTools: [])
+            await executor.runTurn(prompt: "waits for the gate", target: target, dynamicTools: []).result
         }
         try await Task.sleep(for: .milliseconds(50))
         waiter.cancel()
@@ -1138,7 +1192,7 @@ struct AppServerExecutorTests {
         #expect(await holder.value.status == .succeeded)
         await transport.enqueue(#"{"id":4,"result":{"thread":{"id":"thread-2"}}}"#)
         await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
-        let next = await executor.runTurn(prompt: "next", target: target, dynamicTools: [])
+        let next = await executor.runTurn(prompt: "next", target: target, dynamicTools: []).result
         #expect(next.status == .succeeded)
     }
 
@@ -1173,7 +1227,7 @@ struct AppServerExecutorTests {
             try await executor.loadConversation(target: target)
         }
         let queuedTurn = Task { @MainActor in
-            await executor.runTurn(prompt: "after the read", target: target, dynamicTools: [])
+            await executor.runTurn(prompt: "after the read", target: target, dynamicTools: []).result
         }
         for _ in 0..<200 where !((try? await silent.sentJSONMessages()) ?? []).contains(where: { $0["method"] as? String == "thread/read" }) {
             try await Task.sleep(for: .milliseconds(10))
@@ -1214,7 +1268,7 @@ struct AppServerExecutorTests {
                 target: target,
                 dynamicTools: [],
                 binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
-            )
+            ).result
         }
         _ = try await executor.loadConversation(target: target)
         _ = await turn.value
