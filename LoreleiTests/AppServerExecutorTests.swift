@@ -1278,6 +1278,97 @@ struct AppServerExecutorTests {
         #expect(await factory.callCount == 2)
     }
 
+    /// The read's timer fires late, after the read returned and a turn took
+    /// over the connection. It must not cut the turn's connection.
+    @Test func lateConversationReadTimeoutLeavesTheNextTurnAlone() async throws {
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1","turns":[]}}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
+        ])
+        let readTimeout = UncancellableGate()
+        let progress = AppServerProgressRecorder()
+        let executor = CodexAppServerExecutor(
+            conversationReadTimeoutSeconds: 7,
+            timeoutSleep: { seconds in
+                if seconds == 7 {
+                    await readTimeout.wait()
+                } else {
+                    try await Task.sleep(for: .seconds(seconds))
+                }
+            },
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
+
+        _ = try await executor.loadConversation(target: target)
+        let turn = Task { @MainActor in
+            await executor.runTurn(
+                prompt: CodexTurnPrompt(userText: "hello"),
+                target: target,
+                dynamicTools: [],
+                binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
+            ).result
+        }
+        for _ in 0..<200 where !progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(progress.progress.contains(.turnStarted(threadID: "thread-1", turnID: "turn-1")))
+
+        await readTimeout.release()
+        // Give a late timeout every chance to act before the turn ends.
+        try await Task.sleep(for: .milliseconds(100))
+        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Hi"}}"#)
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        let result = await turn.value
+
+        #expect(result.status == .succeeded)
+        #expect(result.summary == "Hi")
+        #expect(!(await transport.didTerminate))
+    }
+
+    /// The read's timer fires while its transport is still starting. The
+    /// read must end as timed out once the transport exists, without using
+    /// it.
+    @Test func conversationReadTimeoutBeforeTheTransportExistsEndsTheRead() async throws {
+        let transport = RespondingCodexAppServerTransport(
+            threadReadResult: #"{"thread":{"id":"thread-1","turns":[]}}"#,
+            replyText: "unused"
+        )
+        let transportStart = UncancellableGate()
+        let readTimeout = UncancellableGate()
+        let factoryCalls = AsyncCounter()
+        let executor = CodexAppServerExecutor(
+            conversationReadTimeoutSeconds: 7,
+            timeoutSleep: { _ in await readTimeout.wait() },
+            makeTransport: {
+                await factoryCalls.increment()
+                await transportStart.wait()
+                return transport
+            },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
+
+        let read = Task { @MainActor in
+            try await executor.loadConversation(target: target)
+        }
+        for _ in 0..<200 where await factoryCalls.value == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await readTimeout.release()
+        try await Task.sleep(for: .milliseconds(100))
+        await transportStart.release()
+
+        await #expect(throws: CodexAppServerConversationReadError.timedOut) {
+            try await read.value
+        }
+        #expect(await transport.sentMethods.isEmpty)
+        #expect(await transport.didTerminate)
+    }
+
     @Test func conversationReadDoesNotSilenceTheNextTurnsProgress() async throws {
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,

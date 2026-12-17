@@ -732,3 +732,28 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
         terminated = true
     }
 }
+
+/// Like `SleepGate`, but cancellation does not end the wait: models a
+/// timer that fires even though its owner already moved on.
+actor UncancellableGate {
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var releasedCount = 0
+
+    func wait() async {
+        if releasedCount > 0 {
+            releasedCount -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            continuations.append(continuation)
+        }
+    }
+
+    func release() {
+        if continuations.isEmpty {
+            releasedCount += 1
+        } else {
+            continuations.removeFirst().resume()
+        }
+    }
+}

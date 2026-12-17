@@ -198,12 +198,20 @@ actor CodexAppServerSessionStore {
         liveConnection != nil
     }
 
+    /// Returns the live connection, starting one if there is none.
+    ///
+    /// `adoptConnection` learns the connection's token before anything is
+    /// sent on it, even before its transport exists, and can refuse it.
     func ensureConnection(
         traceBuffer: CodexAppServerTraceBuffer,
         recordTrace: TraceRecorder,
-        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void,
+        adoptConnection: @Sendable (Int) -> Bool = { _ in true }
     ) async throws -> LiveConnection {
         if let liveConnection {
+            guard adoptConnection(liveConnection.connectionToken) else {
+                throw CodexAppServerSessionStoreError.sessionInvalidated
+            }
             onTransportReady(liveConnection.transport)
             onLifecycleEvent(.reused)
             return liveConnection
@@ -218,6 +226,10 @@ actor CodexAppServerSessionStore {
         liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        let connectionToken = currentConnectionToken
+        guard adoptConnection(connectionToken) else {
+            throw CodexAppServerSessionStoreError.sessionInvalidated
+        }
 
         let transport: CodexAppServerTransporting
         do {
@@ -225,8 +237,13 @@ actor CodexAppServerSessionStore {
         } catch {
             throw CodexAppServerSessionStoreError.transportStartFailed(error.localizedDescription)
         }
+        // Invalidated while the transport started (Stop, or a read's
+        // timeout): never adopt it.
+        guard currentConnectionToken == connectionToken else {
+            await transport.terminate()
+            throw CodexAppServerSessionStoreError.sessionInvalidated
+        }
         currentTransport = transport
-        let connectionToken = currentConnectionToken
         onTransportReady(transport)
 
         let initializeID = takeNextRequestID()
@@ -362,12 +379,14 @@ actor CodexAppServerSessionStore {
         target: CodexAppServerThreadTarget,
         traceBuffer: CodexAppServerTraceBuffer,
         recordTrace: TraceRecorder,
-        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void,
+        adoptConnection: @Sendable (Int) -> Bool
     ) async throws -> [CodexPersistedConversationEntry] {
         let connection = try await ensureConnection(
             traceBuffer: traceBuffer,
             recordTrace: recordTrace,
-            onTransportReady: onTransportReady
+            onTransportReady: onTransportReady,
+            adoptConnection: adoptConnection
         )
         do {
             return try await readConversation(
@@ -448,6 +467,8 @@ actor CodexAppServerSessionStore {
         await invalidateCurrentConnection(onlyIfToken: connectionToken)
     }
 
+    /// For a turn's timeout. The turn holds the operation gate, so the
+    /// current connection is the turn's.
     func invalidateCurrentConnectionForTimeout() async {
         guard currentTransport != nil else {
             return
@@ -802,8 +823,10 @@ final class CodexAppServerExecutor {
     ///
     /// Bounded by `conversationReadTimeoutSeconds`: a codex that is alive but
     /// silent would otherwise hold the operation gate, and with it every later
-    /// turn, forever. On timeout the connection is invalidated, which ends the
-    /// pending read.
+    /// turn, forever. On timeout the read's own connection is invalidated,
+    /// which ends the pending read; a connection still starting is refused
+    /// once its transport exists. A timeout that fires after the read ended
+    /// does nothing.
     func loadConversation(
         target: CodexAppServerThreadTarget
     ) async throws -> [CodexPersistedConversationEntry] {
@@ -814,11 +837,11 @@ final class CodexAppServerExecutor {
             await operationGate.release()
             throw CancellationError()
         }
-        let timeoutState = CodexAppServerTimeoutState()
+        let deadline = CodexAppServerReadDeadline()
         let timeoutTask = Task { [
             conversationReadTimeoutSeconds,
             timeoutSleep,
-            timeoutState,
+            deadline,
             sessionStore
         ] in
             do {
@@ -826,8 +849,9 @@ final class CodexAppServerExecutor {
             } catch {
                 return
             }
-            await timeoutState.markTimedOut()
-            await sessionStore.invalidateCurrentConnectionForTimeout()
+            if let connectionToken = deadline.expire() {
+                await sessionStore.invalidate(onlyIfToken: connectionToken)
+            }
         }
         defer { timeoutTask.cancel() }
         let traceBuffer = CodexAppServerTraceBuffer()
@@ -839,15 +863,18 @@ final class CodexAppServerExecutor {
                     traceBuffer.record(event)
                     traceHandler(event)
                 },
-                onTransportReady: onTransportReady
+                onTransportReady: onTransportReady,
+                adoptConnection: { deadline.adopt($0) }
             )
+            deadline.finish()
             timeoutTask.cancel()
             await operationGate.release()
             return conversation
         } catch {
+            deadline.finish()
             timeoutTask.cancel()
             await operationGate.release()
-            if await timeoutState.didTimeOut {
+            if deadline.didExpire {
                 throw CodexAppServerConversationReadError.timedOut
             }
             if case .sessionInvalidated? = error as? CodexAppServerSessionStoreError {
@@ -1340,6 +1367,52 @@ nonisolated private func codexAppServerTraceDetail(forOutboundMessage message: [
 private extension CodexAppServerDynamicToolCallRequest {
     var displayName: String {
         "\(namespace.map { "\($0)." } ?? "")\(tool)"
+    }
+}
+
+/// Shares a conversation read's connection with the read's timeout.
+nonisolated private final class CodexAppServerReadDeadline: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connectionToken: Int?
+    private var expired = false
+    private var finished = false
+
+    var didExpire: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return expired
+    }
+
+    /// The read is about to use this connection. False once the deadline
+    /// passed: the read must stop instead.
+    func adopt(_ token: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !expired else {
+            return false
+        }
+        connectionToken = token
+        return true
+    }
+
+    /// The read returned or threw; a later timeout changes nothing.
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        finished = true
+    }
+
+    /// The timeout fired. Returns the read's connection to invalidate: nil
+    /// when the read already ended, or when it has no connection yet (it
+    /// then refuses the one it was about to adopt).
+    func expire() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else {
+            return nil
+        }
+        expired = true
+        return connectionToken
     }
 }
 
