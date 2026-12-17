@@ -1139,7 +1139,11 @@ final class CompanionManager: ObservableObject {
             while let pendingRestore = selectionRestoreTask, pendingRestore != awaitedRestore {
                 await pendingRestore.value
                 awaitedRestore = pendingRestore
-                guard !Task.isCancelled, isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
+                // Cancelled: replaced, or Stop already reported the run.
+                guard !Task.isCancelled else { return }
+                guard mayTurnAct(taskID: taskID, selectionToken: selectionToken) else {
+                    // Stopped while it waited: it never runs.
+                    finishRun(with: Self.stoppedResult, taskID: taskID, selectionToken: selectionToken)
                     return
                 }
             }
@@ -1660,8 +1664,8 @@ final class CompanionManager: ObservableObject {
     }
 
     /// Applies progress for the current turn. The turn's binding only
-    /// delivers progress while `isCurrentTurn` holds for it, so a late event
-    /// from an abandoned turn never reaches this point.
+    /// delivers progress while `mayTurnAct` holds for it, so a late event
+    /// from an abandoned or stopped turn never reaches this point.
     private func handleCodexAppServerProgress(_ progress: CodexAppServerTurnProgress) {
         switch progress {
         case .turnStarted(let threadID, let turnID):
