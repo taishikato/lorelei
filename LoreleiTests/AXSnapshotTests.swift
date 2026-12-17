@@ -469,7 +469,7 @@ struct AXSnapshotTests {
     @Test func axExecutorRejectsActionsWithUnknownElementID() async throws {
         let executor = AXDesktopActionExecutor(hasAccessibilityPermission: { true })
 
-        let outcome = await executor.perform(.press, elementID: "e9")
+        let outcome = await executor.perform(.press, elementID: "e9", isTurnCurrent: { true })
 
         #expect(!outcome.success)
         #expect(outcome.message == DesktopActionError.staleElementID("e9").toolMessage)

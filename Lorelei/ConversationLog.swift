@@ -81,6 +81,16 @@ struct ConversationLog: Equatable, Sendable {
         currentAssistantEntryID = nil
     }
 
+    /// Inserts restored history above the current entries, which are newer.
+    /// The streaming assistant entry, if any, keeps streaming.
+    mutating func prependRestoredEntries(_ restored: [(role: ConversationEntry.Role, text: String)]) {
+        let restoredEntries = restored.map { entry in
+            ConversationEntry(id: UUID(), role: entry.role, text: entry.text)
+        }
+        entries.insert(contentsOf: restoredEntries, at: 0)
+        cap()
+    }
+
     private mutating func cap() {
         guard entries.count > maximumEntries else { return }
         entries.removeFirst(entries.count - maximumEntries)

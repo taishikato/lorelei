@@ -46,7 +46,7 @@ struct ForegroundToolTests {
             "appName": .string("Google Chrome"),
             "bundleIdentifier": .string("com.google.Chrome"),
             "url": .string("https://chatgpt.com")
-        ])))
+        ])), isTurnCurrent: { true })
 
         #expect(result.success)
         #expect(textContent(result)?.contains("Google Chrome") == true)
@@ -66,7 +66,7 @@ struct ForegroundToolTests {
             "appName": .string("Google Chrome"),
             "bundleIdentifier": .string("com.google.Chrome"),
             "maxSpaceSwitches": .number(3)
-        ])))
+        ])), isTurnCurrent: { true })
 
         #expect(result.success)
         #expect(recorder.spaceDirections == [.right, .right])
@@ -113,11 +113,34 @@ struct ForegroundToolTests {
         let recorder = ForegroundEnvironmentRecorder(onscreenResults: [])
         let tool = CodexAppServerDesktopForegroundTool(environment: recorder.environment())
 
-        let result = await tool.handle(foregroundToolRequest(arguments: .object([:])))
+        let result = await tool.handle(foregroundToolRequest(arguments: .object([:])), isTurnCurrent: { true })
 
         #expect(!result.success)
         #expect(textContent(result)?.contains("appName or bundleIdentifier") == true)
         #expect(recorder.events.isEmpty)
+    }
+
+    /// The user stops the turn while the tool waits between Space switches.
+    /// The tool must not switch Spaces or activate the app again.
+    @Test func foregroundDynamicToolStopsActingOnceTheTurnIsAbandoned() async throws {
+        let ownership = TurnOwnership()
+        let recorder = ForegroundEnvironmentRecorder(onscreenResults: [false, true], onSleep: {
+            ownership.isCurrent = false
+        })
+        let tool = CodexAppServerDesktopForegroundTool(environment: recorder.environment())
+
+        let result = await tool.handle(foregroundToolRequest(arguments: .object([
+            "appName": .string("Google Chrome"),
+            "maxSpaceSwitches": .number(3)
+        ])), isTurnCurrent: { ownership.isCurrent })
+
+        #expect(!result.success)
+        #expect(textContent(result) == DesktopActionOutcome.abandonedTurnMessage)
+        #expect(recorder.events == [
+            "activate:Google Chrome:nil",
+            "check:Google Chrome:nil",
+            "switch:right"
+        ])
     }
 
     private func foregroundToolRequest(

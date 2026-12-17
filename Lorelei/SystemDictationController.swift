@@ -76,7 +76,7 @@ final class SystemDictationController {
     private let inserter: any DictationTextInserting
     private let replacer: any DictationTextReplacing
     private let selectionEditor: any DictationSelectionEditing
-    private let swapClipboard: (String, String) -> Bool
+    private let swapClipboard: @MainActor (String, String) -> Bool
     private let copyToClipboard: (String) -> Void
     private let rawInsertFirstEnabled: () -> Bool
     private let editModeEnabled: () -> Bool
@@ -109,7 +109,7 @@ final class SystemDictationController {
         inserter: any DictationTextInserting,
         replacer: any DictationTextReplacing = AXDictationTextReplacer(),
         selectionEditor: any DictationSelectionEditing = AXDictationSelectionEditor(),
-        swapClipboard: @escaping (String, String) -> Bool = { raw, cleaned in
+        swapClipboard: @escaping @MainActor (String, String) -> Bool = { raw, cleaned in
             DictationPasteboardSwap.swapIfStillRaw(rawText: raw, cleanedText: cleaned)
         },
         copyToClipboard: @escaping (String) -> Void = { text in

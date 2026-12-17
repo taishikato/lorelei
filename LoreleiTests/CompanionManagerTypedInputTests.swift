@@ -22,6 +22,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -55,6 +56,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -86,6 +88,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -122,6 +125,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -154,6 +158,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -185,6 +190,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -203,6 +209,7 @@ struct CompanionManagerTypedInputTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             runStatusIdleReturnDelay: .seconds(60)
         )
 

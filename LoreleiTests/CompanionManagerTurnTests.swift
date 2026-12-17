@@ -29,6 +29,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -70,6 +71,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             transcribingWatchdogDelay: .milliseconds(300)
         )
 
@@ -101,6 +103,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -134,6 +137,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -190,6 +194,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -248,6 +253,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -310,6 +316,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -340,10 +347,7 @@ struct CompanionManagerTurnTests {
     @Test func companionManagerRunsReadOnlyUtteranceOnSharedThread() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerReadOnlySharedThreadTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerReadOnlySharedThreadTests")
-        let directoryURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = directoryURL.path
         let factoryCallCount = AsyncCounter()
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
@@ -358,6 +362,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -396,10 +401,7 @@ struct CompanionManagerTurnTests {
     @Test func companionManagerRunsWorkspaceWriteOnSharedThread() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerWorkspaceWriteSharedThreadTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerWorkspaceWriteSharedThreadTests")
-        let directoryURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = directoryURL.path
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
@@ -411,9 +413,15 @@ struct CompanionManagerTurnTests {
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
         let factoryCallCount = AsyncCounter()
+        let projectFolder = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: projectFolder) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let project = try agentStore.addProject(name: "Project", directoryURL: projectFolder)
+        _ = try agentStore.select(agentID: agentStore.selectedAgentID, projectID: project.id)
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: agentStore,
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -446,7 +454,7 @@ struct CompanionManagerTurnTests {
         #expect(turnStarts.count == 2)
         #expect(secondParams["threadId"] as? String == "thread-1")
         #expect((secondParams["sandboxPolicy"] as? [String: Any])?["type"] as? String == "workspaceWrite")
-        #expect(secondInput.first?["text"] as? String == CodexPromptBuilder.workspaceWritePrompt(for: "fix the failing test"))
+        #expect(textItems(secondInput) == CodexPromptBuilder.workspaceWritePrompt(for: "fix the failing test").textItems)
     }
 
     @Test func companionManagerStopKeepsSessionForNextTurn() async throws {
@@ -471,6 +479,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 await factoryCallCount.increment()
                 return transport
@@ -540,6 +549,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(5)
         )
@@ -578,21 +588,19 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
 
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
         manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
         for _ in 0..<20 {
-            if recorder.statuses.contains(.working("Thinking…")) {
+            if !(await transport.sentLines.isEmpty) {
                 break
             }
             try await Task.sleep(for: .milliseconds(50))
         }
+        #expect(!(await transport.sentLines.isEmpty))
 
         manager.stopCurrentRun()
         for _ in 0..<20 {
@@ -619,6 +627,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -661,6 +670,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -685,6 +695,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             runStatusIdleReturnDelay: .seconds(60)
         )
 
@@ -710,6 +721,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             historyRecorder: { role, text in
                 historyRecorder.record(role: role, text: text)
@@ -751,6 +763,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             historyRecorder: { role, text in
                 historyRecorder.record(role: role, text: text)
@@ -788,6 +801,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback
@@ -845,6 +859,7 @@ struct CompanionManagerTurnTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
             audioFeedback: audioFeedback

@@ -172,7 +172,7 @@ enum LoreleiAnalytics {
         isConfigured = true
 
         let config = PostHogConfig(
-            apiKey: LoreleiAnalyticsConfiguration.apiKey,
+            projectToken: LoreleiAnalyticsConfiguration.apiKey,
             host: LoreleiAnalyticsConfiguration.host
         )
         config.captureApplicationLifecycleEvents = false

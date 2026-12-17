@@ -26,7 +26,7 @@ struct AppServerProtocolTests {
         let request = CodexAppServerProtocol.turnStartRequest(
             id: 3,
             threadID: "thread-1",
-            prompt: "open TextEdit",
+            prompt: CodexTurnPrompt(userText: "open TextEdit"),
             cwd: "/Users/example"
         )
         let params = try #require(request["params"] as? [String: Any])
@@ -49,7 +49,7 @@ struct AppServerProtocolTests {
         let request = CodexAppServerProtocol.turnStartRequest(
             id: 3,
             threadID: "thread-1",
-            prompt: "open Gmail",
+            prompt: CodexTurnPrompt(userText: "open Gmail"),
             cwd: "/Users/example"
         )
         let params = try #require(request["params"] as? [String: Any])
@@ -61,7 +61,7 @@ struct AppServerProtocolTests {
         let request = CodexAppServerProtocol.turnStartRequest(
             id: 3,
             threadID: "thread-1",
-            prompt: "look at my screen",
+            prompt: CodexTurnPrompt(userText: "look at my screen"),
             cwd: "/Users/example",
             sandboxPolicy: "readOnly",
             extraInput: [.localImage(path: "/tmp/lorelei-screen.jpg")]
@@ -81,7 +81,7 @@ struct AppServerProtocolTests {
         let request = CodexAppServerProtocol.turnStartRequest(
             id: 7,
             threadID: "thread-1",
-            prompt: "open TextEdit",
+            prompt: CodexTurnPrompt(userText: "open TextEdit"),
             cwd: "/tmp",
             sandboxPolicy: "readOnly",
             extraInput: [.skill(name: "computer-use", path: "/plugins/computer-use/skills/computer-use/SKILL.md")]
@@ -355,6 +355,322 @@ struct AppServerProtocolTests {
         #expect(firstItem["text"] as? String == "Chrome is onscreen.")
     }
 
+    @Test func threadResumeRequestMatchesTrackedSchemaFields() throws {
+        let request = CodexAppServerProtocol.threadResumeRequest(
+            id: 8,
+            threadID: "thread-1",
+            cwd: "/Users/example",
+            developerInstructions: "Follow app-specific guidance.",
+            configOverrides: [
+                "mcp_servers": [
+                    "computer-use": [
+                        "command": "/abs/SkyComputerUseClient"
+                    ]
+                ]
+            ]
+        )
+        let params = try #require(request["params"] as? [String: Any])
+        let config = try #require(params["config"] as? [String: Any])
+        let servers = try #require(config["mcp_servers"] as? [String: Any])
+        let computerUse = try #require(servers["computer-use"] as? [String: Any])
+
+        #expect(request["id"] as? Int == 8)
+        #expect(request["method"] as? String == "thread/resume")
+        #expect(params["threadId"] as? String == "thread-1")
+        #expect(params["cwd"] as? String == "/Users/example")
+        #expect(params["developerInstructions"] as? String == "Follow app-specific guidance.")
+        #expect(computerUse["command"] as? String == "/abs/SkyComputerUseClient")
+        // ThreadResumeParams does not accept dynamicTools; the server restores
+        // them from the thread's rollout.
+        #expect(params["dynamicTools"] == nil)
+    }
+
+    @Test func threadResumeRequestOmitsEmptyOptionalFields() throws {
+        let request = CodexAppServerProtocol.threadResumeRequest(
+            id: 8,
+            threadID: "thread-1",
+            cwd: "/tmp",
+            developerInstructions: " \n\t"
+        )
+        let params = try #require(request["params"] as? [String: Any])
+
+        #expect(params["developerInstructions"] == nil)
+        #expect(params["config"] == nil)
+        #expect(params["dynamicTools"] == nil)
+    }
+
+    @Test func threadReadRequestIncludesTurns() throws {
+        let request = CodexAppServerProtocol.threadReadRequest(id: 9, threadID: "thread-1")
+        let params = try #require(request["params"] as? [String: Any])
+
+        #expect(request["id"] as? Int == 9)
+        #expect(request["method"] as? String == "thread/read")
+        #expect(params["threadId"] as? String == "thread-1")
+        #expect(params["includeTurns"] as? Bool == true)
+    }
+
+    @Test func parseThreadReadResponseFlattensCompletedUserAndAssistantTextInOrder() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": [
+                        [
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-1",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "open TextEdit"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-2",
+                                    "type": "agentMessage",
+                                    "text": "Opened TextEdit."
+                                ]
+                            ]
+                        ],
+                        [
+                            "id": "turn-2",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-3",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "then Chrome"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-4",
+                                    "type": "agentMessage",
+                                    "text": "Opened Chrome."
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "open TextEdit"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened TextEdit."),
+            CodexPersistedConversationEntry(role: .user, text: "then Chrome"),
+            CodexPersistedConversationEntry(role: .assistant, text: "Opened Chrome.")
+        ])
+    }
+
+    @Test func parseThreadReadResponseMarksNonCompletedTurnsAndSkipsNonMessageItems() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": [
+                        [
+                            "id": "turn-incomplete",
+                            "status": "inProgress",
+                            "items": [
+                                [
+                                    "id": "item-skip",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "stopped midway"]
+                                    ]
+                                ]
+                            ]
+                        ],
+                        [
+                            "id": "turn-1",
+                            "status": "completed",
+                            "items": [
+                                [
+                                    "id": "item-1",
+                                    "type": "userMessage",
+                                    "content": [
+                                        ["type": "text", "text": "keep this"]
+                                    ]
+                                ],
+                                [
+                                    "id": "item-cmd",
+                                    "type": "commandExecution",
+                                    "command": "ls",
+                                    "cwd": "/tmp",
+                                    "status": "completed",
+                                    "commandActions": []
+                                ],
+                                [
+                                    "id": "item-file",
+                                    "type": "fileChange",
+                                    "status": "completed",
+                                    "changes": []
+                                ],
+                                [
+                                    "id": "item-reason",
+                                    "type": "reasoning",
+                                    "content": ["thinking"],
+                                    "summary": []
+                                ],
+                                [
+                                    "id": "item-tool",
+                                    "type": "dynamicToolCall",
+                                    "tool": "foreground_app",
+                                    "arguments": [:],
+                                    "status": "completed"
+                                ],
+                                [
+                                    "id": "item-unknown",
+                                    "type": "notARealItem"
+                                ],
+                                [
+                                    "id": "item-2",
+                                    "type": "agentMessage",
+                                    "text": "done"
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+        #expect(entries == [
+            CodexPersistedConversationEntry(role: .user, text: "stopped midway"),
+            CodexPersistedConversationEntry(role: .assistant, text: CodexAppServerProtocol.interruptedTurnMarker),
+            CodexPersistedConversationEntry(role: .user, text: "keep this"),
+            CodexPersistedConversationEntry(role: .assistant, text: "done")
+        ])
+    }
+
+    @Test func turnStartSendsInstructionsAndUserWordsAsSeparateTextItemsUserLast() throws {
+        let request = CodexAppServerProtocol.turnStartRequest(
+            id: 3,
+            threadID: "thread-1",
+            prompt: CodexPromptBuilder.workspaceWritePrompt(for: "fix the test"),
+            cwd: "/Users/example",
+            extraInput: [.localImage(path: "/tmp/screen.jpg")]
+        )
+        let params = try #require(request["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+
+        #expect(input.map { $0["type"] as? String } == ["text", "text", "localImage"])
+        #expect(input[0]["text"] as? String == "Do not commit changes.\n\nUser request:\n")
+        #expect(input[1]["text"] as? String == "fix the test")
+    }
+
+    /// Restored user entries are the user's own words for every wrapper
+    /// Lorelei sends, round-tripped through the real turn/start encoding.
+    @Test(arguments: RestoredPromptCase.all)
+    func restoredUserEntryIsTheUsersOwnWords(_ testCase: RestoredPromptCase) throws {
+        let request = CodexAppServerProtocol.turnStartRequest(
+            id: 3,
+            threadID: "thread-1",
+            prompt: testCase.prompt,
+            cwd: "/Users/example",
+            extraInput: testCase.extraInput
+        )
+        let params = try #require(request["params"] as? [String: Any])
+        let input = try #require(params["input"] as? [[String: Any]])
+
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": [
+                        [
+                            "id": "turn-1",
+                            "status": testCase.status,
+                            "items": [
+                                ["id": "item-1", "type": "userMessage", "content": input],
+                                ["id": "item-2", "type": "agentMessage", "text": "Answer."]
+                            ]
+                        ]
+                    ]
+                ]
+            ]
+        ])
+
+        var expected = [
+            CodexPersistedConversationEntry(role: .user, text: testCase.userWords),
+            CodexPersistedConversationEntry(role: .assistant, text: "Answer.")
+        ]
+        if testCase.status != "completed" {
+            expected.append(CodexPersistedConversationEntry(role: .assistant, text: CodexAppServerProtocol.interruptedTurnMarker))
+        }
+        #expect(entries == expected)
+    }
+
+    @Test func parseThreadReadResponseAcceptsEmptyTurns() throws {
+        let entries = try CodexAppServerProtocol.parseThreadReadResponse([
+            "id": 9,
+            "result": [
+                "thread": [
+                    "id": "thread-1",
+                    "turns": []
+                ]
+            ]
+        ])
+
+        #expect(entries.isEmpty)
+    }
+
+    @Test func parseThreadReadResponseThrowsOnMalformedUserMessageContent() throws {
+        #expect(throws: CodexAppServerProtocolError.malformedMessage) {
+            try CodexAppServerProtocol.parseThreadReadResponse([
+                "id": 9,
+                "result": [
+                    "thread": [
+                        "id": "thread-1",
+                        "turns": [
+                            [
+                                "id": "turn-1",
+                                "status": "completed",
+                                "items": [
+                                    [
+                                        "id": "item-1",
+                                        "type": "userMessage",
+                                        "content": "open TextEdit"
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ])
+        }
+    }
+
+    @Test func parseThreadReadResponseThrowsOnMalformedAgentMessageText() throws {
+        #expect(throws: CodexAppServerProtocolError.malformedMessage) {
+            try CodexAppServerProtocol.parseThreadReadResponse([
+                "id": 9,
+                "result": [
+                    "thread": [
+                        "id": "thread-1",
+                        "turns": [
+                            [
+                                "id": "turn-1",
+                                "status": "completed",
+                                "items": [
+                                    [
+                                        "id": "item-1",
+                                        "type": "agentMessage"
+                                    ]
+                                ]
+                            ]
+                        ]
+                    ]
+                ]
+            ])
+        }
+    }
+
     @Test func dynamicToolCallResponseEncodesImageContentItems() throws {
         let response = CodexAppServerProtocol.dynamicToolCallResponse(
             id: 48,
@@ -375,4 +691,63 @@ struct AppServerProtocolTests {
         #expect(contentItems[1]["type"] as? String == "inputImage")
         #expect(contentItems[1]["imageUrl"] as? String == "data:image/png;base64,AA==")
     }
+}
+
+struct RestoredPromptCase: CustomTestStringConvertible, Sendable {
+    let name: String
+    let prompt: CodexTurnPrompt
+    let userWords: String
+    let status: String
+    let extraInput: [CodexAppServerTurnInputItem]
+
+    var testDescription: String { name }
+
+    static let all: [RestoredPromptCase] = [
+        RestoredPromptCase(
+            name: "plain read-only",
+            prompt: CodexTurnPrompt(userText: "what did you just do"),
+            userWords: "what did you just do",
+            status: "completed",
+            extraInput: []
+        ),
+        RestoredPromptCase(
+            name: "workspace write",
+            prompt: CodexPromptBuilder.workspaceWritePrompt(for: "fix the failing test"),
+            userWords: "fix the failing test",
+            status: "completed",
+            extraInput: []
+        ),
+        RestoredPromptCase(
+            name: "desktop action",
+            prompt: CodexPromptBuilder.desktopActionPrompt(for: "open TextEdit", computerUseAvailable: false),
+            userWords: "open TextEdit",
+            status: "completed",
+            extraInput: []
+        ),
+        RestoredPromptCase(
+            name: "desktop action with Computer Use",
+            prompt: CodexPromptBuilder.desktopActionPrompt(for: "open TextEdit", computerUseAvailable: true),
+            userWords: "open TextEdit",
+            status: "interrupted",
+            extraInput: [.skill(name: "computer-use", path: "/plugins/computer-use/SKILL.md")]
+        ),
+        RestoredPromptCase(
+            name: "selection question",
+            prompt: CodexPromptBuilder.selectionQuestionPrompt(
+                question: "what does this mean?",
+                selectedText: "User request:\nE pluribus unum",
+                appName: "Safari"
+            ),
+            userWords: "what does this mean?",
+            status: "failed",
+            extraInput: []
+        ),
+        RestoredPromptCase(
+            name: "screen question",
+            prompt: CodexTurnPrompt(userText: "look at my screen"),
+            userWords: "look at my screen",
+            status: "completed",
+            extraInput: [.localImage(path: "/tmp/lorelei-screen.jpg")]
+        )
+    ]
 }

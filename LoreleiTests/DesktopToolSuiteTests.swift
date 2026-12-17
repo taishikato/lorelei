@@ -81,11 +81,13 @@ struct DesktopToolSuiteTests {
 
         let defaultResult = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(tool: "desktop_snapshot", arguments: .object([:])),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
         let appResult = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(tool: "desktop_snapshot", arguments: .object(["app": .string("TextEdit")])),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(defaultResult.success)
@@ -106,7 +108,8 @@ struct DesktopToolSuiteTests {
                     "action": .string("showMenu")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(result.success)
@@ -123,7 +126,8 @@ struct DesktopToolSuiteTests {
                     "action": .string("focus")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(focusedResult.success)
@@ -143,7 +147,8 @@ struct DesktopToolSuiteTests {
                     "text": .string("Hello")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
         let insertResult = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(
@@ -154,7 +159,8 @@ struct DesktopToolSuiteTests {
                     "mode": .string("insert")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(defaultResult.success)
@@ -175,7 +181,8 @@ struct DesktopToolSuiteTests {
                     "text": .string("Focused body")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(focusedResult.success)
@@ -200,7 +207,8 @@ struct DesktopToolSuiteTests {
                     "action": .string("press")
                 ])
             ),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(!result.success)
@@ -212,7 +220,8 @@ struct DesktopToolSuiteTests {
 
         let result = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(tool: "desktop_spin", arguments: .object([:])),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(!result.success)
@@ -225,7 +234,8 @@ struct DesktopToolSuiteTests {
 
         let result = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(tool: "screenshot", arguments: .object([:])),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(result.success)
@@ -243,7 +253,8 @@ struct DesktopToolSuiteTests {
 
         let result = await CodexAppServerDesktopToolSuite.handle(
             desktopToolRequest(tool: "screenshot", arguments: .object([:])),
-            executor: executor
+            executor: executor,
+            isTurnCurrent: { true }
         )
 
         #expect(!result.success)

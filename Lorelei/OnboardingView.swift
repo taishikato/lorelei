@@ -3,7 +3,7 @@
 //  Lorelei
 //
 //  Guided first-run flow: welcome -> permissions with rationale ->
-//  workspace + "hold to talk" reminder. Shown once, gated by
+//  optional first Project + "hold to talk" reminder. Shown once, gated by
 //  LoreleiOnboarding.shouldShow().
 //
 
@@ -25,14 +25,15 @@ enum LoreleiOnboarding {
 
 struct OnboardingView: View {
     @ObservedObject var companionManager: CompanionManager
-    @ObservedObject private var workspaceStore: WorkspaceSettingsStore
+    @ObservedObject private var agentProjectStore: AgentProjectStore
     let onFinished: (() -> Void)?
 
     @State private var step: Int = 0
+    @State private var projectError: String?
 
     init(companionManager: CompanionManager, onFinished: (() -> Void)? = nil) {
         self.companionManager = companionManager
-        _workspaceStore = ObservedObject(wrappedValue: companionManager.workspaceSettingsStore)
+        _agentProjectStore = ObservedObject(wrappedValue: companionManager.agentProjectStore)
         self.onFinished = onFinished
     }
 
@@ -42,7 +43,7 @@ struct OnboardingView: View {
                 switch step {
                 case 0: welcomePage
                 case 1: permissionsPage
-                default: workspacePage
+                default: projectPage
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -134,15 +135,15 @@ struct OnboardingView: View {
         }
     }
 
-    // MARK: - Page 3: Workspace & finish
+    // MARK: - Page 3: First project & finish
 
-    private var workspacePage: some View {
+    private var projectPage: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Choose a workspace")
+            Text("Add a project (optional)")
                 .font(.system(size: 16, weight: .semibold))
                 .foregroundStyle(.primary)
 
-            Text("Lorelei runs Codex commands inside a folder you choose. Pick the project you want to talk to first.")
+            Text("A project is a folder Lorelei works in: git status, diffs, tests and code changes run there. Without one, Lorelei uses the General session, which is fine for desktop tasks and questions.")
                 .font(.system(size: 12, weight: .regular))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -153,9 +154,9 @@ struct OnboardingView: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 18)
 
-                Text(workspaceStatusText)
+                Text(projectStatusText)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(workspaceStatusColor)
+                    .foregroundStyle(projectStatusColor)
                     .lineLimit(2)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -171,53 +172,81 @@ struct OnboardingView: View {
             )
 
             Button {
-                deferredAction { chooseWorkspace() }
+                deferredAction { chooseProjectFolder() }
             } label: {
                 Label("Choose Folder", systemImage: "folder.badge.plus")
             }
             .buttonStyle(.borderedProminent)
 
-            Text("You can change permissions and the workspace later from the gear icon on the floating toolbar.")
+            if let projectError {
+                Text(projectError)
+                    .font(.system(size: 11, weight: .medium))
+                    .foregroundStyle(DS.Colors.warningText)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            Text("You can change permissions and add, rename or archive projects later in Settings, from the gear icon on the floating toolbar.")
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func chooseWorkspace() {
+    /// The chosen folder becomes a Project and the selected session, the same
+    /// as Add in Settings.
+    private func chooseProjectFolder() {
+        projectError = nil
         let panel = NSOpenPanel()
-        panel.title = "Choose Workspace"
+        panel.title = "Choose Project Folder"
         panel.prompt = "Choose"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.canCreateDirectories = false
 
-        if panel.runModal() == .OK {
-            workspaceStore.selectedWorkspacePath = panel.url?.path
+        guard panel.runModal() == .OK, let directoryURL = panel.url else {
+            return
+        }
+        do {
+            let project = try agentProjectStore.addProject(
+                name: AgentProjectPresentation.defaultProjectName(from: directoryURL),
+                directoryURL: directoryURL
+            )
+            companionManager.selectSession(
+                agentID: agentProjectStore.selectedAgentID,
+                projectID: project.id
+            )
+        } catch let error as AgentProjectStoreError {
+            projectError = AgentProjectPresentation.storeErrorText(error)
+        } catch {
+            projectError = AgentProjectPresentation.storeErrorText(.writeFailed)
         }
     }
 
-    private var workspaceStatusText: String {
-        switch workspaceStore.selectedWorkspaceStatus {
-        case .notSelected:
-            return "No workspace selected"
-        case let .validDirectory(path):
-            return path
-        case let .invalidDirectory(path):
-            return "Missing folder: \(path)"
+    private var selectedProject: ProjectRecord? {
+        guard let projectID = agentProjectStore.selectedProjectID else {
+            return nil
         }
+        return agentProjectStore.snapshot.projects.first { $0.id == projectID }
     }
 
-    private var workspaceStatusColor: Color {
-        switch workspaceStore.selectedWorkspaceStatus {
-        case .notSelected:
+    private var projectStatusText: String {
+        guard let selectedProject else {
+            return "No project yet - General is selected"
+        }
+        return AgentProjectPresentation.projectDetailText(
+            path: selectedProject.directoryPath,
+            isValidDirectory: AgentProjectPresentation.isValidDirectory(selectedProject.directoryPath)
+        )
+    }
+
+    private var projectStatusColor: Color {
+        guard let selectedProject else {
             return DS.Colors.textTertiary
-        case .validDirectory:
-            return DS.Colors.textSecondary
-        case .invalidDirectory:
-            return DS.Colors.warningText
         }
+        return AgentProjectPresentation.isValidDirectory(selectedProject.directoryPath)
+            ? DS.Colors.textSecondary
+            : DS.Colors.warningText
     }
 
     // MARK: - Navigation

@@ -20,7 +20,7 @@ struct WorkspaceExecutorTests {
 
         let result = await executor.run(.gitStatus, workspacePath: nil)
 
-        #expect(result.summary == "No workspace selected.")
+        #expect(result.summary == WorkspaceCommandExecutor.projectRequiredSummary)
     }
 
     @Test func workspaceExecutorRunsStatusInTemporaryGitRepo() async throws {
@@ -164,26 +164,34 @@ struct WorkspaceExecutorTests {
         #expect(result.status == .succeeded)
     }
 
-    @Test func screenContextRunnerDoesNotCaptureForInvalidWorkspace() async throws {
+    @Test func screenContextRunnerCapturesWithoutAnyWorkspace() async throws {
         let captureCounter = LaunchCounter()
-        let missingWorkspace = FileManager.default.temporaryDirectory
-            .appendingPathComponent("missing-\(UUID().uuidString)", isDirectory: true)
         let runCounter = LaunchCounter()
         let runner = CodexScreenContextRequestRunner(
             captureCursorScreen: {
                 captureCounter.increment()
-                return nil
+                return CompanionScreenCapture(
+                    imageData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+                    label: "user's screen (cursor is here)",
+                    isCursorScreen: true,
+                    displayWidthInPoints: 100,
+                    displayHeightInPoints: 100,
+                    displayFrame: .zero,
+                    screenshotWidthInPixels: 100,
+                    screenshotHeightInPixels: 100
+                )
             }
         )
 
-        let result = await runner.run(prompt: "look at my screen", workspacePath: missingWorkspace.path) { _, _ in
+        let result = await runner.run(prompt: "look at my screen") { _, imagePath in
             runCounter.increment()
-            return WorkspaceCommandResult(summary: "Should not run")
+            try? FileManager.default.removeItem(atPath: imagePath)
+            return WorkspaceCommandResult(summary: "Answered.")
         }
 
-        #expect(result.summary == "Workspace path is not a valid directory: \(missingWorkspace.path)")
-        #expect(captureCounter.value == 0)
-        #expect(runCounter.value == 0)
+        #expect(result.summary == "Answered.")
+        #expect(captureCounter.value == 1)
+        #expect(runCounter.value == 1)
     }
 
     @Test func screenContextRunnerCancelsBeforeWritingTempImage() async throws {
@@ -214,7 +222,7 @@ struct WorkspaceExecutorTests {
             }
         )
 
-        let result = await runner.run(prompt: "look at my screen", workspacePath: directoryURL.path) { _, _ in
+        let result = await runner.run(prompt: "look at my screen") { _, _ in
             runCounter.increment()
             return WorkspaceCommandResult(summary: "Should not run")
         }
@@ -247,7 +255,7 @@ struct WorkspaceExecutorTests {
             makeTemporaryImageURL: { imageURL }
         )
 
-        let result = await runner.run(prompt: "look at my screen", workspacePath: directoryURL.path) { prompt, imagePath in
+        let result = await runner.run(prompt: "look at my screen") { prompt, imagePath in
             receivedPrompt = prompt
             receivedImagePath = imagePath
             return WorkspaceCommandResult(summary: "Screen answer")

@@ -32,7 +32,7 @@ struct PanelPresentationTests {
 
     @Test func speechStatusUsesShortAllowedPhrases() async throws {
         #expect(WorkspaceCommandResult(summary: "OK", status: .succeeded).spokenStatus == "Done")
-        #expect(WorkspaceCommandResult(summary: "No workspace selected.", status: .missingWorkspace).spokenStatus == "No workspace selected")
+        #expect(WorkspaceCommandResult(summary: WorkspaceCommandExecutor.projectRequiredSummary, status: .missingWorkspace).spokenStatus == "Select a project first")
         #expect(WorkspaceCommandResult(summary: "Failed", status: .failed).spokenStatus == "Failed")
     }
 
@@ -112,6 +112,7 @@ struct PanelPresentationTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -255,6 +256,7 @@ struct PanelPresentationTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60)
         )
@@ -309,5 +311,157 @@ struct PanelPresentationTests {
         // No user entry at all: show what there is rather than nothing.
         let assistantOnly = [assistant("greeting")]
         #expect(LoreleiToolbarView.latestExchange(in: assistantOnly).map(\.text) == ["greeting"])
+    }
+
+    @Test func agentAndProjectMenuTitlesUseStableLabels() {
+        #expect(AgentProjectPresentation.agentMenuTitle(selectedAgent: nil) == "Agent")
+        #expect(AgentProjectPresentation.projectMenuTitle(selectedProject: nil) == "General")
+        #expect(AgentProjectPresentation.newSessionLabel == "New Session")
+
+        let now = Date()
+        let agent = AgentRecord(
+            id: UUID(),
+            name: "Marketing Bot",
+            title: "Marketing",
+            instructions: "",
+            createdAt: now,
+            updatedAt: now,
+            appearanceSeed: 1,
+            isArchived: false
+        )
+        let unnamedAgent = AgentRecord(
+            id: UUID(),
+            name: "   ",
+            title: "",
+            instructions: "",
+            createdAt: now,
+            updatedAt: now,
+            appearanceSeed: 2,
+            isArchived: false
+        )
+        #expect(AgentProjectPresentation.agentMenuTitle(selectedAgent: agent) == "Marketing Bot")
+        #expect(AgentProjectPresentation.agentMenuTitle(selectedAgent: unnamedAgent) == "Agent")
+
+        let project = ProjectRecord(
+            id: UUID(),
+            name: "Campaign",
+            directoryPath: "/tmp/campaign",
+            createdAt: now,
+            updatedAt: now,
+            lastOpenedAt: now,
+            isArchived: false
+        )
+        let unnamedProject = ProjectRecord(
+            id: UUID(),
+            name: "  ",
+            directoryPath: "/tmp/blank",
+            createdAt: now,
+            updatedAt: now,
+            lastOpenedAt: now,
+            isArchived: false
+        )
+        #expect(AgentProjectPresentation.projectMenuTitle(selectedProject: project) == "Campaign")
+        #expect(AgentProjectPresentation.projectMenuTitle(selectedProject: unnamedProject) == "Project")
+    }
+
+    @Test func selectionAndStoreErrorsUseConciseCopy() {
+        #expect(
+            AgentProjectPresentation.selectionErrorText(.projectDirectoryUnavailable(path: "/secret/path"))
+                == "Project folder is missing"
+        )
+        #expect(
+            AgentProjectPresentation.selectionErrorText(.conversationUnavailable)
+                == "Couldn't load conversation"
+        )
+        #expect(
+            AgentProjectPresentation.selectionErrorText(.selectionUnavailable)
+                == "Session unavailable"
+        )
+        #expect(AgentProjectPresentation.storeErrorText(.emptyName) == "Name is required")
+        #expect(
+            AgentProjectPresentation.storeErrorText(.cannotArchiveLastActiveAgent)
+                == "Keep at least one agent"
+        )
+        #expect(
+            AgentProjectPresentation.storeErrorText(.duplicateProjectDirectory("/tmp/dup"))
+                == "That folder is already a project"
+        )
+        #expect(AgentProjectPresentation.storeErrorText(.writeFailed) == "Couldn't save changes")
+    }
+
+    @Test func defaultProjectNameUsesFolderLastComponent() {
+        #expect(
+            AgentProjectStore.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign"))
+                == "Campaign"
+        )
+        #expect(
+            AgentProjectStore.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign/"))
+                == "Campaign"
+        )
+        #expect(AgentProjectStore.defaultProjectName(folderLastComponent: "  ") == "Project")
+        #expect(AgentProjectStore.defaultProjectName(folderLastComponent: "") == "Project")
+        #expect(
+            AgentProjectPresentation.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign"))
+                == AgentProjectStore.defaultProjectName(from: URL(fileURLWithPath: "/Users/example/Campaign"))
+        )
+        #expect(
+            AgentProjectPresentation.defaultProjectName(folderLastComponent: "  ")
+                == AgentProjectStore.defaultProjectName(folderLastComponent: "  ")
+        )
+    }
+
+    @Test func requiredNameTrimsAndRejectsBlankInput() {
+        #expect(AgentProjectPresentation.requiredName("Campaign") == "Campaign")
+        #expect(AgentProjectPresentation.requiredName("  Campaign  ") == "Campaign")
+        #expect(AgentProjectPresentation.requiredName("   ") == nil)
+        #expect(AgentProjectPresentation.requiredName("") == nil)
+    }
+
+    @Test func settingsListsStayHeightCapped() {
+        #expect(AgentProjectPresentation.settingsListMaxHeight == 160)
+        #expect(AgentProjectPresentation.settingsListMaxHeight > 0)
+        #expect(AgentProjectPresentation.settingsListMaxHeight < 400)
+    }
+
+    @Test func archiveAndSelectionHelpersStayStable() {
+        #expect(!AgentProjectPresentation.canArchiveAgent(activeAgentCount: 1))
+        #expect(!AgentProjectPresentation.canArchiveAgent(activeAgentCount: 0))
+        #expect(AgentProjectPresentation.canArchiveAgent(activeAgentCount: 2))
+
+        let agentID = UUID()
+        let projectID = UUID()
+        #expect(
+            !AgentProjectPresentation.shouldSelect(
+                agentID: agentID,
+                projectID: projectID,
+                selectedAgentID: agentID,
+                selectedProjectID: projectID
+            )
+        )
+        #expect(
+            AgentProjectPresentation.shouldSelect(
+                agentID: agentID,
+                projectID: nil,
+                selectedAgentID: agentID,
+                selectedProjectID: projectID
+            )
+        )
+        #expect(
+            AgentProjectPresentation.shouldSelect(
+                agentID: UUID(),
+                projectID: projectID,
+                selectedAgentID: agentID,
+                selectedProjectID: projectID
+            )
+        )
+
+        #expect(
+            AgentProjectPresentation.projectDetailText(path: "/tmp/campaign", isValidDirectory: true)
+                == "/tmp/campaign"
+        )
+        #expect(
+            AgentProjectPresentation.projectDetailText(path: "/tmp/missing", isValidDirectory: false)
+                == "Missing folder: /tmp/missing"
+        )
     }
 }

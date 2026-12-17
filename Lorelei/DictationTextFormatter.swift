@@ -33,16 +33,18 @@ final class DictationTextFormatter: DictationTextFormatting {
     private let makeExecutor: () -> CodexAppServerExecutor
     private var executor: CodexAppServerExecutor?
 
+    /// Formatting is plain text work with no tools, so it runs in the home
+    /// folder rather than in any Project.
     init(
         workingDirectoryProvider: @escaping () -> String = {
-            DictationTextFormatter.codexAppServerWorkingDirectory()
+            FileManager.default.homeDirectoryForCurrentUser.path
         },
-        makeExecutor: @escaping () -> CodexAppServerExecutor = {
-            DictationTextFormatter.makeDedicatedExecutor()
-        }
+        makeExecutor: (() -> CodexAppServerExecutor)? = nil
     ) {
         self.workingDirectoryProvider = workingDirectoryProvider
-        self.makeExecutor = makeExecutor
+        self.makeExecutor = makeExecutor ?? {
+            DictationTextFormatter.makeDedicatedExecutor()
+        }
     }
 
     func prewarm() {
@@ -214,25 +216,7 @@ final class DictationTextFormatter: DictationTextFormatting {
         min(10 + Double(textCharacters) / 100, 60)
     }
 
-    /// Mirrors `CompanionManager.codexAppServerWorkingDirectory()`.
-    nonisolated static func codexAppServerWorkingDirectory(
-        selectedWorkspacePath: String? = nil,
-        fileManager: FileManager = .default
-    ) -> String {
-        if let workspacePath = selectedWorkspacePath?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !workspacePath.isEmpty {
-            var isDirectory: ObjCBool = false
-            if fileManager.fileExists(atPath: workspacePath, isDirectory: &isDirectory),
-               isDirectory.boolValue {
-                return workspacePath
-            }
-        }
-
-        return fileManager.homeDirectoryForCurrentUser.path
-    }
-
-    nonisolated static func makeDedicatedExecutor(
+    static func makeDedicatedExecutor(
         turnTimeoutSeconds: TimeInterval = 10,
         timeoutSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))

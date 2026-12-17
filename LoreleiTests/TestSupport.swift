@@ -19,6 +19,20 @@ func makeTemporaryDirectory() throws -> URL {
     return directoryURL
 }
 
+/// The text items of a turn/start input, in order.
+func textItems(_ input: [[String: Any]]) -> [String] {
+    input.compactMap { item in
+        item["type"] as? String == "text" ? item["text"] as? String : nil
+    }
+}
+
+extension CodexTurnPrompt {
+    /// The text items turn/start sends for this prompt, in order.
+    var textItems: [String] {
+        [instructions, userText].compactMap { $0 }
+    }
+}
+
 func textContent(_ result: CodexAppServerDynamicToolCallResult) -> String? {
     guard result.contentItems.count == 1,
           case .text(let text) = result.contentItems[0] else {
@@ -42,7 +56,11 @@ final class FakeDesktopActionExecutor: DesktopActionExecuting {
         return snapshotResult
     }
 
-    func perform(_ action: DesktopElementAction, elementID: String) async -> DesktopActionOutcome {
+    func perform(
+        _ action: DesktopElementAction,
+        elementID: String,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
+    ) async -> DesktopActionOutcome {
         performCalls.append((action, elementID))
         return outcome
     }
@@ -50,7 +68,8 @@ final class FakeDesktopActionExecutor: DesktopActionExecuting {
     func setText(
         _ text: String,
         elementID: String,
-        mode: DesktopSetTextMode
+        mode: DesktopSetTextMode,
+        isTurnCurrent: @escaping DesktopActionTurnCheck
     ) async -> DesktopActionOutcome {
         setTextCalls.append((text, elementID, mode))
         return outcome
@@ -108,13 +127,38 @@ final class StringRecorder: @unchecked Sendable {
     }
 }
 
+/// A flag shared between a test and closures that run off the main actor.
+final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag: Bool
+
+    init(_ value: Bool) {
+        flag = value
+    }
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return flag
+        }
+        set {
+            lock.lock()
+            flag = newValue
+            lock.unlock()
+        }
+    }
+}
+
 actor FakeCodexAppServerTransport: CodexAppServerTransporting {
     private var lines: [String]
     private var recordedSentLines: [String] = []
     private var terminated = false
+    private let onSend: (@Sendable (String) -> Void)?
 
-    init(lines: [String]) {
+    init(lines: [String], onSend: (@Sendable (String) -> Void)? = nil) {
         self.lines = lines
+        self.onSend = onSend
     }
 
     var sentLines: [String] {
@@ -143,7 +187,9 @@ actor FakeCodexAppServerTransport: CodexAppServerTransporting {
     }
 
     func send(line: String) async throws {
-        recordedSentLines.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        recordedSentLines.append(trimmedLine)
+        onSend?(trimmedLine)
     }
 
     func nextLine() async throws -> String? {
@@ -590,11 +636,13 @@ final class OverlayWindowManagerRecorder: OverlayWindowManaging {
 @MainActor
 final class ForegroundEnvironmentRecorder {
     private var onscreenResults: [Bool]
+    private let onSleep: @MainActor () -> Void
     private(set) var events: [String] = []
     private(set) var spaceDirections: [CodexAppServerDesktopSpaceDirection] = []
 
-    init(onscreenResults: [Bool]) {
+    init(onscreenResults: [Bool], onSleep: @escaping @MainActor () -> Void = {}) {
         self.onscreenResults = onscreenResults
+        self.onSleep = onSleep
     }
 
     func environment() -> CodexAppServerDesktopForegroundEnvironment {
@@ -603,7 +651,7 @@ final class ForegroundEnvironmentRecorder {
                 self?.events.append("open:\(url.absoluteString):\(appName ?? "nil"):\(bundleIdentifier ?? "nil")")
                 return true
             },
-            activateApp: { [weak self] appName, bundleIdentifier in
+            activateApp: { [weak self] appName, bundleIdentifier, _ in
                 self?.events.append("activate:\(appName ?? "nil"):\(bundleIdentifier ?? "nil")")
                 return .success()
             },
@@ -616,7 +664,123 @@ final class ForegroundEnvironmentRecorder {
                 self?.spaceDirections.append(direction)
                 self?.events.append("switch:\(direction.rawValue)")
             },
-            sleep: { _ in }
+            sleep: { [weak self] _ in
+                self?.onSleep()
+            }
         )
+    }
+}
+
+/// A fake codex that answers each request as it is sent: initialize,
+/// thread/read (with `threadReadResult`), thread/resume and thread/start
+/// (with the resumed thread or `startedThreadID`), and turn/start (with
+/// `replyText`). thread/read answers can be held back until `releaseReads()`.
+actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
+    private let threadReadResult: String
+    private let startedThreadID: String
+    private let replyText: String
+    private var holdsReads: Bool
+    private var lines: [String] = []
+    private var heldReadLines: [String] = []
+    private var recordedMethods: [String] = []
+    private var turnCount = 0
+    private var terminated = false
+
+    init(
+        threadReadResult: String,
+        startedThreadID: String = "thread-new",
+        replyText: String,
+        holdsReads: Bool = false
+    ) {
+        self.threadReadResult = threadReadResult
+        self.startedThreadID = startedThreadID
+        self.replyText = replyText
+        self.holdsReads = holdsReads
+    }
+
+    var sentMethods: [String] {
+        recordedMethods
+    }
+
+    var didTerminate: Bool {
+        terminated
+    }
+
+    func releaseReads() {
+        holdsReads = false
+        lines.append(contentsOf: heldReadLines)
+        heldReadLines.removeAll()
+    }
+
+    func send(line: String) async throws {
+        guard let root = try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+              let method = root["method"] as? String
+        else {
+            return
+        }
+        recordedMethods.append(method)
+        guard let id = root["id"] as? Int else {
+            return
+        }
+        let params = root["params"] as? [String: Any]
+        switch method {
+        case "initialize":
+            lines.append(#"{"id":\#(id),"result":{"userAgent":"codex-test"}}"#)
+        case "thread/read":
+            let response = #"{"id":\#(id),"result":\#(threadReadResult)}"#
+            if holdsReads {
+                heldReadLines.append(response)
+            } else {
+                lines.append(response)
+            }
+        case "thread/resume", "thread/start":
+            let threadID = params?["threadId"] as? String ?? startedThreadID
+            lines.append(#"{"id":\#(id),"result":{"thread":{"id":"\#(threadID)"}}}"#)
+        case "turn/start":
+            turnCount += 1
+            let threadID = params?["threadId"] as? String ?? startedThreadID
+            lines.append(#"{"method":"turn/started","params":{"threadId":"\#(threadID)","turn":{"id":"turn-\#(turnCount)","items":[],"status":"inProgress"}}}"#)
+            lines.append(#"{"method":"item/agentMessage/delta","params":{"delta":"\#(replyText)"}}"#)
+            lines.append(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        default:
+            break
+        }
+    }
+
+    func nextLine() async throws -> String? {
+        while lines.isEmpty && !terminated {
+            try? await Task.sleep(for: .milliseconds(5))
+        }
+        guard !terminated else { return nil }
+        return lines.removeFirst()
+    }
+
+    func terminate() async {
+        terminated = true
+    }
+}
+
+/// Like `SleepGate`, but cancellation does not end the wait: models a
+/// timer that fires even though its owner already moved on.
+actor UncancellableGate {
+    private var continuations: [CheckedContinuation<Void, Never>] = []
+    private var releasedCount = 0
+
+    func wait() async {
+        if releasedCount > 0 {
+            releasedCount -= 1
+            return
+        }
+        await withCheckedContinuation { continuation in
+            continuations.append(continuation)
+        }
+    }
+
+    func release() {
+        if continuations.isEmpty {
+            releasedCount += 1
+        } else {
+            continuations.removeFirst().resume()
+        }
     }
 }

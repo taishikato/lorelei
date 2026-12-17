@@ -61,10 +61,10 @@ final class UpdateChecker: ObservableObject {
     private let currentVersion: String
 
     init(
-        fetcher: LatestReleaseFetching = GitHubLatestReleaseFetcher(),
+        fetcher: LatestReleaseFetching? = nil,
         currentVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0"
     ) {
-        self.fetcher = fetcher
+        self.fetcher = fetcher ?? GitHubLatestReleaseFetcher()
         self.currentVersion = currentVersion
     }
 

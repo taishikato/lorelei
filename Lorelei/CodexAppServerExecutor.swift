@@ -12,8 +12,12 @@ enum CodexAppServerApprovalDecision: Equatable, Sendable {
     case cancel
 }
 
+/// Runs one dynamic tool call. `isTurnCurrent` answers whether the turn
+/// that made the call still owns the desktop; the handler asks it again
+/// right before every desktop change, since the call can outlive its turn.
 typealias CodexAppServerDynamicToolHandler = @MainActor (
-    _ request: CodexAppServerDynamicToolCallRequest
+    _ request: CodexAppServerDynamicToolCallRequest,
+    _ isTurnCurrent: @escaping DesktopActionTurnCheck
 ) async -> CodexAppServerDynamicToolCallResult
 
 struct CodexAppServerTraceEvent: Equatable, Sendable {
@@ -41,6 +45,48 @@ struct CodexAppServerTraceEvent: Equatable, Sendable {
 }
 
 typealias CodexAppServerTraceHandler = @Sendable (_ event: CodexAppServerTraceEvent) -> Void
+
+/// How a turn on an explicit thread target ended.
+enum CodexAppServerTurnOutcome: Equatable, Sendable {
+    case finished(WorkspaceCommandResult)
+    /// thread/resume rejected the target's stored thread ID (for example its
+    /// rollout no longer exists). No turn ran; the connection is still good,
+    /// so the caller can start a fresh thread instead.
+    case storedThreadUnavailable(WorkspaceCommandResult)
+
+    var result: WorkspaceCommandResult {
+        switch self {
+        case .finished(let result), .storedThreadUnavailable(let result):
+            return result
+        }
+    }
+}
+
+/// Ties one turn's server callbacks to the caller that started it.
+///
+/// The executor's approval and dynamic-tool handlers are shared by every
+/// turn, so on their own they cannot tell a late request from an abandoned
+/// turn apart from one for the turn the user is looking at. Before the
+/// executor emits progress, surfaces an approval request, or runs a dynamic
+/// tool, it asks `isCurrent` on the main actor. Once that answers false (or
+/// the turn's task is cancelled), progress is dropped, approval requests are
+/// declined without reaching the user, and dynamic tools fail without running.
+nonisolated struct CodexAppServerTurnBinding {
+    let isCurrent: @MainActor () -> Bool
+    let onProgress: @MainActor (CodexAppServerTurnProgress) -> Void
+
+    init(
+        isCurrent: @escaping @MainActor () -> Bool,
+        onProgress: @escaping @MainActor (CodexAppServerTurnProgress) -> Void = { _ in }
+    ) {
+        self.isCurrent = isCurrent
+        self.onProgress = onProgress
+    }
+
+    static var unbound: CodexAppServerTurnBinding {
+        CodexAppServerTurnBinding(isCurrent: { true })
+    }
+}
 
 enum CodexAppServerSessionLifecycleEvent: Sendable {
     case started
@@ -120,11 +166,14 @@ enum CodexAppServerLaunch {
 }
 
 actor CodexAppServerSessionStore {
-    struct LiveSession {
+    struct LiveConnection {
         let transport: CodexAppServerTransporting
-        let threadID: String
-        let cwd: String
         let connectionToken: Int
+    }
+
+    struct LiveThread {
+        let id: String
+        let cwd: String
     }
 
     typealias TraceRecorder = @Sendable (CodexAppServerTraceEvent, CodexAppServerTraceBuffer) -> Void
@@ -133,8 +182,14 @@ actor CodexAppServerSessionStore {
     private let onLifecycleEvent: CodexAppServerSessionLifecycleHandler
     private var currentTransport: CodexAppServerTransporting?
     private var currentConnectionToken = 0
-    private var liveSession: LiveSession?
+    private var liveConnection: LiveConnection?
+    private var liveThread: LiveThread?
     private var nextID = 1
+    /// Requests sent outside an operation (steers, interrupts) whose answer
+    /// a turn's loop reads. Request IDs restart with every connection, so
+    /// these are forgotten with it: an old ID must never claim a new
+    /// connection's answer.
+    private var trackedRequests: [Int: CodexAppServerTrackedRequest] = [:]
 
     init(
         makeTransport: @escaping () async throws -> CodexAppServerTransporting,
@@ -144,35 +199,43 @@ actor CodexAppServerSessionStore {
         self.onLifecycleEvent = onLifecycleEvent
     }
 
-    var hasLiveSession: Bool {
-        liveSession != nil
+    var hasLiveConnection: Bool {
+        liveConnection != nil
     }
 
-    func ensureSession(
-        cwd: String,
-        dynamicTools: [CodexAppServerDynamicToolSpec],
-        developerInstructionsResolver: @Sendable (String) -> String? = { _ in nil },
-        configOverrides: [String: Any],
+    /// Returns the live connection, starting one if there is none.
+    ///
+    /// `adoptConnection` learns the connection's token before anything is
+    /// sent on it, even before its transport exists, and can refuse it.
+    func ensureConnection(
         traceBuffer: CodexAppServerTraceBuffer,
         recordTrace: TraceRecorder,
-        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
-    ) async throws -> LiveSession {
-        if let liveSession, liveSession.cwd == cwd {
-            onTransportReady(liveSession.transport)
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void,
+        adoptConnection: @Sendable (Int) -> Bool = { _ in true }
+    ) async throws -> LiveConnection {
+        if let liveConnection {
+            guard adoptConnection(liveConnection.connectionToken) else {
+                throw CodexAppServerSessionStoreError.sessionInvalidated
+            }
+            onTransportReady(liveConnection.transport)
             onLifecycleEvent(.reused)
-            return liveSession
+            return liveConnection
         }
-
-        let developerInstructions = developerInstructionsResolver(cwd)
 
         if let currentTransport {
             await currentTransport.terminate()
             onLifecycleEvent(.reset)
         }
         currentTransport = nil
-        liveSession = nil
+        liveConnection = nil
+        liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        trackedRequests.removeAll()
+        let connectionToken = currentConnectionToken
+        guard adoptConnection(connectionToken) else {
+            throw CodexAppServerSessionStoreError.sessionInvalidated
+        }
 
         let transport: CodexAppServerTransporting
         do {
@@ -180,10 +243,37 @@ actor CodexAppServerSessionStore {
         } catch {
             throw CodexAppServerSessionStoreError.transportStartFailed(error.localizedDescription)
         }
+        // Invalidated while the transport started (Stop, or a read's
+        // timeout): never adopt it.
+        guard currentConnectionToken == connectionToken else {
+            await transport.terminate()
+            throw CodexAppServerSessionStoreError.sessionInvalidated
+        }
         currentTransport = transport
-        let connectionToken = currentConnectionToken
         onTransportReady(transport)
 
+        do {
+            return try await initialize(
+                transport,
+                connectionToken: connectionToken,
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace
+            )
+        } catch {
+            // Lorelei itself cut the connection while codex started (Stop,
+            // or a read's timeout). Report that, not whatever the dying
+            // process produced, so callers can tell it from a broken codex.
+            try ensureConnectionIsCurrent(connectionToken)
+            throw error
+        }
+    }
+
+    private func initialize(
+        _ transport: CodexAppServerTransporting,
+        connectionToken: Int,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder
+    ) async throws -> LiveConnection {
         let initializeID = takeNextRequestID()
         try await send(
             CodexAppServerProtocol.initializeRequest(id: initializeID),
@@ -206,35 +296,198 @@ actor CodexAppServerSessionStore {
                     recordTrace: recordTrace
                 )
                 try ensureConnectionIsCurrent(connectionToken)
-                let threadStartID = takeNextRequestID()
-                try await send(
-                    CodexAppServerProtocol.threadStartRequest(
-                        id: threadStartID,
-                        cwd: cwd,
-                        dynamicTools: dynamicTools,
-                        developerInstructions: developerInstructions,
-                        configOverrides: configOverrides
-                    ),
-                    to: transport,
-                    traceBuffer: traceBuffer,
-                    recordTrace: recordTrace
-                )
-                try ensureConnectionIsCurrent(connectionToken)
-            case .threadStarted(_, let threadID):
-                let session = LiveSession(
+                let connection = LiveConnection(
                     transport: transport,
-                    threadID: threadID,
-                    cwd: cwd,
                     connectionToken: connectionToken
                 )
-                liveSession = session
+                liveConnection = connection
                 onLifecycleEvent(.started)
-                return session
+                return connection
             case .unsupportedServerRequest(_, let method):
                 throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
             case .error(_, let message):
                 throw CodexAppServerSessionStoreError.serverError(message)
             case .ignored:
+                break
+            default:
+                break
+            }
+        }
+
+        throw CodexAppServerSessionStoreError.closedBeforeInitialize
+    }
+
+    func compatibleThreadID(for cwd: String) -> String? {
+        guard let liveThread, liveThread.cwd == cwd else {
+            return nil
+        }
+        return liveThread.id
+    }
+
+    func selectThread(
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
+        configOverrides: [String: Any],
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder,
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+    ) async throws -> (connection: LiveConnection, threadID: String) {
+        let connection = try await ensureConnection(
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace,
+            onTransportReady: onTransportReady
+        )
+
+        if let liveThread,
+           liveThread.id == target.threadID,
+           liveThread.cwd == target.cwd {
+            return (connection, liveThread.id)
+        }
+
+        let requestID = takeNextRequestID()
+        let request: [String: Any]
+        if let threadID = target.threadID {
+            request = CodexAppServerProtocol.threadResumeRequest(
+                id: requestID,
+                threadID: threadID,
+                cwd: target.cwd,
+                developerInstructions: target.developerInstructions,
+                configOverrides: configOverrides
+            )
+        } else {
+            request = CodexAppServerProtocol.threadStartRequest(
+                id: requestID,
+                cwd: target.cwd,
+                dynamicTools: dynamicTools,
+                developerInstructions: target.developerInstructions,
+                configOverrides: configOverrides
+            )
+        }
+
+        try await send(
+            request,
+            to: connection.transport,
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace
+        )
+        try ensureConnectionIsCurrent(connection.connectionToken)
+
+        while let line = try await connection.transport.nextLine() {
+            try ensureConnectionIsCurrent(connection.connectionToken)
+            let event = try await CodexAppServerProtocol.parseInboundLine(line)
+            recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+            switch event {
+            case .threadStarted(let startedRequestID, let threadID) where startedRequestID == requestID:
+                liveThread = LiveThread(id: threadID, cwd: target.cwd)
+                return (connection, threadID)
+            case .unsupportedServerRequest(_, let method):
+                throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
+            case .error(let errorRequestID, let message) where errorRequestID == requestID:
+                // Only an error answering this very thread/resume says the
+                // stored thread is unusable. An id-less error notification
+                // (for example a transient reconnect) must never cost the
+                // user their stored conversation.
+                if target.threadID != nil {
+                    throw CodexAppServerSessionStoreError.threadResumeRejected(message)
+                }
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .error(nil, let message):
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .ignored:
+                break
+            default:
+                break
+            }
+        }
+
+        throw CodexAppServerSessionStoreError.closedBeforeThreadStart
+    }
+
+    func readConversation(
+        target: CodexAppServerThreadTarget,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder,
+        onTransportReady: @Sendable (CodexAppServerTransporting) -> Void,
+        adoptConnection: @Sendable (Int) -> Bool
+    ) async throws -> [CodexPersistedConversationEntry] {
+        // The connection the read uses, learned before anything is sent on
+        // it - even while codex still starts.
+        let readConnection = CodexAppServerAdoptedConnection()
+        do {
+            let connection = try await ensureConnection(
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace,
+                onTransportReady: onTransportReady,
+                adoptConnection: { token in
+                    guard adoptConnection(token) else {
+                        return false
+                    }
+                    readConnection.token = token
+                    return true
+                }
+            )
+            return try await readConversation(
+                target: target,
+                on: connection,
+                traceBuffer: traceBuffer,
+                recordTrace: recordTrace
+            )
+        } catch {
+            // Lorelei itself cut this connection while the read waited, at
+            // any step from codex's start to the answer (for example Stop).
+            // Report that, not whatever the dying connection produced, so
+            // the caller can tell it from a broken thread.
+            if let token = readConnection.token, currentConnectionToken != token {
+                throw CodexAppServerSessionStoreError.sessionInvalidated
+            }
+            throw error
+        }
+    }
+
+    private func readConversation(
+        target: CodexAppServerThreadTarget,
+        on connection: LiveConnection,
+        traceBuffer: CodexAppServerTraceBuffer,
+        recordTrace: TraceRecorder
+    ) async throws -> [CodexPersistedConversationEntry] {
+        guard let threadID = target.threadID ?? compatibleThreadID(for: target.cwd) else {
+            throw CodexAppServerSessionStoreError.recoverableThreadError(
+                "Codex App Server did not start a thread."
+            )
+        }
+
+        let requestID = takeNextRequestID()
+        try await send(
+            CodexAppServerProtocol.threadReadRequest(id: requestID, threadID: threadID),
+            to: connection.transport,
+            traceBuffer: traceBuffer,
+            recordTrace: recordTrace
+        )
+        try ensureConnectionIsCurrent(connection.connectionToken)
+
+        while let line = try await connection.transport.nextLine() {
+            try ensureConnectionIsCurrent(connection.connectionToken)
+            if let object = try jsonObject(from: line),
+               let id = object["id"] as? Int,
+               id == requestID {
+                let event = try await CodexAppServerProtocol.parseInboundLine(line)
+                recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+                if case .error(_, let message) = event {
+                    throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+                }
+                return try CodexAppServerProtocol.parseThreadReadResponse(object)
+            }
+
+            let event = try await CodexAppServerProtocol.parseInboundLine(line)
+            recordTrace(.inbound(codexAppServerTraceDetail(for: event)), traceBuffer)
+            switch event {
+            case .unsupportedServerRequest(_, let method):
+                throw CodexAppServerSessionStoreError.unsupportedClientMethod(method)
+            case .error(nil, let message):
+                throw CodexAppServerSessionStoreError.recoverableThreadError(message)
+            case .error:
+                // A late answer to another request (for example a repeated
+                // turn/interrupt after Stop) says nothing about this read.
                 break
             default:
                 break
@@ -248,6 +501,21 @@ actor CodexAppServerSessionStore {
         takeNextRequestID()
     }
 
+    func reserveRequestID(tracking kind: CodexAppServerTrackedRequest) -> Int {
+        let requestID = takeNextRequestID()
+        trackedRequests[requestID] = kind
+        return requestID
+    }
+
+    func forgetTrackedRequest(_ requestID: Int) {
+        trackedRequests[requestID] = nil
+    }
+
+    /// The tracked request an answer belongs to, if any; it is answered now.
+    func takeTrackedRequest(_ requestID: Int) -> CodexAppServerTrackedRequest? {
+        trackedRequests.removeValue(forKey: requestID)
+    }
+
     func invalidate() async {
         await invalidateCurrentConnection(onlyIfToken: currentConnectionToken)
     }
@@ -256,6 +524,8 @@ actor CodexAppServerSessionStore {
         await invalidateCurrentConnection(onlyIfToken: connectionToken)
     }
 
+    /// For a turn's timeout. The turn holds the operation gate, so the
+    /// current connection is the turn's.
     func invalidateCurrentConnectionForTimeout() async {
         guard currentTransport != nil else {
             return
@@ -268,18 +538,21 @@ actor CodexAppServerSessionStore {
             return
         }
 
-        let hadConnection = currentTransport != nil || liveSession != nil
-        if let currentTransport {
-            await currentTransport.terminate()
-        }
-
-        guard currentConnectionToken == connectionToken else {
-            return
-        }
+        // Retire the connection before terminating its transport. An
+        // operation that fails because the transport closed then always
+        // sees that Lorelei invalidated it, and nothing reuses the
+        // connection while it shuts down.
+        let transport = currentTransport
+        let hadConnection = transport != nil || liveConnection != nil
         currentTransport = nil
-        liveSession = nil
+        liveConnection = nil
+        liveThread = nil
         currentConnectionToken += 1
         nextID = 1
+        trackedRequests.removeAll()
+        if let transport {
+            await transport.terminate()
+        }
         if hadConnection {
             onLifecycleEvent(.reset)
         }
@@ -306,22 +579,36 @@ actor CodexAppServerSessionStore {
         try await transport.send(line: CodexAppServerProtocol.encodeLine(message))
         recordTrace(.outbound(codexAppServerTraceDetail(forOutboundMessage: message)), traceBuffer)
     }
+
+    private func jsonObject(from line: String) throws -> [String: Any]? {
+        guard let data = line.data(using: .utf8) else {
+            return nil
+        }
+        return try JSONSerialization.jsonObject(with: data) as? [String: Any]
+    }
 }
 
 private enum CodexAppServerSessionStoreError: Error, LocalizedError {
+    case closedBeforeInitialize
     case closedBeforeThreadStart
     case sessionInvalidated
     case serverError(String)
+    case recoverableThreadError(String)
+    case threadResumeRejected(String)
     case transportStartFailed(String)
     case unsupportedClientMethod(String)
 
     var errorDescription: String? {
         switch self {
+        case .closedBeforeInitialize:
+            return "Codex App Server closed before initialize completed."
         case .closedBeforeThreadStart:
             return "Codex App Server did not start a thread."
         case .sessionInvalidated:
             return "Codex App Server session was invalidated."
         case .serverError(let message):
+            return "Codex App Server error: \(message)"
+        case .recoverableThreadError(let message), .threadResumeRejected(let message):
             return "Codex App Server error: \(message)"
         case .transportStartFailed(let message):
             return "Codex App Server failed to start: \(message)"
@@ -332,40 +619,104 @@ private enum CodexAppServerSessionStoreError: Error, LocalizedError {
 }
 
 private struct CodexAppServerTurnAttemptResult {
-    let commandResult: WorkspaceCommandResult
+    let outcome: CodexAppServerTurnOutcome
     let shouldRetryDeadSession: Bool
 
     static func finished(_ commandResult: WorkspaceCommandResult) -> Self {
-        Self(commandResult: commandResult, shouldRetryDeadSession: false)
+        Self(outcome: .finished(commandResult), shouldRetryDeadSession: false)
     }
 
     static func retry(_ commandResult: WorkspaceCommandResult) -> Self {
-        Self(commandResult: commandResult, shouldRetryDeadSession: true)
+        Self(outcome: .finished(commandResult), shouldRetryDeadSession: true)
+    }
+
+    static func storedThreadUnavailable(_ commandResult: WorkspaceCommandResult) -> Self {
+        Self(outcome: .storedThreadUnavailable(commandResult), shouldRetryDeadSession: false)
     }
 }
 
-private actor CodexAppServerSteerRequestTracker {
-    private var requestIDs = Set<Int>()
+nonisolated enum CodexAppServerTrackedRequest: Sendable {
+    case steer
+    /// Stop can send one more than once, and codex may answer a late one
+    /// with an error; that answer is not a reason to drop the connection.
+    case interrupt
+}
 
-    func insert(_ requestID: Int) {
-        requestIDs.insert(requestID)
+/// Serializes turns and conversation reads on the one shared connection.
+///
+/// Waiting is cancellable: a cancelled waiter leaves the queue and gets
+/// `false`. A waiter that is granted the gate at the same moment it is
+/// cancelled still gets `true` and owns the gate, so every caller that gets
+/// `true` must call `release()` exactly once.
+private actor CodexAppServerOperationGate {
+    private var isHeld = false
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
+
+    func acquire() async -> Bool {
+        guard !Task.isCancelled else {
+            return false
+        }
+        if !isHeld {
+            isHeld = true
+            return true
+        }
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Runs on the actor before it suspends, so a cancellation
+                // that already happened is seen here, and a later one finds
+                // this waiter in the queue.
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                waiters.append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { await self.dropWaiter(waiterID) }
+        }
     }
 
-    func remove(_ requestID: Int) {
-        requestIDs.remove(requestID)
+    func release() {
+        guard !waiters.isEmpty else {
+            isHeld = false
+            return
+        }
+        waiters.removeFirst().continuation.resume(returning: true)
     }
 
-    func consume(_ requestID: Int) -> Bool {
-        requestIDs.remove(requestID) != nil
+    private func dropWaiter(_ waiterID: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == waiterID }) else {
+            return
+        }
+        waiters.remove(at: index).continuation.resume(returning: false)
+    }
+}
+
+enum CodexAppServerConversationReadError: Error, LocalizedError, Equatable {
+    case timedOut
+    /// Lorelei itself cut the read's connection, for example because the
+    /// user pressed Stop. The stored conversation is fine; read it again
+    /// later.
+    case interrupted
+
+    var errorDescription: String? {
+        switch self {
+        case .timedOut:
+            return "Codex App Server did not return the conversation in time."
+        case .interrupted:
+            return "The conversation read was interrupted."
+        }
     }
 }
 
 final class CodexAppServerExecutor {
     private let turnTimeoutSeconds: TimeInterval
+    private let conversationReadTimeoutSeconds: TimeInterval
     private let timeoutInterruptGraceSeconds: TimeInterval
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
-    private let steerRequestTracker = CodexAppServerSteerRequestTracker()
+    private let operationGate = CodexAppServerOperationGate()
     private let dynamicToolSpecsResolver: () -> [CodexAppServerDynamicToolSpec]
     private let developerInstructionsResolver: @Sendable (String) -> String?
     private let configOverridesResolver: @Sendable () -> [String: Any]
@@ -373,10 +724,14 @@ final class CodexAppServerExecutor {
     private let traceHandler: CodexAppServerTraceHandler
     private let progressHandler: CodexAppServerTurnProgressHandler
     private let onTransportReady: @Sendable (CodexAppServerTransporting) -> Void
+    /// Called once a conversation read's timeout fired and finished acting,
+    /// whether it cut the read's connection or found the read already over.
+    private let onConversationReadTimeoutActed: @Sendable () async -> Void
     private let approvalHandler: (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
 
     init(
         turnTimeoutSeconds: TimeInterval = 300,
+        conversationReadTimeoutSeconds: TimeInterval = 20,
         timeoutInterruptGraceSeconds: TimeInterval = 5,
         timeoutSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
@@ -387,7 +742,7 @@ final class CodexAppServerExecutor {
         dynamicToolSpecsResolver: @escaping () -> [CodexAppServerDynamicToolSpec] = { [] },
         developerInstructionsResolver: @escaping @Sendable (String) -> String? = { _ in nil },
         configOverridesResolver: @escaping @Sendable () -> [String: Any] = { [:] },
-        dynamicToolHandler: @escaping CodexAppServerDynamicToolHandler = { request in
+        dynamicToolHandler: @escaping CodexAppServerDynamicToolHandler = { request, _ in
             CodexAppServerDynamicToolCallResult(
                 success: false,
                 contentText: "Unsupported dynamic tool: \(request.namespace.map { "\($0)." } ?? "")\(request.tool)"
@@ -397,9 +752,11 @@ final class CodexAppServerExecutor {
         progressHandler: @escaping CodexAppServerTurnProgressHandler = { _ in },
         onTransportReady: @escaping @Sendable (CodexAppServerTransporting) -> Void = { _ in },
         onSessionLifecycleEvent: @escaping CodexAppServerSessionLifecycleHandler = { _ in },
+        onConversationReadTimeoutActed: @escaping @Sendable () async -> Void = {},
         approvalHandler: @escaping (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
     ) {
         self.turnTimeoutSeconds = turnTimeoutSeconds
+        self.conversationReadTimeoutSeconds = conversationReadTimeoutSeconds
         self.timeoutInterruptGraceSeconds = timeoutInterruptGraceSeconds
         self.timeoutSleep = timeoutSleep
         self.sessionStore = CodexAppServerSessionStore(
@@ -413,6 +770,7 @@ final class CodexAppServerExecutor {
         self.traceHandler = traceHandler
         self.progressHandler = progressHandler
         self.onTransportReady = onTransportReady
+        self.onConversationReadTimeoutActed = onConversationReadTimeoutActed
         self.approvalHandler = approvalHandler
     }
 
@@ -430,6 +788,34 @@ final class CodexAppServerExecutor {
         extraInput: [CodexAppServerTurnInputItem] = [],
         removeLocalImageInputsAfterRun: Bool = false
     ) async -> WorkspaceCommandResult {
+        let threadID = await sessionStore.compatibleThreadID(for: cwd)
+        let target = CodexAppServerThreadTarget(
+            threadID: threadID,
+            cwd: cwd,
+            developerInstructions: threadID == nil ? developerInstructionsResolver(cwd) : nil
+        )
+        return await runTurn(
+            prompt: CodexTurnPrompt(userText: prompt),
+            target: target,
+            dynamicTools: dynamicToolSpecsResolver(),
+            sandboxPolicy: sandboxPolicy,
+            turnTimeoutOverrideSeconds: turnTimeoutOverrideSeconds,
+            extraInput: extraInput,
+            removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun
+        ).result
+    }
+
+    func runTurn(
+        prompt: CodexTurnPrompt,
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
+        sandboxPolicy: String? = nil,
+        turnTimeoutOverrideSeconds: TimeInterval? = nil,
+        extraInput: [CodexAppServerTurnInputItem] = [],
+        removeLocalImageInputsAfterRun: Bool = false,
+        binding: CodexAppServerTurnBinding = .unbound,
+        onThreadStarted: @escaping @MainActor (String) -> Void = { _ in }
+    ) async -> CodexAppServerTurnOutcome {
         defer {
             if removeLocalImageInputsAfterRun {
                 for item in extraInput {
@@ -439,37 +825,125 @@ final class CodexAppServerExecutor {
                 }
             }
         }
-        defer {
-            progressHandler(.turnEnded)
-        }
 
+        guard await operationGate.acquire() else {
+            emitProgress(.turnEnded, binding: binding)
+            return .finished(Self.cancelledResult)
+        }
+        if isAbandoned(binding) {
+            await operationGate.release()
+            emitProgress(.turnEnded, binding: binding)
+            return .finished(Self.cancelledResult)
+        }
         let effectiveTurnTimeoutSeconds = turnTimeoutOverrideSeconds ?? turnTimeoutSeconds
-        guard effectiveTurnTimeoutSeconds > 0 else {
-            return WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed)
-        }
-
-        let traceBuffer = CodexAppServerTraceBuffer()
-        var lastFailure: WorkspaceCommandResult?
-
-        for attempt in 0..<2 {
-            let result = await runTurnAttempt(
-                prompt: prompt,
-                cwd: cwd,
-                sandboxPolicy: sandboxPolicy,
-                extraInput: extraInput,
-                turnTimeoutSeconds: effectiveTurnTimeoutSeconds,
-                traceBuffer: traceBuffer,
-                allowDeadSessionRetry: attempt == 0
-            )
-            if result.shouldRetryDeadSession {
-                await sessionStore.invalidate()
-                lastFailure = result.commandResult
-                continue
+        let outcome: CodexAppServerTurnOutcome
+        if effectiveTurnTimeoutSeconds <= 0 {
+            outcome = .finished(WorkspaceCommandResult(summary: "Codex App Server command timed out.", status: .failed))
+        } else {
+            let traceBuffer = CodexAppServerTraceBuffer()
+            var lastFailure: CodexAppServerTurnOutcome?
+            var finished: CodexAppServerTurnOutcome?
+            for attempt in 0..<2 {
+                // A turn abandoned while its first attempt died must not
+                // start a new codex and send its prompt again.
+                if attempt > 0, isAbandoned(binding) {
+                    finished = .finished(Self.cancelledResult)
+                    break
+                }
+                let result = await runTurnAttempt(
+                    prompt: prompt,
+                    target: target,
+                    dynamicTools: dynamicTools,
+                    sandboxPolicy: sandboxPolicy,
+                    extraInput: extraInput,
+                    turnTimeoutSeconds: effectiveTurnTimeoutSeconds,
+                    traceBuffer: traceBuffer,
+                    allowDeadSessionRetry: attempt == 0,
+                    onThreadStarted: onThreadStarted,
+                    binding: binding
+                )
+                if result.shouldRetryDeadSession {
+                    await sessionStore.invalidate()
+                    lastFailure = result.outcome
+                    continue
+                }
+                finished = result.outcome
+                break
             }
-            return result.commandResult
+            outcome = finished
+                ?? lastFailure
+                ?? .finished(WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed))
         }
+        emitProgress(.turnEnded, binding: binding)
+        await operationGate.release()
+        return outcome
+    }
 
-        return lastFailure ?? WorkspaceCommandResult(summary: "Codex App Server failed.", status: .failed)
+    /// Reads a stored thread's conversation.
+    ///
+    /// Bounded by `conversationReadTimeoutSeconds`: a codex that is alive but
+    /// silent would otherwise hold the operation gate, and with it every later
+    /// turn, forever. On timeout the read's own connection is invalidated,
+    /// which ends the pending read; a connection still starting is refused
+    /// once its transport exists. A timeout that fires after the read ended
+    /// does nothing.
+    func loadConversation(
+        target: CodexAppServerThreadTarget
+    ) async throws -> [CodexPersistedConversationEntry] {
+        guard await operationGate.acquire() else {
+            throw CancellationError()
+        }
+        if Task.isCancelled {
+            await operationGate.release()
+            throw CancellationError()
+        }
+        let deadline = CodexAppServerReadDeadline()
+        let timeoutTask = Task { [
+            conversationReadTimeoutSeconds,
+            timeoutSleep,
+            deadline,
+            sessionStore,
+            onConversationReadTimeoutActed
+        ] in
+            do {
+                try await timeoutSleep(conversationReadTimeoutSeconds)
+            } catch {
+                return
+            }
+            if let connectionToken = deadline.expire() {
+                await sessionStore.invalidate(onlyIfToken: connectionToken)
+            }
+            await onConversationReadTimeoutActed()
+        }
+        defer { timeoutTask.cancel() }
+        let traceBuffer = CodexAppServerTraceBuffer()
+        do {
+            let conversation = try await sessionStore.readConversation(
+                target: target,
+                traceBuffer: traceBuffer,
+                recordTrace: { [traceHandler] event, traceBuffer in
+                    traceBuffer.record(event)
+                    traceHandler(event)
+                },
+                onTransportReady: onTransportReady,
+                adoptConnection: { deadline.adopt($0) }
+            )
+            deadline.finish()
+            timeoutTask.cancel()
+            await operationGate.release()
+            return conversation
+        } catch {
+            deadline.finish()
+            timeoutTask.cancel()
+            await operationGate.release()
+            if deadline.didExpire {
+                throw CodexAppServerConversationReadError.timedOut
+            }
+            if case .sessionInvalidated? = error as? CodexAppServerSessionStoreError {
+                throw CodexAppServerConversationReadError.interrupted
+            }
+            throw error
+        }
     }
 
     func runDesktopAction(
@@ -489,13 +963,18 @@ final class CodexAppServerExecutor {
     }
 
     func reserveSteerRequestID() async -> Int {
-        let requestID = await sessionStore.nextRequestID()
-        await steerRequestTracker.insert(requestID)
-        return requestID
+        await sessionStore.reserveRequestID(tracking: .steer)
     }
 
-    func reserveRequestID() async -> Int {
-        await sessionStore.nextRequestID()
+    /// For a reserved steer that is never sent.
+    func forgetSteerRequestID(_ requestID: Int) async {
+        await sessionStore.forgetTrackedRequest(requestID)
+    }
+
+    /// A request ID for turn/interrupt. An error answering it is ignored
+    /// instead of ending the session.
+    func reserveInterruptRequestID() async -> Int {
+        await sessionStore.reserveRequestID(tracking: .interrupt)
     }
 
     func sendSteerRequest(
@@ -517,7 +996,7 @@ final class CodexAppServerExecutor {
                 traceBuffer: CodexAppServerTraceBuffer()
             )
         } catch {
-            await steerRequestTracker.remove(requestID)
+            await sessionStore.forgetTrackedRequest(requestID)
             throw error
         }
     }
@@ -540,13 +1019,16 @@ final class CodexAppServerExecutor {
     }
 
     private func runTurnAttempt(
-        prompt: String,
-        cwd: String,
+        prompt: CodexTurnPrompt,
+        target: CodexAppServerThreadTarget,
+        dynamicTools: [CodexAppServerDynamicToolSpec],
         sandboxPolicy: String?,
         extraInput: [CodexAppServerTurnInputItem],
         turnTimeoutSeconds: TimeInterval,
         traceBuffer: CodexAppServerTraceBuffer,
-        allowDeadSessionRetry: Bool
+        allowDeadSessionRetry: Bool,
+        onThreadStarted: @escaping @MainActor (String) -> Void,
+        binding: CodexAppServerTurnBinding
     ) async -> CodexAppServerTurnAttemptResult {
         let timeoutState = CodexAppServerTimeoutState()
         let timeoutTask = Task { [
@@ -600,10 +1082,9 @@ final class CodexAppServerExecutor {
         var didReceiveTurnEvent = false
 
         do {
-            let session = try await sessionStore.ensureSession(
-                cwd: cwd,
-                dynamicTools: dynamicToolSpecsResolver(),
-                developerInstructionsResolver: developerInstructionsResolver,
+            let (connection, threadID) = try await sessionStore.selectThread(
+                target: target,
+                dynamicTools: dynamicTools,
                 configOverrides: configOverridesResolver(),
                 traceBuffer: traceBuffer,
                 recordTrace: { [traceHandler] event, traceBuffer in
@@ -612,28 +1093,38 @@ final class CodexAppServerExecutor {
                 },
                 onTransportReady: onTransportReady
             )
+            onThreadStarted(threadID)
 
             if await timeoutState.didTimeOut {
-                await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
+            }
+
+            // Abandoned while its thread was selected: the prompt must
+            // never reach the thread. The connection is healthy and stays.
+            // The request ID is reserved first so that nothing suspends
+            // between this check and the send.
+            let turnStartRequestID = await sessionStore.nextRequestID()
+            if isAbandoned(binding) {
+                return .finished(Self.cancelledResult)
             }
 
             do {
                 try await send(
                     CodexAppServerProtocol.turnStartRequest(
-                        id: await sessionStore.nextRequestID(),
-                        threadID: session.threadID,
+                        id: turnStartRequestID,
+                        threadID: threadID,
                         prompt: prompt,
-                        cwd: cwd,
+                        cwd: target.cwd,
                         sandboxPolicy: sandboxPolicy,
                         extraInput: extraInput
                     ),
-                    to: session.transport,
+                    to: connection.transport,
                     traceBuffer: traceBuffer
                 )
             } catch {
                 if await timeoutState.didTimeOut {
-                    await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                    await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                     return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
                 }
                 await sessionStore.invalidate()
@@ -656,7 +1147,7 @@ final class CodexAppServerExecutor {
             var finalText = ""
             var pendingToolFailure: String?
 
-            while let line = try await session.transport.nextLine() {
+            while let line = try await connection.transport.nextLine() {
                 let event = try CodexAppServerProtocol.parseInboundLine(line)
                 didReceiveTurnEvent = true
                 recordTrace(.inbound(codexAppServerTraceDetail(for: event)), to: traceBuffer)
@@ -665,43 +1156,67 @@ final class CodexAppServerExecutor {
                     await timeoutState.setActiveTurn(
                         threadID: threadID,
                         turnID: turnID,
-                        transport: session.transport,
-                        connectionToken: session.connectionToken
+                        transport: connection.transport,
+                        connectionToken: connection.connectionToken
                     )
-                    progressHandler(.turnStarted(threadID: threadID, turnID: turnID))
+                    emitProgress(.turnStarted(threadID: threadID, turnID: turnID), binding: binding)
                 case .agentMessageDelta(let delta):
-                    progressHandler(.agentMessageDelta(delta))
+                    emitProgress(.agentMessageDelta(delta), binding: binding)
                     finalText += delta
                 case .toolCallCompleted(let status, let failureMessage, let name):
-                    progressHandler(.toolCallCompleted(name: name ?? "tool", success: status != "failed"))
+                    emitProgress(.toolCallCompleted(name: name ?? "tool", success: status != "failed"), binding: binding)
                     if status == "failed" {
                         pendingToolFailure = failureMessage ?? "Codex App Server tool call failed."
                     } else {
                         pendingToolFailure = nil
                     }
                 case .approvalRequest(let request):
-                    let decision = await approvalHandler(request)
+                    // A request that arrives after the turn was abandoned
+                    // (session switch, new turn, stop) is declined here and
+                    // never reaches the user.
+                    let decision: CodexAppServerApprovalDecision
+                    if isAbandoned(binding) {
+                        recordTrace(.inbound("approvalDeclinedForAbandonedTurn#\(request.requestID)"), to: traceBuffer)
+                        decision = .cancel
+                    } else {
+                        decision = await approvalHandler(request)
+                    }
                     let payload = decision == .accept ? request.acceptPayload : request.declinePayload
                     try await send(
                         CodexAppServerProtocol.approvalResponse(id: request.requestID, payload: payload),
-                        to: session.transport,
+                        to: connection.transport,
                         traceBuffer: traceBuffer
                     )
                 case .dynamicToolCall(let request):
                     recordTrace(.dynamicToolStarted(request.traceIdentifier), to: traceBuffer)
-                    progressHandler(.toolCallStarted(name: request.displayName))
-                    let result = await dynamicToolHandler(request)
+                    let result: CodexAppServerDynamicToolCallResult
+                    if isAbandoned(binding) {
+                        // Never drive the desktop for a turn the user has
+                        // already left.
+                        result = CodexAppServerDynamicToolCallResult(
+                            success: false,
+                            contentText: Self.abandonedTurnToolResultText
+                        )
+                    } else {
+                        emitProgress(.toolCallStarted(name: request.displayName), binding: binding)
+                        // Asked from inside the handler, which runs in this
+                        // turn's task, so it sees this turn's cancellation.
+                        result = await dynamicToolHandler(request) { [weak self] in
+                            guard let self else { return false }
+                            return !self.isAbandoned(binding)
+                        }
+                    }
                     recordTrace(
                         .dynamicToolCompleted("\(request.traceIdentifier):success=\(result.success)"),
                         to: traceBuffer
                     )
-                    progressHandler(.toolCallCompleted(name: request.displayName, success: result.success))
+                    emitProgress(.toolCallCompleted(name: request.displayName, success: result.success), binding: binding)
                     try await send(
                         CodexAppServerProtocol.dynamicToolCallResponse(
                             id: request.requestID,
                             result: result
                         ),
-                        to: session.transport,
+                        to: connection.transport,
                         traceBuffer: traceBuffer
                     )
                 case .unsupportedServerRequest(_, let method):
@@ -736,9 +1251,16 @@ final class CodexAppServerExecutor {
                         )
                     )
                 case .error(let requestID?, let message):
-                    if await steerRequestTracker.consume(requestID) {
-                        progressHandler(.steerFailed(requestID: requestID, message: message))
+                    switch await sessionStore.takeTrackedRequest(requestID) {
+                    case .steer:
+                        emitProgress(.steerFailed(requestID: requestID, message: message), binding: binding)
                         continue
+                    case .interrupt:
+                        // For example a repeated Stop's interrupt reaching
+                        // a turn that is already ending.
+                        continue
+                    case nil:
+                        break
                     }
                     await sessionStore.invalidate()
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
@@ -747,20 +1269,20 @@ final class CodexAppServerExecutor {
                     return .finished(WorkspaceCommandResult(summary: "Codex App Server error: \(message)", status: .failed))
                 case .threadWaitingOnApproval(let waitingOnApproval):
                     isWaitingOnApproval = waitingOnApproval
-                case .response, .threadStarted, .ignored:
+                case .response(let requestID):
+                    _ = await sessionStore.takeTrackedRequest(requestID)
+                case .threadStarted, .ignored:
                     break
                 }
 
                 if Task.isCancelled {
-                    await sessionStore.invalidate(onlyIfToken: session.connectionToken)
-                    return .finished(
-                        WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
-                    )
+                    await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
+                    return .finished(Self.cancelledResult)
                 }
             }
 
             if await timeoutState.didTimeOut {
-                await sessionStore.invalidate(onlyIfToken: session.connectionToken)
+                await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
             await sessionStore.invalidate()
@@ -782,10 +1304,17 @@ final class CodexAppServerExecutor {
             if await timeoutState.didTimeOut {
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
-            await sessionStore.invalidate()
             if let sessionStoreError = error as? CodexAppServerSessionStoreError {
+                if case .threadResumeRejected = sessionStoreError {
+                    return .storedThreadUnavailable(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
+                }
+                if case .recoverableThreadError = sessionStoreError {
+                    return .finished(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
+                }
+                await sessionStore.invalidate()
                 return .finished(sessionStoreFailureResult(for: sessionStoreError, traceBuffer: traceBuffer))
             }
+            await sessionStore.invalidate()
             if !didReceiveTurnEvent, allowDeadSessionRetry {
                 return .retry(
                     WorkspaceCommandResult(
@@ -808,7 +1337,8 @@ final class CodexAppServerExecutor {
         switch error {
         case .transportStartFailed:
             suffix = traceBuffer.diagnosticSuffix()
-        case .closedBeforeThreadStart, .sessionInvalidated, .serverError, .unsupportedClientMethod:
+        case .closedBeforeInitialize, .closedBeforeThreadStart, .sessionInvalidated, .serverError,
+             .recoverableThreadError, .threadResumeRejected, .unsupportedClientMethod:
             suffix = ""
         }
 
@@ -843,6 +1373,26 @@ final class CodexAppServerExecutor {
             summary: "Codex App Server command timed out." + traceBuffer.diagnosticSuffix(),
             status: .failed
         )
+    }
+
+    private static let cancelledResult = WorkspaceCommandResult(
+        summary: "Codex App Server command cancelled.",
+        status: .cancelled
+    )
+
+    static let abandonedTurnToolResultText =
+        "Lorelei did not run this tool: the turn was stopped or replaced before the call arrived."
+
+    private func isAbandoned(_ binding: CodexAppServerTurnBinding) -> Bool {
+        Task.isCancelled || !binding.isCurrent()
+    }
+
+    private func emitProgress(_ event: CodexAppServerTurnProgress, binding: CodexAppServerTurnBinding) {
+        guard binding.isCurrent() else {
+            return
+        }
+        binding.onProgress(event)
+        progressHandler(event)
     }
 
     private func recordTrace(
@@ -905,6 +1455,71 @@ nonisolated private func codexAppServerTraceDetail(forOutboundMessage message: [
 private extension CodexAppServerDynamicToolCallRequest {
     var displayName: String {
         "\(namespace.map { "\($0)." } ?? "")\(tool)"
+    }
+}
+
+/// Remembers the connection an operation adopted.
+nonisolated private final class CodexAppServerAdoptedConnection: @unchecked Sendable {
+    private let lock = NSLock()
+    private var adoptedToken: Int?
+
+    var token: Int? {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return adoptedToken
+        }
+        set {
+            lock.lock()
+            adoptedToken = newValue
+            lock.unlock()
+        }
+    }
+}
+
+/// Shares a conversation read's connection with the read's timeout.
+nonisolated private final class CodexAppServerReadDeadline: @unchecked Sendable {
+    private let lock = NSLock()
+    private var connectionToken: Int?
+    private var expired = false
+    private var finished = false
+
+    var didExpire: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return expired
+    }
+
+    /// The read is about to use this connection. False once the deadline
+    /// passed: the read must stop instead.
+    func adopt(_ token: Int) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !expired else {
+            return false
+        }
+        connectionToken = token
+        return true
+    }
+
+    /// The read returned or threw; a later timeout changes nothing.
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        finished = true
+    }
+
+    /// The timeout fired. Returns the read's connection to invalidate: nil
+    /// when the read already ended, or when it has no connection yet (it
+    /// then refuses the one it was about to adopt).
+    func expire() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !finished else {
+            return nil
+        }
+        expired = true
+        return connectionToken
     }
 }
 
