@@ -514,17 +514,38 @@ private actor CodexAppServerSteerRequestTracker {
     }
 }
 
+/// Serializes turns and conversation reads on the one shared connection.
+///
+/// Waiting is cancellable: a cancelled waiter leaves the queue and gets
+/// `false`. A waiter that is granted the gate at the same moment it is
+/// cancelled still gets `true` and owns the gate, so every caller that gets
+/// `true` must call `release()` exactly once.
 private actor CodexAppServerOperationGate {
     private var isHeld = false
-    private var waiters: [CheckedContinuation<Void, Never>] = []
+    private var waiters: [(id: UUID, continuation: CheckedContinuation<Bool, Never>)] = []
 
-    func acquire() async {
+    func acquire() async -> Bool {
+        guard !Task.isCancelled else {
+            return false
+        }
         if !isHeld {
             isHeld = true
-            return
+            return true
         }
-        await withCheckedContinuation { continuation in
-            waiters.append(continuation)
+        let waiterID = UUID()
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                // Runs on the actor before it suspends, so a cancellation
+                // that already happened is seen here, and a later one finds
+                // this waiter in the queue.
+                guard !Task.isCancelled else {
+                    continuation.resume(returning: false)
+                    return
+                }
+                waiters.append((waiterID, continuation))
+            }
+        } onCancel: {
+            Task { await self.dropWaiter(waiterID) }
         }
     }
 
@@ -533,12 +554,28 @@ private actor CodexAppServerOperationGate {
             isHeld = false
             return
         }
-        waiters.removeFirst().resume()
+        waiters.removeFirst().continuation.resume(returning: true)
+    }
+
+    private func dropWaiter(_ waiterID: UUID) {
+        guard let index = waiters.firstIndex(where: { $0.id == waiterID }) else {
+            return
+        }
+        waiters.remove(at: index).continuation.resume(returning: false)
+    }
+}
+
+private enum CodexAppServerConversationReadError: Error, LocalizedError {
+    case timedOut
+
+    var errorDescription: String? {
+        "Codex App Server did not return the conversation in time."
     }
 }
 
 final class CodexAppServerExecutor {
     private let turnTimeoutSeconds: TimeInterval
+    private let conversationReadTimeoutSeconds: TimeInterval
     private let timeoutInterruptGraceSeconds: TimeInterval
     private let timeoutSleep: @Sendable (TimeInterval) async throws -> Void
     private let sessionStore: CodexAppServerSessionStore
@@ -555,6 +592,7 @@ final class CodexAppServerExecutor {
 
     init(
         turnTimeoutSeconds: TimeInterval = 300,
+        conversationReadTimeoutSeconds: TimeInterval = 20,
         timeoutInterruptGraceSeconds: TimeInterval = 5,
         timeoutSleep: @escaping @Sendable (TimeInterval) async throws -> Void = { seconds in
             try await Task.sleep(for: .seconds(seconds))
@@ -578,6 +616,7 @@ final class CodexAppServerExecutor {
         approvalHandler: @escaping (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
     ) {
         self.turnTimeoutSeconds = turnTimeoutSeconds
+        self.conversationReadTimeoutSeconds = conversationReadTimeoutSeconds
         self.timeoutInterruptGraceSeconds = timeoutInterruptGraceSeconds
         self.timeoutSleep = timeoutSleep
         self.sessionStore = CodexAppServerSessionStore(
@@ -646,7 +685,10 @@ final class CodexAppServerExecutor {
             }
         }
 
-        await operationGate.acquire()
+        guard await operationGate.acquire() else {
+            emitProgress(.turnEnded, binding: binding)
+            return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
+        }
         if Task.isCancelled {
             await operationGate.release()
             emitProgress(.turnEnded, binding: binding)
@@ -690,14 +732,38 @@ final class CodexAppServerExecutor {
         return commandResult
     }
 
+    /// Reads a stored thread's conversation.
+    ///
+    /// Bounded by `conversationReadTimeoutSeconds`: a codex that is alive but
+    /// silent would otherwise hold the operation gate, and with it every later
+    /// turn, forever. On timeout the connection is invalidated, which ends the
+    /// pending read.
     func loadConversation(
         target: CodexAppServerThreadTarget
     ) async throws -> [CodexPersistedConversationEntry] {
-        await operationGate.acquire()
+        guard await operationGate.acquire() else {
+            throw CancellationError()
+        }
         if Task.isCancelled {
             await operationGate.release()
             throw CancellationError()
         }
+        let timeoutState = CodexAppServerTimeoutState()
+        let timeoutTask = Task { [
+            conversationReadTimeoutSeconds,
+            timeoutSleep,
+            timeoutState,
+            sessionStore
+        ] in
+            do {
+                try await timeoutSleep(conversationReadTimeoutSeconds)
+            } catch {
+                return
+            }
+            await timeoutState.markTimedOut()
+            await sessionStore.invalidateCurrentConnectionForTimeout()
+        }
+        defer { timeoutTask.cancel() }
         let traceBuffer = CodexAppServerTraceBuffer()
         do {
             let conversation = try await sessionStore.readConversation(
@@ -709,10 +775,15 @@ final class CodexAppServerExecutor {
                 },
                 onTransportReady: onTransportReady
             )
+            timeoutTask.cancel()
             await operationGate.release()
             return conversation
         } catch {
+            timeoutTask.cancel()
             await operationGate.release()
+            if await timeoutState.didTimeOut {
+                throw CodexAppServerConversationReadError.timedOut
+            }
             throw error
         }
     }

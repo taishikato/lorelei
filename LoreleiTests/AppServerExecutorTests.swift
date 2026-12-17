@@ -1102,6 +1102,94 @@ struct AppServerExecutorTests {
         #expect((toolResponse["result"] as? [String: Any])?["success"] as? Bool == false)
     }
 
+    @Test func turnWaitingForTheGateCanBeCancelled() async throws {
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#
+        ])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { transport },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil)
+
+        let holder = Task { @MainActor in
+            await executor.runTurn(prompt: "holds the gate", target: target, dynamicTools: [])
+        }
+        func turnStartCount() async -> Int {
+            await transport.sentLines.filter { $0.contains(#""method":"turn\/start""#) }.count
+        }
+        for _ in 0..<200 where await turnStartCount() == 0 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let waiter = Task { @MainActor in
+            await executor.runTurn(prompt: "waits for the gate", target: target, dynamicTools: [])
+        }
+        try await Task.sleep(for: .milliseconds(50))
+        waiter.cancel()
+        let waiterResult = await waiter.value
+
+        #expect(waiterResult.status == .cancelled)
+        #expect(await turnStartCount() == 1)
+
+        // The holder still owns the gate and finishes normally; the gate is
+        // then free for the next turn.
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        #expect(await holder.value.status == .succeeded)
+        await transport.enqueue(#"{"id":4,"result":{"thread":{"id":"thread-2"}}}"#)
+        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+        let next = await executor.runTurn(prompt: "next", target: target, dynamicTools: [])
+        #expect(next.status == .succeeded)
+    }
+
+    @Test func silentConversationReadTimesOutAndReleasesTheGate() async throws {
+        let silent = HangingAfterLinesCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#
+        ])
+        let fresh = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-stored"}}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [silent, fresh])
+        let readTimeout = SleepGate()
+        let armedTimeouts = ArmedTimeoutSecondsBox()
+        let executor = CodexAppServerExecutor(
+            conversationReadTimeoutSeconds: 7,
+            timeoutSleep: { seconds in
+                await armedTimeouts.recordFirst(seconds)
+                if seconds == 7 {
+                    try await readTimeout.wait()
+                } else {
+                    try await Task.sleep(for: .seconds(seconds))
+                }
+            },
+            makeTransport: { try await factory.next() },
+            approvalHandler: { _ in .cancel }
+        )
+        let target = CodexAppServerThreadTarget(threadID: "thread-stored", cwd: "/Users/example", developerInstructions: nil)
+
+        let read = Task { @MainActor in
+            try await executor.loadConversation(target: target)
+        }
+        let queuedTurn = Task { @MainActor in
+            await executor.runTurn(prompt: "after the read", target: target, dynamicTools: [])
+        }
+        for _ in 0..<200 where !((try? await silent.sentJSONMessages()) ?? []).contains(where: { $0["method"] as? String == "thread/read" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        await readTimeout.release()
+
+        await #expect(throws: (any Error).self) {
+            try await read.value
+        }
+        #expect(await armedTimeouts.value == 7)
+        #expect(await silent.didTerminate)
+        let turnResult = await queuedTurn.value
+        #expect(turnResult.status == .succeeded)
+        #expect(await factory.callCount == 2)
+    }
+
     @Test func conversationReadDoesNotSilenceTheNextTurnsProgress() async throws {
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,

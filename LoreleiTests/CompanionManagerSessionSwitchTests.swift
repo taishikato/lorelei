@@ -145,6 +145,58 @@ struct CompanionManagerSessionSwitchTests {
         #expect(agentStore.selectedSession?.threadID == "thread-b")
     }
 
+    /// A codex that accepts the conversation read but never answers must not
+    /// hold every later turn hostage: Stop ends the waiting turn and frees
+    /// the connection, and the next turn runs.
+    @Test func stopReleasesATurnWaitingOnASilentRestore() async throws {
+        let suiteName = "CompanionManagerSessionSwitchSilentRestore"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let silentTransport = HangingAfterLinesCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#
+        ])
+        let freshTransport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-old"}}}"#,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Back."}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [silentTransport, freshTransport])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { try await factory.next() },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.restoreSelectedConversation()
+        manager.handleFinalTranscriptForTesting("what did you do")
+        for _ in 0..<200 where !(((try? await silentTransport.sentJSONMessages()) ?? []).contains { $0["method"] as? String == "thread/read" }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.canStopCurrentRun)
+
+        manager.stopCurrentRun()
+        for _ in 0..<200 where manager.canStopCurrentRun {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!manager.canStopCurrentRun)
+        #expect(manager.runStatus == .finished(success: false))
+        #expect(await silentTransport.didTerminate)
+
+        manager.handleFinalTranscriptForTesting("what now")
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(manager.conversationLog.last?.text == "Back.")
+        #expect(await freshTransport.sentMethods == ["initialize", "initialized", "thread/resume", "turn/start"])
+    }
+
     private func sentMethods(_ transport: BlockingCodexAppServerTransport) async -> [String] {
         await transport.sentLines.compactMap { line in
             guard let root = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {
