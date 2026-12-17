@@ -902,13 +902,6 @@ final class CompanionManager: ObservableObject {
             defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
             voiceState = .processing
 
-            if let pendingRestore {
-                await pendingRestore.value
-                guard !Task.isCancelled, isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
-                    return
-                }
-            }
-
             if case let .unsupported(message) = action {
                 finishRun(
                     with: WorkspaceCommandResult(summary: message, status: .failed),
@@ -919,6 +912,15 @@ final class CompanionManager: ObservableObject {
             }
 
             beginRunStatus(taskID: taskID, selectionToken: selectionToken)
+
+            // The selection's conversation restore runs first (see
+            // selectionRestoreTask); the run already shows as working.
+            if let pendingRestore {
+                await pendingRestore.value
+                guard !Task.isCancelled, isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
+                    return
+                }
+            }
 
             switch action {
             case .codexReadOnly(let prompt):

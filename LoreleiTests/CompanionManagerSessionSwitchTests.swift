@@ -43,6 +43,11 @@ struct CompanionManagerSessionSwitchTests {
         }
         manager.handleFinalTranscriptForTesting("what did you just do")
         #expect(manager.conversationLog.map(\.text) == ["what did you just do"])
+        for _ in 0..<200 where manager.runStatus != .working("Thinking…") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        // Waiting for the restore already shows the run as working.
+        #expect(manager.runStatus == .working("Thinking…"))
 
         await transport.enqueue(#"{"id":1,"result":{"userAgent":"codex-test"}}"#)
         await transport.enqueue(Self.restoredHistoryLine)
