@@ -67,11 +67,15 @@ nonisolated struct AgentProjectPersistence {
     var dataIfExists: (URL) throws -> Data?
     var persistAtomically: (Data, URL) throws -> Void
     var preserveCorruptOriginal: (URL) throws -> Void
+    /// Keeps the file's bytes as loaded beside it, before Lorelei first
+    /// replaces a snapshot it had to repair on load.
+    var preserveOriginalBeforeRepair: (Data, URL) throws -> Void
 
     static let live = AgentProjectPersistence(
         dataIfExists: liveDataIfExists,
         persistAtomically: livePersistAtomically,
-        preserveCorruptOriginal: livePreserveCorruptOriginal
+        preserveCorruptOriginal: livePreserveCorruptOriginal,
+        preserveOriginalBeforeRepair: livePreserveOriginalBeforeRepair
     )
 
     static func memory() -> AgentProjectPersistence {
@@ -79,7 +83,8 @@ nonisolated struct AgentProjectPersistence {
         return AgentProjectPersistence(
             dataIfExists: { _ in box.data },
             persistAtomically: { data, _ in box.data = data },
-            preserveCorruptOriginal: { _ in }
+            preserveCorruptOriginal: { _ in },
+            preserveOriginalBeforeRepair: { _, _ in }
         )
     }
 
@@ -105,16 +110,26 @@ nonisolated struct AgentProjectPersistence {
     }
 
     private static func livePreserveCorruptOriginal(_ url: URL) throws {
-        let timestamp = ISO8601DateFormatter().string(from: Date())
-            .replacingOccurrences(of: ":", with: "-")
-        let corruptURL = url.deletingLastPathComponent()
-            .appending(path: "\(url.lastPathComponent).corrupt-\(timestamp)-\(UUID().uuidString)")
+        let corruptURL = siblingURL(of: url, label: "corrupt")
         do {
             try FileManager.default.moveItem(at: url, to: corruptURL)
         } catch {
             let original = try Data(contentsOf: url)
             try original.write(to: corruptURL, options: .atomic)
         }
+    }
+
+    /// A copy, not a move: agents.json stays in place until the repaired
+    /// snapshot replaces it.
+    private static func livePreserveOriginalBeforeRepair(_ original: Data, _ url: URL) throws {
+        try original.write(to: siblingURL(of: url, label: "premerge"), options: .atomic)
+    }
+
+    private static func siblingURL(of url: URL, label: String) -> URL {
+        let timestamp = ISO8601DateFormatter().string(from: Date())
+            .replacingOccurrences(of: ":", with: "-")
+        return url.deletingLastPathComponent()
+            .appending(path: "\(url.lastPathComponent).\(label)-\(timestamp)-\(UUID().uuidString)")
     }
 }
 
@@ -127,6 +142,9 @@ final class AgentProjectStore: ObservableObject {
     private let persistence: AgentProjectPersistence
     private let encoder: JSONEncoder
     private let decoder: JSONDecoder
+    /// The file as loaded, when loading had to merge duplicate projects.
+    /// Backed up before the first write replaces it.
+    private var originalBeforeRepair: Data?
 
     var selectedAgentID: UUID {
         snapshot.selectedAgentID
@@ -479,9 +497,12 @@ final class AgentProjectStore: ObservableObject {
                     decoded.projects[index].directoryPath
                 )
             }
-            decoded = Self.mergingProjectsWithSameDirectory(decoded)
-            try Self.validate(decoded)
-            return decoded
+            let merge = Self.mergingProjectsWithSameDirectory(decoded)
+            try Self.validate(merge.snapshot)
+            if merge.didMerge {
+                originalBeforeRepair = data
+            }
+            return merge.snapshot
         } catch {
             do {
                 try persistence.preserveCorruptOriginal(storageURL)
@@ -520,6 +541,16 @@ final class AgentProjectStore: ObservableObject {
             data = try encoder.encode(snapshot)
         } catch {
             throw AgentProjectStoreError.writeFailed
+        }
+
+        if let originalBeforeRepair {
+            // Never replace a file Lorelei repaired without keeping it.
+            do {
+                try persistence.preserveOriginalBeforeRepair(originalBeforeRepair, storageURL)
+            } catch {
+                throw AgentProjectStoreError.writeFailed
+            }
+            self.originalBeforeRepair = nil
         }
 
         do {
@@ -684,7 +715,9 @@ final class AgentProjectStore: ObservableObject {
     /// sessions of the dropped projects move to it. Where an agent then has
     /// two sessions for the survivor, the one that has a thread is kept,
     /// then the most recently used one, then the earlier one in the file.
-    private static func mergingProjectsWithSameDirectory(_ snapshot: AgentProjectSnapshot) -> AgentProjectSnapshot {
+    private static func mergingProjectsWithSameDirectory(
+        _ snapshot: AgentProjectSnapshot
+    ) -> (snapshot: AgentProjectSnapshot, didMerge: Bool) {
         var projectsByPath: [String: [ProjectRecord]] = [:]
         for project in snapshot.projects {
             projectsByPath[project.directoryPath, default: []].append(project)
@@ -697,7 +730,10 @@ final class AgentProjectStore: ObservableObject {
             }
         }
         guard !survivorIDs.isEmpty else {
-            return snapshot
+            return (snapshot, false)
+        }
+        for (droppedID, survivorID) in survivorIDs {
+            LoreleiDiagLog.log("agents: merged duplicate project \(droppedID) into project \(survivorID)")
         }
 
         var merged = snapshot
@@ -726,17 +762,28 @@ final class AgentProjectStore: ObservableObject {
             }
             return candidate.lastUsedAt > kept.lastUsedAt
         }
+        func pairKey(_ session: ProjectSessionRecord) -> String {
+            "\(session.agentID.uuidString)|\(session.projectID?.uuidString ?? "")"
+        }
         var keptByPair: [String: ProjectSessionRecord] = [:]
         for session in remapped {
-            let pair = "\(session.agentID.uuidString)|\(session.projectID?.uuidString ?? "")"
+            let pair = pairKey(session)
             if let kept = keptByPair[pair], !isPreferred(session, over: kept) {
                 continue
             }
             keptByPair[pair] = session
         }
         let keptIDs = Set(keptByPair.values.map(\.id))
+        for session in remapped where !keptIDs.contains(session.id) {
+            let kept = keptByPair[pairKey(session)]
+            // IDs only: the thread ID is what recovers the conversation.
+            LoreleiDiagLog.log(
+                "agents: dropped duplicate session \(session.id) thread \(session.threadID ?? "none")"
+                    + " in favor of session \(kept?.id.uuidString ?? "none")"
+            )
+        }
         merged.sessions = remapped.filter { keptIDs.contains($0.id) }
-        return merged
+        return (merged, true)
     }
 
     private static func validate(_ snapshot: AgentProjectSnapshot) throws {

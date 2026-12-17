@@ -282,6 +282,64 @@ struct AgentProjectStoreTests {
         #expect(again.selectedSession?.threadID == "thread-second")
     }
 
+    /// The merge can drop a session that has a thread (the agent had one
+    /// on each copy of the folder). Its thread ID is logged, and the file as
+    /// it was is kept beside agents.json before the merged snapshot first
+    /// replaces it - once, and only when a merge happened.
+    @Test func mergeLogsTheDroppedThreadAndBacksUpTheOriginalBeforeRewriting() throws {
+        let root = try makeTemporaryDirectory()
+        let storageURL = root.appending(path: "agents.json")
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let store = try AgentProjectStore(storageURL: storageURL)
+        let project = try store.addProject(name: "Project", directoryURL: projectDirectory)
+        let keptSession = try #require(try store.select(agentID: store.selectedAgentID, projectID: project.id))
+        try store.setThreadID("thread-kept", for: keptSession.id)
+        let duplicateID = UUID()
+        let droppedSessionID = UUID()
+        let droppedThreadID = "thread-dropped-\(UUID().uuidString)"
+
+        let originalBytes = try writeMutatedSnapshotJSON(at: storageURL) { root in
+            var projects = try #require(root["projects"] as? [[String: Any]])
+            var duplicate = projects[0]
+            duplicate["id"] = duplicateID.uuidString
+            duplicate["directoryPath"] = project.directoryPath + "/"
+            projects.append(duplicate)
+            root["projects"] = projects
+
+            var sessions = try #require(root["sessions"] as? [[String: Any]])
+            var dropped = try #require(sessions.first { $0["id"] as? String == keptSession.id.uuidString })
+            dropped["id"] = droppedSessionID.uuidString
+            dropped["projectID"] = duplicateID.uuidString
+            dropped["threadID"] = droppedThreadID
+            dropped["lastUsedAt"] = "2020-01-01T00:00:00Z"
+            sessions.append(dropped)
+            root["sessions"] = sessions
+        }
+
+        let reloaded = try AgentProjectStore(storageURL: storageURL)
+        #expect(reloaded.selectedSession?.id == keptSession.id)
+        #expect(!reloaded.snapshot.sessions.contains { $0.id == droppedSessionID })
+        let log = try String(contentsOfFile: LoreleiDiagLog.path, encoding: .utf8)
+        let droppedLine = try #require(log.split(separator: "\n").first { $0.contains(droppedSessionID.uuidString) })
+        #expect(droppedLine.contains(droppedThreadID))
+        #expect(droppedLine.contains(keptSession.id.uuidString))
+        // Loading alone rewrites nothing, so it backs up nothing.
+        #expect(try backupSiblings(of: storageURL).isEmpty)
+        #expect(try Data(contentsOf: storageURL) == originalBytes)
+
+        _ = try reloaded.select(agentID: reloaded.selectedAgentID, projectID: nil)
+        let backups = try backupSiblings(of: storageURL)
+        #expect(backups.count == 1)
+        #expect(try Data(contentsOf: try #require(backups.first)) == originalBytes)
+        #expect(try corruptSiblings(of: storageURL).isEmpty)
+
+        _ = try reloaded.select(agentID: reloaded.selectedAgentID, projectID: project.id)
+        let again = try AgentProjectStore(storageURL: storageURL)
+        _ = try again.select(agentID: again.selectedAgentID, projectID: nil)
+        #expect(try backupSiblings(of: storageURL).count == 1)
+    }
+
     @Test func pathsAreStoredInStandardizedForm() throws {
         let root = try makeTemporaryDirectory()
         let projectDirectory = root.appending(path: "nested/../project", directoryHint: .isDirectory)
@@ -736,7 +794,8 @@ private func testPersistence(
     return AgentProjectPersistence(
         dataIfExists: dataIfExists ?? live.dataIfExists,
         persistAtomically: persistAtomically ?? live.persistAtomically,
-        preserveCorruptOriginal: preserveCorruptOriginal ?? live.preserveCorruptOriginal
+        preserveCorruptOriginal: preserveCorruptOriginal ?? live.preserveCorruptOriginal,
+        preserveOriginalBeforeRepair: live.preserveOriginalBeforeRepair
     )
 }
 
@@ -749,6 +808,14 @@ private func makeIsolatedDefaults() -> (UserDefaults, String) {
 
 private func corruptSiblings(of storageURL: URL) throws -> [URL] {
     let prefix = storageURL.lastPathComponent + ".corrupt-"
+    return try FileManager.default.contentsOfDirectory(
+        at: storageURL.deletingLastPathComponent(),
+        includingPropertiesForKeys: nil
+    ).filter { $0.lastPathComponent.hasPrefix(prefix) }
+}
+
+private func backupSiblings(of storageURL: URL) throws -> [URL] {
+    let prefix = storageURL.lastPathComponent + ".premerge-"
     return try FileManager.default.contentsOfDirectory(
         at: storageURL.deletingLastPathComponent(),
         includingPropertiesForKeys: nil
