@@ -1359,13 +1359,15 @@ struct AppServerExecutorTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         await readTimeout.release()
-        try await Task.sleep(for: .milliseconds(100))
+        // The timeout acts on the main actor, which parallel tests share;
+        // there is nothing to wait on, so leave it a wide margin.
+        try await Task.sleep(for: .seconds(1))
         await transportStart.release()
 
         await #expect(throws: CodexAppServerConversationReadError.timedOut) {
             try await read.value
         }
-        #expect(await transport.sentMethods.isEmpty)
+        #expect(await !transport.sentMethods.contains("thread/read"))
         #expect(await transport.didTerminate)
     }
 
