@@ -834,6 +834,8 @@ final class CompanionManager: ObservableObject {
         handleFinalTranscriptLocally(trimmed)
     }
 
+    static let stoppedResult = WorkspaceCommandResult(summary: "Stopped.", status: .failed)
+
     private func stopCurrentRunByInvalidatingSession() async {
         await invalidateLiveCodexAppServerSessionWhenReady()
         currentResponseTask?.cancel()
@@ -842,7 +844,7 @@ final class CompanionManager: ObservableObject {
         cancelPendingCodexAppServerApprovalForStop()
         if let taskID = responseTaskTracker.currentTaskID {
             finishRun(
-                with: WorkspaceCommandResult(summary: "Stopped.", status: .failed),
+                with: Self.stoppedResult,
                 taskID: taskID,
                 selectionToken: currentSelectionToken
             )
@@ -1525,6 +1527,9 @@ final class CompanionManager: ObservableObject {
         selectionToken: UUID
     ) {
         guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else { return }
+        // However a stopped turn ends - interrupted, cancelled before its
+        // prompt was sent, or cut - the user sees that it stopped.
+        let result = responseTaskTracker.isStopped(taskID) ? Self.stoppedResult : result
         updateLatestResultSummary(result.summary)
         // The final summary is the whole turn's streamed text. When the log
         // was split by a steer, rewriting the (post-steer) entry with the
@@ -1875,7 +1880,7 @@ final class CompanionManager: ObservableObject {
                 }
             }
         }
-        guard isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
+        guard mayTurnAct(taskID: taskID, selectionToken: selectionToken) else {
             return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
         }
 
@@ -1905,9 +1910,11 @@ final class CompanionManager: ObservableObject {
             persistStartedThreadID: persistStartedThreadID,
             capture: capture
         )
+        // A turn stopped or replaced meanwhile starts no fresh thread.
         guard case .storedThreadUnavailable(let failure) = outcome,
               target.threadID != nil,
-              isCurrentTurn(taskID: taskID, selectionToken: selectionToken)
+              !Task.isCancelled,
+              mayTurnAct(taskID: taskID, selectionToken: selectionToken)
         else {
             return outcome.result
         }

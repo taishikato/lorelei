@@ -127,13 +127,38 @@ final class StringRecorder: @unchecked Sendable {
     }
 }
 
+/// A flag shared between a test and closures that run off the main actor.
+final class LockedFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag: Bool
+
+    init(_ value: Bool) {
+        flag = value
+    }
+
+    var value: Bool {
+        get {
+            lock.lock()
+            defer { lock.unlock() }
+            return flag
+        }
+        set {
+            lock.lock()
+            flag = newValue
+            lock.unlock()
+        }
+    }
+}
+
 actor FakeCodexAppServerTransport: CodexAppServerTransporting {
     private var lines: [String]
     private var recordedSentLines: [String] = []
     private var terminated = false
+    private let onSend: (@Sendable (String) -> Void)?
 
-    init(lines: [String]) {
+    init(lines: [String], onSend: (@Sendable (String) -> Void)? = nil) {
         self.lines = lines
+        self.onSend = onSend
     }
 
     var sentLines: [String] {
@@ -162,7 +187,9 @@ actor FakeCodexAppServerTransport: CodexAppServerTransporting {
     }
 
     func send(line: String) async throws {
-        recordedSentLines.append(line.trimmingCharacters(in: .whitespacesAndNewlines))
+        let trimmedLine = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        recordedSentLines.append(trimmedLine)
+        onSend?(trimmedLine)
     }
 
     func nextLine() async throws -> String? {

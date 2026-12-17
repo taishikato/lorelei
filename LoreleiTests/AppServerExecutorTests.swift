@@ -1190,6 +1190,75 @@ struct AppServerExecutorTests {
         #expect(answers.values == ["true", "false"])
     }
 
+    /// The turn is abandoned (Stop, a new turn, a session switch) while its
+    /// thread is selected. Its prompt must never reach the thread, and the
+    /// healthy connection stays for the next turn.
+    @Test func turnAbandonedBeforeTurnStartNeverSendsItsPrompt() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [transport])
+        let ownership = TurnOwnership()
+        let executor = CodexAppServerExecutor(
+            makeTransport: { try await factory.next() },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let outcome = await executor.runTurn(
+            prompt: CodexTurnPrompt(userText: "delete the build folder"),
+            target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+            dynamicTools: [],
+            binding: CodexAppServerTurnBinding(isCurrent: { ownership.isCurrent }),
+            onThreadStarted: { _ in ownership.isCurrent = false }
+        )
+
+        #expect(outcome.result.status == .cancelled)
+        #expect(!(await transport.sentMethods.contains("turn/start")))
+        #expect(!(await transport.didTerminate))
+        #expect(await factory.callCount == 1)
+    }
+
+    /// The first attempt dies before any turn event, and by then the turn
+    /// was abandoned. The dead-session retry must not start a new codex and
+    /// run the abandoned prompt again.
+    @Test func deadSessionRetrySkipsAnAbandonedTurn() async throws {
+        let abandoned = LockedFlag(false)
+        let dying = FakeCodexAppServerTransport(
+            lines: [
+                #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+                #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#
+            ],
+            onSend: { line in
+                if line.contains(#""method":"turn\/start""#) {
+                    abandoned.value = true
+                }
+            }
+        )
+        let fresh = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-2"}}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let factory = AppServerTransportFactoryRecorder(transports: [dying, fresh])
+        let executor = CodexAppServerExecutor(
+            makeTransport: { try await factory.next() },
+            approvalHandler: { _ in .cancel }
+        )
+
+        let outcome = await executor.runTurn(
+            prompt: CodexTurnPrompt(userText: "delete the build folder"),
+            target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
+            dynamicTools: [],
+            binding: CodexAppServerTurnBinding(isCurrent: { !abandoned.value })
+        )
+
+        #expect(outcome.result.status == .cancelled)
+        #expect(await factory.callCount == 1)
+        #expect(await fresh.sentMethods.isEmpty)
+        #expect(await dying.sentMethods.filter { $0 == "turn/start" }.count == 1)
+    }
+
     @Test func turnWaitingForTheGateCanBeCancelled() async throws {
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,

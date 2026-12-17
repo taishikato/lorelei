@@ -775,12 +775,12 @@ final class CodexAppServerExecutor {
 
         guard await operationGate.acquire() else {
             emitProgress(.turnEnded, binding: binding)
-            return .finished(WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled))
+            return .finished(Self.cancelledResult)
         }
-        if Task.isCancelled {
+        if isAbandoned(binding) {
             await operationGate.release()
             emitProgress(.turnEnded, binding: binding)
-            return .finished(WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled))
+            return .finished(Self.cancelledResult)
         }
         let effectiveTurnTimeoutSeconds = turnTimeoutOverrideSeconds ?? turnTimeoutSeconds
         let outcome: CodexAppServerTurnOutcome
@@ -791,6 +791,12 @@ final class CodexAppServerExecutor {
             var lastFailure: CodexAppServerTurnOutcome?
             var finished: CodexAppServerTurnOutcome?
             for attempt in 0..<2 {
+                // A turn abandoned while its first attempt died must not
+                // start a new codex and send its prompt again.
+                if attempt > 0, isAbandoned(binding) {
+                    finished = .finished(Self.cancelledResult)
+                    break
+                }
                 let result = await runTurnAttempt(
                     prompt: prompt,
                     target: target,
@@ -1034,6 +1040,12 @@ final class CodexAppServerExecutor {
                 return .finished(timeoutResult(isWaitingOnApproval: isWaitingOnApproval, traceBuffer: traceBuffer))
             }
 
+            // Abandoned while its thread was selected: the prompt must
+            // never reach the thread. The connection is healthy and stays.
+            if isAbandoned(binding) {
+                return .finished(Self.cancelledResult)
+            }
+
             do {
                 try await send(
                     CodexAppServerProtocol.turnStartRequest(
@@ -1193,9 +1205,7 @@ final class CodexAppServerExecutor {
 
                 if Task.isCancelled {
                     await sessionStore.invalidate(onlyIfToken: connection.connectionToken)
-                    return .finished(
-                        WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
-                    )
+                    return .finished(Self.cancelledResult)
                 }
             }
 
@@ -1292,6 +1302,11 @@ final class CodexAppServerExecutor {
             status: .failed
         )
     }
+
+    private static let cancelledResult = WorkspaceCommandResult(
+        summary: "Codex App Server command cancelled.",
+        status: .cancelled
+    )
 
     static let abandonedTurnToolResultText =
         "Lorelei did not run this tool: the turn was stopped or replaced before the call arrived."
