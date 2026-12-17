@@ -18,7 +18,7 @@ SpeechAnalyzer / DictationTranscriber (on-device STT, macOS 26)
 LoreleiCommandRouter (dictate / desktop action / ask / edit / workspace)
       │
       ▼
-codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned to gpt-5.5)
+codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned to gpt-6.1-terra)
       │ streams deltas, tool calls, approval requests → glass toolbar
       │ dynamic tool calls
       ▼

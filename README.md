@@ -6,7 +6,7 @@
 
 Lorelei is an open-source, local-first voice control layer for your Mac.
 Hold `Control + Option` and speak to control your Mac, or hold `Control + Shift` to dictate cleaned-up text into any app.
-Speech recognition runs on-device, and the transcript goes to [OpenAI Codex](https://developers.openai.com/codex) (`codex app-server`, gpt-5.5) on your existing ChatGPT subscription.
+Speech recognition runs on-device, and the transcript goes to [OpenAI Codex](https://developers.openai.com/codex) (`codex app-server`, gpt-6.1-terra) on your existing ChatGPT subscription.
 No separate API bill, no cloud middleman of Lorelei's own.
 
 Everything happens through a small liquid-glass toolbar at the top of your screen and a waveform capsule next to your cursor.
@@ -112,7 +112,7 @@ Electron apps (Slack, Claude, ChatGPT, VS Code, ...) keep their accessibility tr
 SpeechAnalyzer / DictationTranscriber (on-device STT, macOS 26)
       │ final transcript
       ▼
-codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned to gpt-5.5)
+codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned to gpt-6.1-terra)
       │ streams deltas, tool calls, approval requests → glass toolbar
       │ dynamic tool calls
       ▼

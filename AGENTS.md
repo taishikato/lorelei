@@ -5,7 +5,7 @@ Guidance for AI agents working in this repository.
 ## What this is
 
 Lorelei is a voice-triggered macOS desktop buddy.
-Hold Ctrl+Option, speak, and on-device speech recognition hands the transcript to Codex (`codex app-server`, model gpt-5.5), which drives the desktop through Lorelei's accessibility-tree dynamic tools.
+Hold Ctrl+Option, speak, and on-device speech recognition hands the transcript to Codex (`codex app-server`, model gpt-6.1-terra), which drives the desktop through Lorelei's accessibility-tree dynamic tools.
 macOS 26+, Swift/SwiftUI.
 
 ## Agent roles
