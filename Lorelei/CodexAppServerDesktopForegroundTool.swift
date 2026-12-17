@@ -529,19 +529,7 @@ enum LiveDesktopForegrounding {
         appName: String?,
         bundleIdentifier: String?
     ) -> [NSRunningApplication] {
-        let trimmedAppName = appName?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let bundleMatches = bundleIdentifier.flatMap(NSRunningApplication.runningApplications) ?? []
-        let nameMatches = NSWorkspace.shared.runningApplications.filter { application in
-            guard let trimmedAppName,
-                  let localizedName = application.localizedName else {
-                return false
-            }
-
-            return localizedName.localizedCaseInsensitiveContains(trimmedAppName)
-                || trimmedAppName.localizedCaseInsensitiveContains(localizedName)
-        }
-
-        return Array(Dictionary(grouping: bundleMatches + nameMatches, by: \.processIdentifier).values.compactMap(\.first))
+        RunningApplicationMatcher.matching(appName: appName, bundleIdentifier: bundleIdentifier)
     }
 
     @MainActor

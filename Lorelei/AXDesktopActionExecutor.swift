@@ -504,9 +504,7 @@ final class AXDesktopActionExecutor: DesktopActionExecuting {
             return NSWorkspace.shared.frontmostApplication
         }
 
-        return NSWorkspace.shared.runningApplications.first { app in
-            app.localizedName?.localizedCaseInsensitiveContains(appName) == true
-        }
+        return RunningApplicationMatcher.matching(appName: appName, bundleIdentifier: nil).first
     }
 
     private func element(for elementID: String) -> AXUIElement? {
