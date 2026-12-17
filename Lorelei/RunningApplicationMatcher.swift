@@ -8,7 +8,7 @@
 
 import AppKit
 
-struct RunningAppCandidate: Equatable {
+nonisolated struct RunningAppCandidate: Equatable {
     enum ActivationPolicy: Equatable {
         case regular
         case accessory
