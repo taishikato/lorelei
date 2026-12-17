@@ -753,7 +753,10 @@ final class CompanionManager: ObservableObject {
     }
 
     func restoreSelectedConversation() {
-        selectionRestoreTask?.cancel()
+        // A restore already running for this selection finishes the job.
+        // A second one would read and prepend the same history again, and
+        // turns spoken meanwhile already wait for the running one.
+        guard currentRestoreID == nil else { return }
         startSelectionRestore(settling: nil)
     }
 
@@ -934,7 +937,6 @@ final class CompanionManager: ObservableObject {
         let selectionToken = currentSelectionToken
         activeTurnSelectionToken = selectionToken
 
-        let pendingRestore = selectionRestoreTask
         currentResponseTask = Task { @MainActor in
             defer { finishResponseTaskIfCurrent(taskID, selectionToken: selectionToken) }
             voiceState = .processing
@@ -951,9 +953,12 @@ final class CompanionManager: ObservableObject {
             beginRunStatus(taskID: taskID, selectionToken: selectionToken)
 
             // The selection's conversation restore runs first (see
-            // selectionRestoreTask); the run already shows as working.
-            if let pendingRestore {
+            // selectionRestoreTask); the run already shows as working. A
+            // restore started while this turn waits is waited for too.
+            var awaitedRestore: Task<Void, Never>?
+            while let pendingRestore = selectionRestoreTask, pendingRestore != awaitedRestore {
                 await pendingRestore.value
+                awaitedRestore = pendingRestore
                 guard !Task.isCancelled, isCurrentTurn(taskID: taskID, selectionToken: selectionToken) else {
                     return
                 }

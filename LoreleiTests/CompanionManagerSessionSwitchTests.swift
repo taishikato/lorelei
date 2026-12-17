@@ -347,6 +347,53 @@ struct CompanionManagerSessionSwitchTests {
         #expect(agentStore.selectedSession?.threadID == "thread-new")
     }
 
+    /// A second restore request while one is reading must neither read and
+    /// prepend the history again nor leave a turn spoken meanwhile running
+    /// before the restore.
+    @Test func repeatedRestoreRequestReadsTheHistoryOnce() async throws {
+        let suiteName = "CompanionManagerSessionSwitchRepeatedRestore"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let transport = RespondingCodexAppServerTransport(
+            threadReadResult: Self.restoredHistoryResult,
+            replyText: "I opened TextEdit.",
+            holdsReads: true
+        )
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.restoreSelectedConversation()
+        for _ in 0..<200 where await !transport.sentMethods.contains("thread/read") {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        manager.handleFinalTranscriptForTesting("what did you do")
+        manager.restoreSelectedConversation()
+        await transport.releaseReads()
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) || manager.isSelectionLoading {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.runStatus == .finished(success: true))
+        #expect(!manager.isSelectionLoading)
+        #expect(await transport.sentMethods == [
+            "initialize", "initialized", "thread/read", "thread/resume", "turn/start"
+        ])
+        #expect(manager.conversationLog.map(\.text) == [
+            "open TextEdit",
+            "Opened TextEdit.",
+            "what did you do",
+            "I opened TextEdit."
+        ])
+    }
+
     /// A restored turn that Lorelei wrapped in desktop-action instructions
     /// shows the user's own words, and editing it sends them wrapped once.
     @Test func restoredWrappedTurnShowsUserWordsAndEditWrapsOnce() async throws {
