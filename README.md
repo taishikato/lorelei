@@ -98,7 +98,7 @@ General runs in your home folder and is meant for desktop tasks and questions.
 - Git and coding requests ('what changed?', 'update the readme') run in the selected project's folder; git status, diff, tests and edits ask you to select a project when General is selected.
 - Prefer typing? The expanded toolbar has a text field; press Return to send the message through the same pipeline as voice.
 - Turn on **Conversation history** in Settings to save transcripts and answers to a local file (`~/Library/Application Support/Lorelei/history/`); the View button opens a history window with past conversations.
-- Press **Stop** in the expanded toolbar to interrupt a run instantly.
+- Press **Stop** in the expanded toolbar to interrupt a run. The toolbar shows 'Stopping…' until Codex has ended the turn; anything you say meanwhile runs right after it.
 - When Codex flags an action as risky, the toolbar auto-expands with Accept / Decline buttons and announces 'Needs approval'. That approval bridge is the only gate; routine commands run without confirmation.
 
 To restore format-first dictation, run `defaults write dev.taishi.lorelei LoreleiDictationRawInsertFirstDisabled -bool true` and restart Lorelei.
