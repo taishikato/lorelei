@@ -261,7 +261,6 @@ actor CodexAppServerSessionStore {
                 threadID: threadID,
                 cwd: target.cwd,
                 developerInstructions: target.developerInstructions,
-                dynamicTools: dynamicTools,
                 configOverrides: configOverrides
             )
         } else {

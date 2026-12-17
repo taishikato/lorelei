@@ -361,14 +361,6 @@ struct AppServerProtocolTests {
             threadID: "thread-1",
             cwd: "/Users/example",
             developerInstructions: "Follow app-specific guidance.",
-            dynamicTools: [
-                CodexAppServerDynamicToolSpec(
-                    name: "foreground_app",
-                    namespace: "lorelei",
-                    description: "Bring an app onscreen.",
-                    inputSchema: .object(["type": .string("object")])
-                )
-            ],
             configOverrides: [
                 "mcp_servers": [
                     "computer-use": [
@@ -388,11 +380,9 @@ struct AppServerProtocolTests {
         #expect(params["cwd"] as? String == "/Users/example")
         #expect(params["developerInstructions"] as? String == "Follow app-specific guidance.")
         #expect(computerUse["command"] as? String == "/abs/SkyComputerUseClient")
-        let dynamicTools = try #require(params["dynamicTools"] as? [[String: Any]])
-        let tool = try #require(dynamicTools.first)
-        #expect(tool["name"] as? String == "foreground_app")
-        #expect(tool["namespace"] as? String == "lorelei")
-        #expect(tool["description"] as? String == "Bring an app onscreen.")
+        // ThreadResumeParams does not accept dynamicTools; the server restores
+        // them from the thread's rollout.
+        #expect(params["dynamicTools"] == nil)
     }
 
     @Test func threadResumeRequestOmitsEmptyOptionalFields() throws {

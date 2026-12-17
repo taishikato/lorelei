@@ -233,20 +233,17 @@ enum CodexAppServerProtocol {
         threadID: String,
         cwd: String,
         developerInstructions: String? = nil,
-        dynamicTools: [CodexAppServerDynamicToolSpec] = [],
         configOverrides: [String: Any] = [:]
     ) -> [String: Any] {
-        // Emit dynamicTools so resumed threads can keep using Lorelei's
-        // accessibility-tree tools, matching thread/start.
+        // ThreadResumeParams has no dynamicTools field (only thread/start
+        // takes them). Codex records a thread's dynamic tools in its rollout
+        // when the thread starts, and resume restores them from there.
         var params: [String: Any] = [
             "threadId": threadID,
             "cwd": cwd
         ]
         if !configOverrides.isEmpty {
             params["config"] = configOverrides
-        }
-        if !dynamicTools.isEmpty {
-            params["dynamicTools"] = dynamicTools.map(dynamicToolSpecObject)
         }
         if let developerInstructions,
            !developerInstructions.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {

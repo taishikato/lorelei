@@ -449,10 +449,7 @@ struct AppServerExecutorTests {
         #expect(params["threadId"] as? String == "thread-stored")
         #expect(params["cwd"] as? String == "/Users/example")
         #expect(params["developerInstructions"] as? String == "Follow app-specific guidance.")
-        let dynamicTools = try #require(params["dynamicTools"] as? [[String: Any]])
-        let tool = try #require(dynamicTools.first)
-        #expect(tool["name"] as? String == "foreground_app")
-        #expect(tool["namespace"] as? String == "lorelei")
+        #expect(params["dynamicTools"] == nil)
     }
 
     @Test func appServerLoadConversationReadsUserAndAssistantHistoryInOrder() async throws {
