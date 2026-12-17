@@ -931,7 +931,7 @@ final class CompanionManager: ObservableObject {
             switch action {
             case .codexReadOnly(let prompt):
                 let result = await runCodexAppServerTurn(
-                    prompt: prompt,
+                    prompt: CodexTurnPrompt(userText: prompt),
                     sandboxPolicy: "readOnly",
                     taskID: taskID,
                     selectionToken: selectionToken
@@ -1108,7 +1108,7 @@ final class CompanionManager: ObservableObject {
 
         let result = await withDesktopActionOverlayHidden {
             if let codexAppServerDesktopActionRunner = self.codexAppServerDesktopActionRunner {
-                return await codexAppServerDesktopActionRunner(appServerPrompt, prepared.target.cwd)
+                return await codexAppServerDesktopActionRunner(appServerPrompt.text, prepared.target.cwd)
             }
 
             return await self.performCodexAppServerTurn(
@@ -1131,7 +1131,7 @@ final class CompanionManager: ObservableObject {
     }
 
     private func runCodexAppServerTurn(
-        prompt: String,
+        prompt: CodexTurnPrompt,
         sandboxPolicy: String,
         extraInput: [CodexAppServerTurnInputItem] = [],
         removeLocalImageInputsAfterRun: Bool = false,
@@ -1589,7 +1589,7 @@ final class CompanionManager: ObservableObject {
                     return WorkspaceCommandResult(summary: "CompanionManager is no longer available.", status: .failed)
                 }
                 return await self.runCodexAppServerTurn(
-                    prompt: prompt,
+                    prompt: CodexTurnPrompt(userText: prompt),
                     sandboxPolicy: "readOnly",
                     extraInput: [.localImage(path: imagePath)],
                     removeLocalImageInputsAfterRun: true,
@@ -1789,7 +1789,7 @@ final class CompanionManager: ObservableObject {
         "I couldn't reopen this session's earlier conversation, so this starts a new one."
 
     private func performCodexAppServerTurn(
-        prompt: String,
+        prompt: CodexTurnPrompt,
         capture: AgentProjectSessionController.AgentProjectSessionCapture,
         target: CodexAppServerThreadTarget,
         sandboxPolicy: String,
@@ -1865,7 +1865,7 @@ final class CompanionManager: ObservableObject {
     }
 
     private func runCodexAppServerTurnOnce(
-        prompt: String,
+        prompt: CodexTurnPrompt,
         target: CodexAppServerThreadTarget,
         sandboxPolicy: String,
         extraInput: [CodexAppServerTurnInputItem],

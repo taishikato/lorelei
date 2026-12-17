@@ -19,6 +19,20 @@ func makeTemporaryDirectory() throws -> URL {
     return directoryURL
 }
 
+/// The text items of a turn/start input, in order.
+func textItems(_ input: [[String: Any]]) -> [String] {
+    input.compactMap { item in
+        item["type"] as? String == "text" ? item["text"] as? String : nil
+    }
+}
+
+extension CodexTurnPrompt {
+    /// The text items turn/start sends for this prompt, in order.
+    var textItems: [String] {
+        [instructions, userText].compactMap { $0 }
+    }
+}
+
 func textContent(_ result: CodexAppServerDynamicToolCallResult) -> String? {
     guard result.contentItems.count == 1,
           case .text(let text) = result.contentItems[0] else {

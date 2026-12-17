@@ -455,7 +455,7 @@ struct CompanionManagerTurnTests {
         #expect(turnStarts.count == 2)
         #expect(secondParams["threadId"] as? String == "thread-1")
         #expect((secondParams["sandboxPolicy"] as? [String: Any])?["type"] as? String == "workspaceWrite")
-        #expect(secondInput.first?["text"] as? String == CodexPromptBuilder.workspaceWritePrompt(for: "fix the failing test"))
+        #expect(textItems(secondInput) == CodexPromptBuilder.workspaceWritePrompt(for: "fix the failing test").textItems)
     }
 
     @Test func companionManagerStopKeepsSessionForNextTurn() async throws {

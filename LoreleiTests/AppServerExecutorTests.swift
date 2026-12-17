@@ -385,7 +385,7 @@ struct AppServerExecutorTests {
         )
 
         let result = await executor.runTurn(
-            prompt: "open TextEdit",
+            prompt: CodexTurnPrompt(userText: "open TextEdit"),
             target: CodexAppServerThreadTarget(
                 threadID: nil,
                 cwd: "/Users/example",
@@ -426,7 +426,7 @@ struct AppServerExecutorTests {
         )
 
         let result = await executor.runTurn(
-            prompt: "continue",
+            prompt: CodexTurnPrompt(userText: "continue"),
             target: CodexAppServerThreadTarget(
                 threadID: "thread-stored",
                 cwd: "/Users/example",
@@ -501,7 +501,7 @@ struct AppServerExecutorTests {
         )
 
         let failedOutcome = await executor.runTurn(
-            prompt: "resume missing",
+            prompt: CodexTurnPrompt(userText: "resume missing"),
             target: CodexAppServerThreadTarget(
                 threadID: "thread-missing",
                 cwd: "/Users/example",
@@ -518,7 +518,7 @@ struct AppServerExecutorTests {
         }
         let didTerminateAfterResumeError = await transport.didTerminate
         let recovered = await executor.runTurn(
-            prompt: "start fresh",
+            prompt: CodexTurnPrompt(userText: "start fresh"),
             target: CodexAppServerThreadTarget(
                 threadID: nil,
                 cwd: "/Users/example",
@@ -556,7 +556,7 @@ struct AppServerExecutorTests {
         )
 
         let outcome = await executor.runTurn(
-            prompt: "continue",
+            prompt: CodexTurnPrompt(userText: "continue"),
             target: CodexAppServerThreadTarget(
                 threadID: "thread-stored",
                 cwd: "/Users/example",
@@ -583,7 +583,7 @@ struct AppServerExecutorTests {
         )
 
         let outcome = await executor.runTurn(
-            prompt: "start",
+            prompt: CodexTurnPrompt(userText: "start"),
             target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
             dynamicTools: []
         )
@@ -1072,7 +1072,7 @@ struct AppServerExecutorTests {
 
         let turn = Task { @MainActor in
             await executor.runTurn(
-                prompt: "old turn",
+                prompt: CodexTurnPrompt(userText: "old turn"),
                 target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
                 dynamicTools: [],
                 binding: CodexAppServerTurnBinding(
@@ -1134,7 +1134,7 @@ struct AppServerExecutorTests {
 
         let turn = Task { @MainActor in
             await executor.runTurn(
-                prompt: "old turn",
+                prompt: CodexTurnPrompt(userText: "old turn"),
                 target: CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil),
                 dynamicTools: [],
                 binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })
@@ -1168,7 +1168,7 @@ struct AppServerExecutorTests {
         let target = CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil)
 
         let holder = Task { @MainActor in
-            await executor.runTurn(prompt: "holds the gate", target: target, dynamicTools: []).result
+            await executor.runTurn(prompt: CodexTurnPrompt(userText: "holds the gate"), target: target, dynamicTools: []).result
         }
         func turnStartCount() async -> Int {
             await transport.sentLines.filter { $0.contains(#""method":"turn\/start""#) }.count
@@ -1177,7 +1177,7 @@ struct AppServerExecutorTests {
             try await Task.sleep(for: .milliseconds(10))
         }
         let waiter = Task { @MainActor in
-            await executor.runTurn(prompt: "waits for the gate", target: target, dynamicTools: []).result
+            await executor.runTurn(prompt: CodexTurnPrompt(userText: "waits for the gate"), target: target, dynamicTools: []).result
         }
         try await Task.sleep(for: .milliseconds(50))
         waiter.cancel()
@@ -1192,7 +1192,7 @@ struct AppServerExecutorTests {
         #expect(await holder.value.status == .succeeded)
         await transport.enqueue(#"{"id":4,"result":{"thread":{"id":"thread-2"}}}"#)
         await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
-        let next = await executor.runTurn(prompt: "next", target: target, dynamicTools: []).result
+        let next = await executor.runTurn(prompt: CodexTurnPrompt(userText: "next"), target: target, dynamicTools: []).result
         #expect(next.status == .succeeded)
     }
 
@@ -1227,7 +1227,7 @@ struct AppServerExecutorTests {
             try await executor.loadConversation(target: target)
         }
         let queuedTurn = Task { @MainActor in
-            await executor.runTurn(prompt: "after the read", target: target, dynamicTools: []).result
+            await executor.runTurn(prompt: CodexTurnPrompt(userText: "after the read"), target: target, dynamicTools: []).result
         }
         for _ in 0..<200 where !((try? await silent.sentJSONMessages()) ?? []).contains(where: { $0["method"] as? String == "thread/read" }) {
             try await Task.sleep(for: .milliseconds(10))
@@ -1264,7 +1264,7 @@ struct AppServerExecutorTests {
         // the turn's progress stale.
         let turn = Task { @MainActor in
             await executor.runTurn(
-                prompt: "hello",
+                prompt: CodexTurnPrompt(userText: "hello"),
                 target: target,
                 dynamicTools: [],
                 binding: CodexAppServerTurnBinding(isCurrent: { true }, onProgress: { progress.record($0) })

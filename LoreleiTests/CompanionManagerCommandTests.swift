@@ -116,7 +116,7 @@ struct CompanionManagerCommandTests {
         }
 
         let fallbackCall = try #require(fallbackRecorder.calls.first)
-        #expect(fallbackCall.prompt == CodexPromptBuilder.desktopActionPrompt(for: "open TextEdit"))
+        #expect(fallbackCall.prompt == CodexPromptBuilder.desktopActionPrompt(for: "open TextEdit").text)
         #expect(!fallbackCall.prompt.contains("Computer Use"))
     }
 
@@ -169,10 +169,10 @@ struct CompanionManagerCommandTests {
         #expect(skill["type"] as? String == "skill")
         #expect(skill["name"] as? String == ComputerUsePluginLocator.skillName)
         #expect(skill["path"] as? String == installation.skillPath)
-        #expect(input.first?["text"] as? String == CodexPromptBuilder.desktopActionPrompt(
+        #expect(textItems(input) == CodexPromptBuilder.desktopActionPrompt(
             for: "open TextEdit",
             computerUseAvailable: true
-        ))
+        ).textItems)
     }
 
     @Test func desktopActionGatesComputerUseWhenChatGPTIsNotRunning() async throws {
@@ -216,10 +216,10 @@ struct CompanionManagerCommandTests {
         let input = try #require(turnParams["input"] as? [[String: Any]])
 
         #expect(input.contains { ($0["type"] as? String) == "skill" } == false)
-        #expect(input.first?["text"] as? String == CodexPromptBuilder.desktopActionPrompt(
+        #expect(textItems(input) == CodexPromptBuilder.desktopActionPrompt(
             for: "open TextEdit",
             computerUseAvailable: false
-        ))
+        ).textItems)
     }
 
     @Test func desktopActionKeepsComputerUseWhenChatGPTIsRunning() async throws {
@@ -266,10 +266,10 @@ struct CompanionManagerCommandTests {
 
         #expect(skill["type"] as? String == "skill")
         #expect(skill["name"] as? String == ComputerUsePluginLocator.skillName)
-        #expect(input.first?["text"] as? String == CodexPromptBuilder.desktopActionPrompt(
+        #expect(textItems(input) == CodexPromptBuilder.desktopActionPrompt(
             for: "open TextEdit",
             computerUseAvailable: true
-        ))
+        ).textItems)
     }
 
     @Test func debugRunURLParsesPromptAndRejectsOthers() async throws {
@@ -647,7 +647,7 @@ struct CompanionManagerCommandTests {
         #expect(manager.pendingApprovalTitle == nil)
         #expect(manager.latestResultSummary == "Updated README.")
         #expect((params["sandboxPolicy"] as? [String: Any])?["type"] as? String == "workspaceWrite")
-        #expect(input.first?["text"] as? String == CodexPromptBuilder.workspaceWritePrompt(for: "update the readme"))
+        #expect(textItems(input) == CodexPromptBuilder.workspaceWritePrompt(for: "update the readme").textItems)
     }
 
     @Test func companionManagerRecordsDebugLogForImmediateDesktopAction() async throws {
@@ -745,12 +745,13 @@ struct CompanionManagerCommandTests {
         let params = try #require(turnStart["params"] as? [String: Any])
         let input = try #require(params["input"] as? [[String: Any]])
         let types = input.compactMap { $0["type"] as? String }
-        let text = try #require(input.first?["text"] as? String)
+        let texts = textItems(input)
         let sandbox = try #require(params["sandboxPolicy"] as? [String: Any])
 
         #expect(!types.contains("localImage"))
-        #expect(text.contains("<selected_text>\nE pluribus unum\n</selected_text>"))
-        #expect(text.contains("what's on my screen?"))
+        #expect(texts.count == 2)
+        #expect(texts.first?.contains("<selected_text>\nE pluribus unum\n</selected_text>") == true)
+        #expect(texts.last == "what's on my screen?")
         #expect(sandbox["type"] as? String == "readOnly")
     }
 

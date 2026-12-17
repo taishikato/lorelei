@@ -244,6 +244,59 @@ struct CompanionManagerSessionSwitchTests {
         #expect(agentStore.selectedSession?.threadID == "thread-fresh")
     }
 
+    /// A restored turn that Lorelei wrapped in desktop-action instructions
+    /// shows the user's own words, and editing it sends them wrapped once.
+    @Test func restoredWrappedTurnShowsUserWordsAndEditWrapsOnce() async throws {
+        let suiteName = "CompanionManagerSessionSwitchRestoredWords"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        try agentStore.setThreadID("thread-old", for: try #require(agentStore.selectedSession).id)
+        let wrapped = CodexPromptBuilder.desktopActionPrompt(for: "open TextEdit", computerUseAvailable: false)
+        let content = try #require(String(
+            data: JSONSerialization.data(withJSONObject: wrapped.textItems.map { ["type": "text", "text": $0] }),
+            encoding: .utf8
+        ))
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-old","turns":[{"id":"turn-1","status":"completed","items":[{"id":"item-1","type":"userMessage","content":"# + content + #"},{"id":"item-2","type":"agentMessage","text":"Opened TextEdit."}]},{"id":"turn-2","status":"interrupted","items":[{"id":"item-3","type":"userMessage","content":[{"type":"text","text":"then Chrome"}]}]}]}}}"#,
+            #"{"id":3,"result":{"thread":{"id":"thread-old"}}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            codexAppServerTransportFactory: { transport },
+            computerUseInstallationOverride: .some(nil),
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.restoreSelectedConversation()
+        for _ in 0..<200 where manager.conversationLog.isEmpty {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(manager.conversationLog.map(\.text) == [
+            "open TextEdit",
+            "Opened TextEdit.",
+            "then Chrome",
+            CodexAppServerProtocol.interruptedTurnMarker
+        ])
+
+        manager.resubmitEditedUserEntry("open TextEdit again")
+        for _ in 0..<200 where await transport.sentMethods.contains("turn/start") == false {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let sent = try await transport.sentJSONMessages()
+        let turnStart = try #require(sent.first { $0["method"] as? String == "turn/start" })
+        let input = try #require((turnStart["params"] as? [String: Any])?["input"] as? [[String: Any]])
+        #expect(textItems(input) == CodexPromptBuilder.desktopActionPrompt(
+            for: "open TextEdit again",
+            computerUseAvailable: false
+        ).textItems)
+    }
+
     private func sentMethods(_ transport: BlockingCodexAppServerTransport) async -> [String] {
         await transport.sentLines.compactMap { line in
             guard let root = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any] else {

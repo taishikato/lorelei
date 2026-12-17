@@ -683,7 +683,7 @@ final class CodexAppServerExecutor {
             developerInstructions: threadID == nil ? developerInstructionsResolver(cwd) : nil
         )
         return await runTurn(
-            prompt: prompt,
+            prompt: CodexTurnPrompt(userText: prompt),
             target: target,
             dynamicTools: dynamicToolSpecsResolver(),
             sandboxPolicy: sandboxPolicy,
@@ -694,7 +694,7 @@ final class CodexAppServerExecutor {
     }
 
     func runTurn(
-        prompt: String,
+        prompt: CodexTurnPrompt,
         target: CodexAppServerThreadTarget,
         dynamicTools: [CodexAppServerDynamicToolSpec],
         sandboxPolicy: String? = nil,
@@ -885,7 +885,7 @@ final class CodexAppServerExecutor {
     }
 
     private func runTurnAttempt(
-        prompt: String,
+        prompt: CodexTurnPrompt,
         target: CodexAppServerThreadTarget,
         dynamicTools: [CodexAppServerDynamicToolSpec],
         sandboxPolicy: String?,

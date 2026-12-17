@@ -64,6 +64,31 @@ enum CodexAppServerTurnInputItem: Equatable, Sendable {
     case skill(name: String, path: String)
 }
 
+/// A turn's input text: Lorelei's instructions for the turn kept apart from
+/// the user's own words.
+///
+/// turn/start sends them as separate text items with the user's words last.
+/// Codex keeps the items apart in the thread, so a restored conversation
+/// shows exactly what the user said (the last text item) instead of the
+/// instruction wrapper.
+nonisolated struct CodexTurnPrompt: Equatable, Sendable {
+    /// Sent first. Builders end it with a newline so the two parts read as
+    /// one message.
+    let instructions: String?
+    /// The user's own words. Always the last text item of the input.
+    let userText: String
+
+    init(instructions: String? = nil, userText: String) {
+        self.instructions = instructions
+        self.userText = userText
+    }
+
+    /// The turn's text as the model reads it.
+    var text: String {
+        (instructions ?? "") + userText
+    }
+}
+
 nonisolated struct CodexAppServerThreadTarget: Equatable, Sendable {
     let threadID: String?
     let cwd: String
@@ -271,12 +296,17 @@ enum CodexAppServerProtocol {
     static func turnStartRequest(
         id: Int,
         threadID: String,
-        prompt: String,
+        prompt: CodexTurnPrompt,
         cwd: String,
         sandboxPolicy: String? = nil,
         extraInput: [CodexAppServerTurnInputItem] = []
     ) -> [String: Any] {
-        let input = textUserInput(prompt: prompt) + extraInput.map(turnInputObject)
+        var input: [[String: Any]] = []
+        if let instructions = prompt.instructions, !instructions.isEmpty {
+            input += textUserInput(prompt: instructions)
+        }
+        input += textUserInput(prompt: prompt.userText)
+        input += extraInput.map(turnInputObject)
         var params: [String: Any] = [
             "threadId": threadID,
             "cwd": cwd,
@@ -435,9 +465,6 @@ enum CodexAppServerProtocol {
 
         var entries: [CodexPersistedConversationEntry] = []
         for turn in turns {
-            guard turn["status"] as? String == "completed" else {
-                continue
-            }
             guard let items = turn["items"] as? [[String: Any]] else {
                 throw CodexAppServerProtocolError.missingRequiredField
             }
@@ -454,8 +481,10 @@ enum CodexAppServerProtocol {
                         }
                         texts.append(text)
                     }
-                    if !texts.isEmpty {
-                        entries.append(CodexPersistedConversationEntry(role: .user, text: texts.joined()))
+                    // Lorelei sends its instructions and the user's words as
+                    // separate text items, the user's words last.
+                    if let userText = texts.last {
+                        entries.append(CodexPersistedConversationEntry(role: .user, text: userText))
                     }
                 case "agentMessage":
                     guard let text = item["text"] as? String else {
@@ -466,9 +495,16 @@ enum CodexAppServerProtocol {
                     continue
                 }
             }
+            // Interrupted, failed, and unfinished turns are part of Codex's
+            // context too, so they are shown - marked, like a live stop.
+            if turn["status"] as? String != "completed" {
+                entries.append(CodexPersistedConversationEntry(role: .assistant, text: interruptedTurnMarker))
+            }
         }
         return entries
     }
+
+    nonisolated static let interruptedTurnMarker = "Interrupted."
 
     static func encodeLine(_ message: [String: Any]) throws -> String {
         let data = try JSONSerialization.data(withJSONObject: message, options: [])
