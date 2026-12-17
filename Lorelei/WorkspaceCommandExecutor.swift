@@ -31,7 +31,7 @@ struct WorkspaceCommandResult: Equatable, Sendable {
         case .failed, .cancelled:
             return "Failed"
         case .missingWorkspace:
-            return "No workspace selected"
+            return "Select a project first"
         }
     }
 }
@@ -60,6 +60,9 @@ struct WorkspaceCommandExecutor {
     }
 #endif
 
+    static let projectRequiredSummary =
+        "Select a project first. Git status, diff and tests run in a project's folder, and General has none."
+
     func run(_ action: LoreleiCommandAction, workspacePath: String?) async -> WorkspaceCommandResult {
         guard action.requiresWorkspace else {
             switch action {
@@ -75,7 +78,7 @@ struct WorkspaceCommandExecutor {
 
         guard let workspacePath = workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines),
               !workspacePath.isEmpty else {
-            return WorkspaceCommandResult(summary: "No workspace selected.", status: .missingWorkspace)
+            return WorkspaceCommandResult(summary: Self.projectRequiredSummary, status: .missingWorkspace)
         }
 
         var isDirectory: ObjCBool = false

@@ -33,9 +33,11 @@ final class DictationTextFormatter: DictationTextFormatting {
     private let makeExecutor: () -> CodexAppServerExecutor
     private var executor: CodexAppServerExecutor?
 
+    /// Formatting is plain text work with no tools, so it runs in the home
+    /// folder rather than in any Project.
     init(
         workingDirectoryProvider: @escaping () -> String = {
-            DictationTextFormatter.codexAppServerWorkingDirectory()
+            FileManager.default.homeDirectoryForCurrentUser.path
         },
         makeExecutor: (() -> CodexAppServerExecutor)? = nil
     ) {
@@ -212,24 +214,6 @@ final class DictationTextFormatter: DictationTextFormatting {
     /// Field data: 17ch/4.0s, 74ch/4.4s, 2338ch killed by the old fixed 10s.
     nonisolated static func scaledTurnTimeoutSeconds(textCharacters: Int) -> TimeInterval {
         min(10 + Double(textCharacters) / 100, 60)
-    }
-
-    /// Mirrors `CompanionManager.codexAppServerWorkingDirectory()`.
-    nonisolated static func codexAppServerWorkingDirectory(
-        selectedWorkspacePath: String? = nil,
-        fileManager: FileManager = .default
-    ) -> String {
-        if let workspacePath = selectedWorkspacePath?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !workspacePath.isEmpty {
-            var isDirectory: ObjCBool = false
-            if fileManager.fileExists(atPath: workspacePath, isDirectory: &isDirectory),
-               isDirectory.boolValue {
-                return workspacePath
-            }
-        }
-
-        return fileManager.homeDirectoryForCurrentUser.path
     }
 
     static func makeDedicatedExecutor(

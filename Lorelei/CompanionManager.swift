@@ -123,7 +123,6 @@ final class CompanionManager: ObservableObject {
     let buddyDictationManager = BuddyDictationManager()
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager: any OverlayWindowManaging
-    let workspaceSettingsStore: WorkspaceSettingsStore
     let agentProjectStore: AgentProjectStore
     private let agentProjectSessionController: AgentProjectSessionController
     private let commandRouter = LoreleiCommandRouter()
@@ -256,17 +255,15 @@ final class CompanionManager: ObservableObject {
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
         self.audioFeedback = audioFeedback ?? BuddyAudioFeedback(speechOutput: resolvedSpeechOutput)
-        let resolvedWorkspaceSettingsStore = workspaceSettingsStore ?? WorkspaceSettingsStore()
-        self.workspaceSettingsStore = resolvedWorkspaceSettingsStore
+        // The legacy workspace setting is only a migration source: it seeds
+        // a Project the first time agents.json is created.
         let resolvedAgentProjectStore = agentProjectStore ?? AgentProjectStore.makeLive(
-            workspaceSettingsStore: resolvedWorkspaceSettingsStore
+            workspaceSettingsStore: workspaceSettingsStore ?? WorkspaceSettingsStore()
         )
         self.agentProjectStore = resolvedAgentProjectStore
         self.agentProjectSessionController = agentProjectSessionController ?? AgentProjectSessionController(
             store: resolvedAgentProjectStore,
-            generalWorkingDirectory: {
-                Self.resolvedCodexAppServerWorkingDirectory(from: resolvedWorkspaceSettingsStore)
-            }
+            generalWorkingDirectory: { Self.generalSessionWorkingDirectory }
         )
         self.codexAppServerDesktopActionRunner = codexAppServerDesktopActionRunner
         self.codexAppServerTransportFactory = codexAppServerTransportFactory
@@ -565,12 +562,7 @@ final class CompanionManager: ObservableObject {
             listener: BuddyDictationManagerSystemDictationListeningAdapter(
                 manager: buddyDictationManager
             ),
-            formatter: DictationTextFormatter(
-                workingDirectoryProvider: { [weak self] in
-                    self?.codexAppServerWorkingDirectory()
-                        ?? FileManager.default.homeDirectoryForCurrentUser.path
-                }
-            ),
+            formatter: DictationTextFormatter(),
             inserter: DictationPasteInserter(),
             presentHUD: { [weak self] message in
                 self?.dictationHUD.show(message)
@@ -990,9 +982,11 @@ final class CompanionManager: ObservableObject {
                 break
             }
 
+            // Workspace commands run in the selected session's Project
+            // folder; General has none, and the executor says so.
             let result = await workspaceCommandExecutor.run(
                 action,
-                workspacePath: workspaceSettingsStore.selectedWorkspacePath
+                workspacePath: selectedProject?.directoryPath
             )
             guard !Task.isCancelled else { return }
 
@@ -1511,24 +1505,13 @@ final class CompanionManager: ObservableObject {
         return "\(flattened[..<endIndex])..."
     }
 
-    private func codexAppServerWorkingDirectory() -> String {
-        Self.resolvedCodexAppServerWorkingDirectory(from: workspaceSettingsStore)
-    }
-
-    private static func resolvedCodexAppServerWorkingDirectory(
-        from workspaceSettingsStore: WorkspaceSettingsStore
-    ) -> String {
-        if let workspacePath = workspaceSettingsStore.selectedWorkspacePath?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           !workspacePath.isEmpty {
-            var isDirectory: ObjCBool = false
-            if FileManager.default.fileExists(atPath: workspacePath, isDirectory: &isDirectory),
-               isDirectory.boolValue {
-                return workspacePath
-            }
-        }
-
-        return FileManager.default.homeDirectoryForCurrentUser.path
+    /// The General session has no Project, so it has no workspace. Its
+    /// Codex thread runs in the home folder: it always exists, it is where
+    /// the codex app-server process itself runs, and General turns are
+    /// desktop and question work, not repository work. Workspace-only
+    /// commands (git status, diff, tests) ask for a project instead.
+    nonisolated static var generalSessionWorkingDirectory: String {
+        FileManager.default.homeDirectoryForCurrentUser.path
     }
 
     private func finishResponseTaskIfCurrent(_ taskID: UUID, selectionToken: UUID) {
@@ -1583,7 +1566,6 @@ final class CompanionManager: ObservableObject {
         let runner = CodexScreenContextRequestRunner()
         return await runner.run(
             prompt: prompt,
-            workspacePath: workspaceSettingsStore.selectedWorkspacePath,
             runTurn: { [weak self] prompt, imagePath in
                 guard let self else {
                     return WorkspaceCommandResult(summary: "CompanionManager is no longer available.", status: .failed)
@@ -1941,24 +1923,12 @@ struct CodexScreenContextRequestRunner {
         }
     }
 
+    /// The screen question runs in the selected session's thread like any
+    /// other turn, so it needs no workspace of its own.
     func run(
         prompt: String,
-        workspacePath: String?,
         runTurn: @escaping @MainActor (String, String) async -> WorkspaceCommandResult
     ) async -> WorkspaceCommandResult {
-        guard let workspacePath = workspacePath?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !workspacePath.isEmpty else {
-            return WorkspaceCommandResult(summary: "No workspace selected.", status: .missingWorkspace)
-        }
-
-        var isDirectory: ObjCBool = false
-        guard fileManager.fileExists(atPath: workspacePath, isDirectory: &isDirectory), isDirectory.boolValue else {
-            return WorkspaceCommandResult(
-                summary: "Workspace path is not a valid directory: \(workspacePath)",
-                status: .failed
-            )
-        }
-
         do {
             let cursorScreenCapture = try await captureCursorScreen()
             guard !isCancelled() else {

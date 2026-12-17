@@ -83,38 +83,20 @@ struct SpeechAndStoresTests {
         #expect(shouldTreatPermissionAsGranted)
     }
 
-    @Test func workspaceSelectionPersistsOnePath() async throws {
-        let defaults = UserDefaults(suiteName: "WorkspaceSettingsStoreTests")!
-        defaults.removePersistentDomain(forName: "WorkspaceSettingsStoreTests")
+    @Test func legacyWorkspacePathIsOfferedForMigrationUntilConsumed() async throws {
+        let suiteName = "WorkspaceSettingsStoreMigrationTests"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
 
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = "/Users/example/Project"
+        #expect(WorkspaceSettingsStore(defaults: defaults).peekSelectedWorkspacePathForMigration() == nil)
 
-        let reloadedStore = WorkspaceSettingsStore(defaults: defaults)
-        #expect(reloadedStore.selectedWorkspacePath == "/Users/example/Project")
-    }
-
-    @Test func workspaceStoreLoadsExistingValueFromDefaults() async throws {
-        let defaults = UserDefaults(suiteName: "WorkspaceSettingsStoreExistingValueTests")!
-        defaults.removePersistentDomain(forName: "WorkspaceSettingsStoreExistingValueTests")
         defaults.set("/Users/example/ExistingProject", forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey)
-
         let store = WorkspaceSettingsStore(defaults: defaults)
+        #expect(store.peekSelectedWorkspacePathForMigration() == "/Users/example/ExistingProject")
 
-        #expect(store.selectedWorkspacePath == "/Users/example/ExistingProject")
-    }
-
-    @Test func clearingWorkspaceSelectionRemovesPersistedValue() async throws {
-        let defaults = UserDefaults(suiteName: "WorkspaceSettingsStoreClearingTests")!
-        defaults.removePersistentDomain(forName: "WorkspaceSettingsStoreClearingTests")
-
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = "/Users/example/Project"
-        store.clearSelectedWorkspacePath()
-
-        let reloadedStore = WorkspaceSettingsStore(defaults: defaults)
-        #expect(defaults.string(forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey) == nil)
-        #expect(reloadedStore.selectedWorkspacePath == nil)
+        store.markSelectedWorkspacePathMigrationConsumed()
+        #expect(WorkspaceSettingsStore(defaults: defaults).peekSelectedWorkspacePathForMigration() == nil)
     }
 
     @Test func selectedAudioInputDevicePersistsAndReloads() async throws {
@@ -184,26 +166,5 @@ struct SpeechAndStoresTests {
         // A disconnected selection also falls back to the default device.
         store.selectedDeviceUID = "missing"
         #expect(store.effectiveInputDeviceID() == AudioDeviceID(1))
-    }
-
-    @Test func workspacePathStatusRequiresExistingDirectory() async throws {
-        let defaults = UserDefaults(suiteName: "WorkspaceSettingsStoreDirectoryStatusTests")!
-        defaults.removePersistentDomain(forName: "WorkspaceSettingsStoreDirectoryStatusTests")
-        let temporaryDirectory = FileManager.default.temporaryDirectory
-            .appendingPathComponent(UUID().uuidString, isDirectory: true)
-        try FileManager.default.createDirectory(
-            at: temporaryDirectory,
-            withIntermediateDirectories: true
-        )
-        defer { try? FileManager.default.removeItem(at: temporaryDirectory) }
-
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = temporaryDirectory.path
-        #expect(store.selectedWorkspaceStatus == .validDirectory(temporaryDirectory.path))
-        #expect(store.canOpenSelectedWorkspace)
-
-        store.selectedWorkspacePath = temporaryDirectory.appendingPathComponent("missing").path
-        #expect(store.selectedWorkspaceStatus == .invalidDirectory(store.selectedWorkspacePath!))
-        #expect(!store.canOpenSelectedWorkspace)
     }
 }

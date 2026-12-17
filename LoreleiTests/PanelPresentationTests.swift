@@ -32,7 +32,7 @@ struct PanelPresentationTests {
 
     @Test func speechStatusUsesShortAllowedPhrases() async throws {
         #expect(WorkspaceCommandResult(summary: "OK", status: .succeeded).spokenStatus == "Done")
-        #expect(WorkspaceCommandResult(summary: "No workspace selected.", status: .missingWorkspace).spokenStatus == "No workspace selected")
+        #expect(WorkspaceCommandResult(summary: WorkspaceCommandExecutor.projectRequiredSummary, status: .missingWorkspace).spokenStatus == "Select a project first")
         #expect(WorkspaceCommandResult(summary: "Failed", status: .failed).spokenStatus == "Failed")
     }
 

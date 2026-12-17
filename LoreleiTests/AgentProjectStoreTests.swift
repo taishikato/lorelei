@@ -494,8 +494,8 @@ struct AgentProjectStoreTests {
         let (defaults, suiteName) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        defaults.set(workspace.path, forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey)
         let workspaceStore = WorkspaceSettingsStore(defaults: defaults)
-        workspaceStore.selectedWorkspacePath = workspace.path
 
         #expect(throws: AgentProjectStoreError.writeFailed) {
             try AgentProjectStore(
@@ -552,8 +552,8 @@ struct AgentProjectStoreTests {
         let (defaults, suiteName) = makeIsolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suiteName) }
 
+        defaults.set(workspace.path, forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey)
         let workspaceStore = WorkspaceSettingsStore(defaults: defaults)
-        workspaceStore.selectedWorkspacePath = workspace.path
 
         let storageURL = root.appending(path: "agents.json")
         let store = try AgentProjectStore(
@@ -569,7 +569,7 @@ struct AgentProjectStoreTests {
         #expect(store.selectedProjectID == migrated.id)
         #expect(store.selectedSession?.agentID == store.selectedAgentID)
         #expect(store.selectedSession?.projectID == migrated.id)
-        #expect(workspaceStore.selectedWorkspacePath == workspace.path)
+        #expect(defaults.string(forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey) == workspace.path)
 
         let reloaded = try AgentProjectStore(
             storageURL: storageURL,

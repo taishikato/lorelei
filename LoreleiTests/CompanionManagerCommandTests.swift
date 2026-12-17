@@ -15,19 +15,60 @@ import ServiceManagement
 @MainActor
 struct CompanionManagerCommandTests {
 
-    @Test func companionManagerUsesInjectedWorkspaceSettingsStore() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerWorkspaceSettingsStoreTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerWorkspaceSettingsStoreTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-
+    @Test func generalSessionAnswersWorkspaceCommandsWithSelectAProject() async throws {
+        let suiteName = "CompanionManagerGeneralWorkspaceCommandTests"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        // A legacy workspace setting must not be used behind the user's back.
+        let legacyWorkspace = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: legacyWorkspace) }
+        defaults.set(legacyWorkspace.path, forKey: WorkspaceSettingsStore.selectedWorkspacePathDefaultsKey)
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory()
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            runStatusIdleReturnDelay: .seconds(60)
         )
-        store.selectedWorkspacePath = "/Users/example/SharedProject"
 
-        #expect(manager.workspaceSettingsStore.selectedWorkspacePath == "/Users/example/SharedProject")
+        manager.handleFinalTranscriptForTesting("git status")
+        for _ in 0..<200 where manager.latestResultSummary == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        #expect(manager.latestResultSummary == WorkspaceCommandExecutor.projectRequiredSummary)
+        #expect(manager.runStatus == .finished(success: false))
+    }
+
+    @Test func projectSessionRunsWorkspaceCommandsInTheProjectFolder() async throws {
+        let suiteName = "CompanionManagerProjectWorkspaceCommandTests"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
+        let projectFolder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lorelei-project-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: projectFolder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: projectFolder) }
+        let agentStore = AgentProjectStore.makeTransientInMemory()
+        let project = try agentStore.addProject(name: "Project", directoryURL: projectFolder)
+        _ = try agentStore.select(agentID: agentStore.selectedAgentID, projectID: project.id)
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: agentStore,
+            runStatusIdleReturnDelay: .seconds(60)
+        )
+
+        manager.handleFinalTranscriptForTesting("git status")
+        for _ in 0..<300 where manager.latestResultSummary == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+
+        // The folder is not a repository, so git itself answers - from the
+        // project folder, not a "select a project" refusal.
+        let summary = try #require(manager.latestResultSummary)
+        #expect(summary != WorkspaceCommandExecutor.projectRequiredSummary)
+        #expect(summary.localizedCaseInsensitiveContains("not a git repository"))
     }
 
     @Test func companionManagerRunsDesktopActionThroughInjectedAppServerRunnerImmediately() async throws {
@@ -613,10 +654,7 @@ struct CompanionManagerCommandTests {
     @Test func companionManagerRunsWorkspaceWriteCodexCommandImmediately() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerWorkspaceWriteImmediateTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerWorkspaceWriteImmediateTests")
-        let directoryURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = directoryURL.path
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,

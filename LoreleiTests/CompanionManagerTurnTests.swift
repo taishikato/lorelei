@@ -347,10 +347,7 @@ struct CompanionManagerTurnTests {
     @Test func companionManagerRunsReadOnlyUtteranceOnSharedThread() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerReadOnlySharedThreadTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerReadOnlySharedThreadTests")
-        let directoryURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = directoryURL.path
         let factoryCallCount = AsyncCounter()
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
@@ -404,10 +401,7 @@ struct CompanionManagerTurnTests {
     @Test func companionManagerRunsWorkspaceWriteOnSharedThread() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerWorkspaceWriteSharedThreadTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerWorkspaceWriteSharedThreadTests")
-        let directoryURL = try makeTemporaryDirectory()
-        defer { try? FileManager.default.removeItem(at: directoryURL) }
         let store = WorkspaceSettingsStore(defaults: defaults)
-        store.selectedWorkspacePath = directoryURL.path
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
