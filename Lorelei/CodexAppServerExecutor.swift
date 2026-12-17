@@ -89,11 +89,10 @@ final class CodexAppServerTraceBuffer: @unchecked Sendable {
     }
 }
 
-// The app target defaults to MainActor isolation. Swift 6.3 and later
-// (Xcode 27) then reject the test actors' conformance unless the protocol is
-// nonisolated, while Swift 6.2 (Xcode 26, used by CI) rejects those actors
-// when it is.
-#if compiler(>=6.3)
+// The app target defaults to MainActor isolation. Swift 6.4 (Xcode 27) then
+// rejects the test actors' conformance unless the protocol is nonisolated,
+// while the Swift in Xcode 26.6, used by CI, rejects those actors when it is.
+#if compiler(>=6.4)
 nonisolated protocol CodexAppServerTransporting: Sendable {
     func send(line: String) async throws
     func nextLine() async throws -> String?
