@@ -57,7 +57,7 @@ struct VoiceSessionTests {
         session = VoiceSession(
             runner: makeFinderRunner(window, interpreter),
             listener: listener,
-            workspace: workspace,
+            absences: [.init(center: workspace, name: .init("away"))],
             patience: .milliseconds(30),
             messageDuration: .seconds(30)
         )
@@ -240,12 +240,23 @@ struct VoiceSessionTests {
     }
 
     /// A locked or sleeping Mac must not go on listening to the room.
-    @Test(arguments: [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification])
-    func endsWhenNobodyIsThere(_ name: Notification.Name) async throws {
+    @Test func endsWhenNobodyIsThere() async throws {
         try await start()
-        workspace.post(name: name, object: nil)
+        workspace.post(name: .init("away"), object: nil)
         try await wait("the end") { session.microphone == .off }
         #expect(!listener.isOn)
+
+        // And not only the first time.
+        try await start()
+        workspace.post(name: .init("away"), object: nil)
+        try await wait("the second end") { session.microphone == .off }
+    }
+
+    @Test func knowsEverySignOfAbsence() {
+        #expect(Set(VoiceSession.Absence.all.map(\.name.rawValue)) == [
+            "NSWorkspaceWillSleepNotification", "NSWorkspaceScreensDidSleepNotification",
+            "NSWorkspaceSessionDidResignActiveNotification", "com.apple.screenIsLocked"
+        ])
     }
 
     @Test func doesNothingWhenFinderIsNotInFront() async throws {
@@ -286,6 +297,7 @@ struct VoiceSessionShortcutTests {
     private let interpreter = FakeFinderInterpreter()
     private let listener = ScriptedListener()
     private let launches = LaunchCounter()
+    private let dictation: BuddyDictationManager
     private let session: VoiceSession
     private let manager: CompanionManager
 
@@ -293,9 +305,15 @@ struct VoiceSessionShortcutTests {
         let suite = "VoiceSession-\(UUID().uuidString)"
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
+        dictation = BuddyDictationManager(
+            audioInputDeviceStore: AudioInputDeviceStore(defaults: defaults),
+            transcriptionProvider: ScriptedSpeech(),
+            audioCapture: SilentAudioCapture()
+        )
         let runner = makeFinderRunner(window, interpreter)
         session = VoiceSession(runner: runner, listener: listener)
         manager = CompanionManager(
+            buddyDictationManager: dictation,
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
@@ -331,6 +349,18 @@ struct VoiceSessionShortcutTests {
         press()
         #expect(session.microphone == .off && !listener.isOn)
         #expect(launches.value == 0)
+    }
+
+    /// Each of them would take the other's words.
+    @Test func doesNotStartWhileDictationRecords() async throws {
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        #expect(dictation.isDictationInProgress)
+        press()
+        #expect(session.microphone == .off && listener.starts == 0)
+        dictation.cancelCurrentDictation()
+        try await start()
     }
 
     @Test func escapeTwiceStopsTheWorkOnly() async throws {

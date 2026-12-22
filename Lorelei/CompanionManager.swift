@@ -598,7 +598,11 @@ final class CompanionManager: ObservableObject {
         switch kind {
         case .command:
             if let voiceSession {
-                if tagged.transition == .pressed { voiceSession.toggle() }
+                // Ctrl+Shift dictation has the microphone until it is done.
+                if tagged.transition == .pressed,
+                   voiceSession.isActive || !buddyDictationManager.isDictationInProgress {
+                    voiceSession.toggle()
+                }
                 return
             }
             handleCommandShortcutTransition(tagged.transition)

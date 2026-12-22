@@ -33,10 +33,23 @@ final class VoiceSession: ObservableObject {
     var isActive: Bool { microphone != .off }
     var level: Float { microphone == .listening ? listener.level : 0 }
 
+    /// A sign that nobody sits at this Mac any more.
+    struct Absence {
+        let center: NotificationCenter
+        let name: Notification.Name
+
+        /// The lock screen tells only the distributed center.
+        static let all = [
+            NSWorkspace.willSleepNotification, NSWorkspace.screensDidSleepNotification,
+            NSWorkspace.sessionDidResignActiveNotification
+        ].map { Absence(center: NSWorkspace.shared.notificationCenter, name: $0) }
+            + [Absence(center: DistributedNotificationCenter.default(), name: .init("com.apple.screenIsLocked"))]
+    }
+
     private let runner: FinderCommandRunner
     private let listener: any SpeechListening
     private let requestAccess: () async -> Bool
-    private let workspace: NotificationCenter
+    private let absences: [Absence]
     private let patience: Duration
     private let messageDuration: Duration
     private let doneDuration = Duration.milliseconds(1500)
@@ -55,7 +68,8 @@ final class VoiceSession: ObservableObject {
     private var waiting: Task<Void, Never>?
     private var hiding: Task<Void, Never>?
     private var watching: Task<Void, Never>?
-    private var endings: [NSObjectProtocol] = []
+    /// Undo what listens for the user leaving.
+    private var endings: [() -> Void] = []
 #if DEBUG
     /// Kinds and times, never words.
     var onEvent: ((String) -> Void)?
@@ -65,14 +79,14 @@ final class VoiceSession: ObservableObject {
         runner: FinderCommandRunner,
         listener: any SpeechListening,
         requestAccess: @escaping () async -> Bool = { true },
-        workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
+        absences: [Absence] = Absence.all,
         patience: Duration = .milliseconds(1500),
         messageDuration: Duration = .seconds(4)
     ) {
         self.runner = runner
         self.listener = listener
         self.requestAccess = requestAccess
-        self.workspace = workspace
+        self.absences = absences
         self.patience = patience
         self.messageDuration = messageDuration
     }
@@ -120,10 +134,11 @@ final class VoiceSession: ObservableObject {
             }
         }
         // Nobody is there to talk to it.
-        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            endings.append(workspace.addObserver(forName: name, object: nil, queue: .main) {
+        endings = absences.map { absence in
+            let observer = absence.center.addObserver(forName: absence.name, object: nil, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.end() }
-            })
+            }
+            return { absence.center.removeObserver(observer) }
         }
     }
 
@@ -167,7 +182,7 @@ final class VoiceSession: ObservableObject {
         microphone = .off
         target = nil
         watching?.cancel()
-        endings.forEach(workspace.removeObserver)
+        endings.forEach { $0() }
         endings = []
     }
 

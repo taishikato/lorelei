@@ -12,7 +12,7 @@ import Testing
 @testable import Lorelei
 
 @MainActor
-private final class SilentAudioCapture: BuddyAudioCapturing {
+final class SilentAudioCapture: BuddyAudioCapturing {
     let needsMicrophoneAccess = false
     private(set) var isRunning = false
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws { isRunning = true }
@@ -21,7 +21,7 @@ private final class SilentAudioCapture: BuddyAudioCapturing {
 
 /// Says what a test tells it to, when it tells it to.
 @MainActor
-private final class ScriptedSpeech: BuddyTranscriptionProvider, BuddyStreamingTranscriptionSession {
+final class ScriptedSpeech: BuddyTranscriptionProvider, BuddyStreamingTranscriptionSession {
     let displayName = "Scripted"
     let requiresSpeechRecognitionPermission = false
     let isConfigured = true
