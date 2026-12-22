@@ -137,7 +137,8 @@ final class AXFinderWindow: FinderWindowControlling {
     }
 
     private func viewMenu(of finder: AXUIElement, _ processID: pid_t) throws -> Menu? {
-        if let menu, menu.processID == processID { return menu }
+        // Without Sort By, look again: turning groups off brings it back.
+        if let menu, menu.processID == processID, menu.sortMenu != nil { return menu }
         guard let menuBar: AXUIElement = try finder.value(kAXMenuBarAttribute) else { return nil }
         for item: AXUIElement in try menuBar.value(kAXChildrenAttribute) ?? []
         where try item.value(kAXTitleAttribute) == "View" {
