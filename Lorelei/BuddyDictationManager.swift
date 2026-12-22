@@ -402,6 +402,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.init(audioInputDeviceStore: AudioInputDeviceStore())
     }
 
+    /// Words so far, while the user is still speaking.
+    var onPartialTranscript: ((String) -> Void)?
+
     init(
         audioInputDeviceStore: AudioInputDeviceStore,
         transcriptionProvider: (any BuddyTranscriptionProvider)? = nil
@@ -705,6 +708,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 onTranscriptUpdate: { [weak self] transcriptText in
                     Task { @MainActor in
                         self?.latestRecognizedText = transcriptText
+                        self?.onPartialTranscript?(transcriptText)
                     }
                 },
                 onFinalTranscriptReady: { [weak self] transcriptText in

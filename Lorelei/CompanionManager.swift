@@ -156,6 +156,14 @@ final class CompanionManager: ObservableObject {
     private let stopEscalationWait: @Sendable () async throws -> Void
     /// Tests inject a fake so no real accessibility action ever runs.
     private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
+    /// Handles requests made in Finder with Apple's on-device model alone.
+    /// A prototype: nil, and Finder requests go to Codex, unless turned on
+    /// with `defaults write dev.taishi.lorelei LoreleiFinderPrototypeEnabled -bool YES`.
+    private let finderRunner: FinderCommandRunner?
+    /// The current press of the shortcut belongs to `finderRunner`.
+    private var isFinderTurn = false
+    private var finderTask: Task<Void, Never>?
+    private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
     private var codexAppServerExecutor: CodexAppServerExecutor?
@@ -233,7 +241,7 @@ final class CompanionManager: ObservableObject {
 
     /// Stop is only meaningful for an in-flight command turn.
     var canStopCurrentRun: Bool {
-        isAssistantTurnActive
+        isAssistantTurnActive || finderTask != nil
     }
 
     /// Identity of the in-flight command turn, or nil between turns.
@@ -283,7 +291,9 @@ final class CompanionManager: ObservableObject {
         stopEscalationWait: (@Sendable () async throws -> Void)? = nil,
         overlayWindowManager: (any OverlayWindowManaging)? = nil,
         audioFeedback: BuddyAudioFeedbacking? = nil,
-        desktopActionExecutor: (any DesktopActionExecuting)? = nil
+        desktopActionExecutor: (any DesktopActionExecuting)? = nil,
+        finderRunner: FinderCommandRunner? = nil,
+        presentFinderMessage: ((String) -> Void)? = nil
     ) {
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
@@ -333,6 +343,12 @@ final class CompanionManager: ObservableObject {
         }
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
         self.desktopActionExecutorOverride = desktopActionExecutor
+        self.finderRunner = finderRunner ?? (
+            UserDefaults.standard.bool(forKey: "LoreleiFinderPrototypeEnabled")
+                ? FinderCommandRunner(window: AXFinderWindow(), interpreter: AppleFinderRequestInterpreter())
+                : nil
+        )
+        self.presentFinderMessage = presentFinderMessage
     }
 
     func start() {
@@ -374,6 +390,7 @@ final class CompanionManager: ObservableObject {
 
         currentResponseTask?.cancel()
         currentResponseTask = nil
+        finderRunner?.stop()
         _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
         stoppingTurn?.escalation?.cancel()
@@ -547,6 +564,7 @@ final class CompanionManager: ObservableObject {
         switch transition {
         case .pressed:
             guard !buddyDictationManager.isDictationInProgress else { return }
+            beginFinderTurnIfNeeded()
             setRunStatusListening()
 
             if !isOverlayVisible {
@@ -572,7 +590,7 @@ final class CompanionManager: ObservableObject {
                     submitDraftText: { [weak self] finalTranscript in
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
-                        self?.handleFinalTranscriptLocally(finalTranscript)
+                        self?.handleSpokenTranscript(finalTranscript)
                     }
                 )
             }
@@ -684,6 +702,7 @@ final class CompanionManager: ObservableObject {
                 guard let self else { return false }
                 // Keep command-turn UI (.working / .needsApproval) intact.
                 return self.currentResponseTask == nil
+                    && self.finderTask == nil
                     && self.pendingCodexAppServerApproval == nil
             }
         )
@@ -699,12 +718,62 @@ final class CompanionManager: ObservableObject {
     }
 
     func handleDebugPrompt(_ prompt: String) {
-        handleFinalTranscriptLocally(prompt)
+        beginFinderTurnIfNeeded()
+        handleSpokenTranscript(prompt)
+    }
+
+    func waitForFinderTaskForTesting() async {
+        await finderTask?.value
     }
 #endif
 
+    // MARK: - Finder on Apple's on-device model
+
+    /// Decides at the press, while the window the user means is in front.
+    /// Speech during a Codex turn still steers that turn.
+    private func beginFinderTurnIfNeeded() {
+        isFinderTurn = !isAssistantTurnActive && finderRunner?.beginListening() == true
+        // A run that new speech holds never resumes, even if nothing is said.
+        finderTask = nil
+        buddyDictationManager.onPartialTranscript = isFinderTurn
+            ? { [weak self] in self?.finderRunner?.hearPartial($0) }
+            : nil
+    }
+
+    private func handleSpokenTranscript(_ transcript: String) {
+        guard isFinderTurn, let finderRunner else {
+            handleFinalTranscriptLocally(transcript)
+            return
+        }
+        isFinderTurn = false
+        cancelTranscribingWatchdog()
+        runStatus = .working("Finder")
+        finderTask = Task { @MainActor in
+            let start = ContinuousClock.now
+            let outcome = await finderRunner.run(transcript)
+            LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
+            if outcome == .interrupted { return }
+            finderTask = nil
+            runStatus = .idle
+            if case .say(let message) = outcome { showFinderMessage(message) }
+        }
+    }
+
+    private func showFinderMessage(_ message: String) {
+        if let presentFinderMessage {
+            presentFinderMessage(message)
+        } else {
+            dictationHUD.show(message, durationSeconds: 3)
+        }
+    }
+
     func stopCurrentRun() {
         speechOutput.stopSpeaking()
+        finderRunner?.stop()
+        if finderTask != nil {
+            finderTask = nil
+            runStatus = .idle
+        }
 
         guard currentResponseTask != nil
             || pendingCodexAppServerApproval != nil
@@ -1576,7 +1645,7 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
-        let shouldPlayCue = runStatus != .listening
+        let shouldPlayCue = runStatus != .listening && !isFinderTurn
         runStatus = .listening
         if shouldPlayCue {
             audioFeedback.play(.listeningStarted, spokenSummary: nil)
@@ -1586,7 +1655,7 @@ final class CompanionManager: ObservableObject {
     private func setRunStatusTranscribing() {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
-        let shouldPlayCue = runStatus != .transcribing
+        let shouldPlayCue = runStatus != .transcribing && !isFinderTurn
         runStatus = .transcribing
         if shouldPlayCue {
             audioFeedback.play(.listeningEnded, spokenSummary: nil)
