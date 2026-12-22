@@ -294,12 +294,14 @@ struct FinderCheckTests {
     private func check(
         _ prompt: String = "Show this folder as a list and sort by size.",
         in folder: String = folder,
+        expecting expected: FinderGoal = FinderGoal(view: .list, sort: .size),
         then second: Second? = nil,
         after delay: Duration = .milliseconds(1)
     ) -> Bool {
         manager.runFinderCheck(FinderCheckRequest(
             folder: folder,
             prompt: prompt,
+            expected: expected,
             interruption: second.map { (delay, $0 == .correction ? "Actually, sort by name." : nil) }
         ))
     }
@@ -423,60 +425,114 @@ struct FinderCheckTests {
         #expect(window.pressed == [.view(.list), .sort(.size)])
     }
 
-    /// Both of these end sorted by name, but only one of them is clean.
-    @Test func reportTellsACleanCorrectionFromALateOne() async throws {
+    private static let corrected = FinderGoal(view: .list, sort: .name)
+
+    @Test func reportsACleanCorrection() async throws {
         let gate = holdFirstRequest()
-        #expect(check(then: .correction))
+        #expect(check(expecting: Self.corrected, then: .correction))
         await manager.waitForFinderCheckForTesting()
         await gate.release()
-        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .inTime)
-        #expect(window.pressed == [.view(.list), .sort(.name)])
+        let report = try #require(await manager.finderCheckReportForTesting())
+        #expect(report.reachedGoal)
+        #expect(report.unwantedBefore.isEmpty)
+        #expect(report.unwantedAfter.isEmpty)
     }
 
-    @Test func reportSaysWhenTheRunWasAlreadyOver() async throws {
-        #expect(check(then: .correction, after: .seconds(1)))
-        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .tooLate)
+    /// The run was interrupted, but the correction was not understood.
+    @Test func reportsACorrectionThatDidNothing() async throws {
+        let gate = holdFirstRequest()
+        #expect(manager.runFinderCheck(FinderCheckRequest(
+            folder: Self.folder,
+            prompt: "Show this folder as a list and sort by size.",
+            expected: Self.corrected,
+            interruption: (.milliseconds(1), "mumble")
+        )))
+        await manager.waitForFinderCheckForTesting()
+        await gate.release()
+        #expect(!(try #require(await manager.finderCheckReportForTesting()).reachedGoal))
     }
 
-    @Test func reportSaysTheStopHeld() async throws {
+    @Test func reportsACorrectionThatCameTooLate() async throws {
+        #expect(check(expecting: Self.corrected, then: .correction, after: .milliseconds(500)))
+        let report = try #require(await manager.finderCheckReportForTesting())
+        #expect(report.events.last?.event == .tooLate)
+        #expect(!report.reachedGoal)
+    }
+
+    @Test func reportsAStopThatHeld() async throws {
         let gate = holdFirstRequest()
         #expect(check(then: .stop))
         await manager.waitForFinderCheckForTesting()
         await gate.release()
-        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .inTime)
+        #expect(try #require(await manager.finderCheckReportForTesting()).unwantedAfter.isEmpty)
+    }
+
+    @Test(arguments: [
+        ("list,name", FinderGoal(view: .list, sort: .name)), ("dateAdded", FinderGoal(sort: .dateAdded)),
+        ("none", FinderGoal())
+    ])
+    func readsTheExpectedWindow(_ expect: String, _ goal: FinderGoal) throws {
+        let url = try #require(URL(string: "lorelei://finder-check?folder=/a&prompt=x&expect=\(expect)"))
+        #expect(LoreleiDebugURLHandler.finderCheckRequest(url: url)?.expected == goal)
+    }
+
+    /// A check that cannot be scored is not run.
+    @Test(arguments: ["", "&expect=lists"])
+    func refusesACheckWithoutAKnownGoal(_ expect: String) throws {
+        let url = try #require(URL(string: "lorelei://finder-check?folder=/a&prompt=x\(expect)"))
+        #expect(LoreleiDebugURLHandler.finderCheckRequest(url: url) == nil)
     }
 }
 
 struct FinderCheckReportTests {
-    private func verdict(_ events: FinderCheckReport.Event...) -> FinderCheckReport.Verdict {
-        var report = FinderCheckReport()
+    private func report(
+        expecting view: FinderView?, _ sort: FinderSort?, endingWith end: (FinderView, FinderSort),
+        _ events: FinderCheckReport.Event...
+    ) -> FinderCheckReport {
+        let start = FinderWindowState(place: .init(windowID: 1, folder: "a"), view: .icons, sort: .kind, available: [])
+        var report = FinderCheckReport(expected: FinderGoal(view: view, sort: sort), start: start)
         for (index, event) in events.enumerated() { report.add(event, at: .milliseconds(index)) }
-        return report.verdict
+        report.end = start
+        report.end?.view = end.0
+        report.end?.sort = end.1
+        return report
     }
 
-    @Test func correctionBeforeAnythingWasReplaced() {
-        #expect(verdict(.pressed(.view(.list)), .corrected, .pressed(.sort(.name))) == .inTime)
-        #expect(verdict(.corrected, .pressed(.view(.list)), .pressed(.sort(.name))) == .inTime)
-    }
-
-    @Test func correctionAfterTheWrongSortWasSent() {
-        #expect(verdict(
+    /// Both end sorted by name, but only the first never showed another order.
+    @Test func aLateCorrectionLeavesATrace() {
+        let clean = report(
+            expecting: .list, .name, endingWith: (.list, .name),
+            .pressed(.view(.list)), .corrected, .pressed(.sort(.name))
+        )
+        let late = report(
+            expecting: .list, .name, endingWith: (.list, .name),
             .pressed(.view(.list)), .pressed(.sort(.size)), .corrected, .pressed(.sort(.name))
-        ) == .afterAPress)
+        )
+        #expect(clean.reachedGoal && late.reachedGoal)
+        #expect(clean.unwantedBefore.isEmpty)
+        #expect(late.unwantedBefore == [.sort(.size)])
+        #expect(late.unwantedAfter.isEmpty)
     }
 
-    @Test func stepsSentAfterTheyWereTakenBackAreABug() {
-        #expect(verdict(.corrected, .pressed(.sort(.size)), .pressed(.sort(.name))) == .keptGoing)
-        #expect(verdict(.pressed(.view(.list)), .stopped, .pressed(.sort(.size))) == .keptGoing)
+    @Test func aStepSentAfterItWasTakenBackIsFound() {
+        let kept = report(
+            expecting: .icons, nil, endingWith: (.icons, .size), .corrected, .pressed(.sort(.size))
+        )
+        #expect(kept.unwantedAfter == [.sort(.size)])
+        #expect(!kept.reachedGoal)
     }
 
-    @Test func stopIsJudgedByWhatFollows() {
-        #expect(verdict(.stopped) == .inTime)
-        #expect(verdict(.pressed(.view(.list)), .stopped) == .afterAPress)
+    @Test func anyStepAfterStopIsUnwanted() {
+        let kept = report(
+            expecting: .list, .size, endingWith: (.list, .size),
+            .pressed(.view(.list)), .stopped, .pressed(.sort(.size))
+        )
+        #expect(kept.unwantedAfter == [.sort(.size)])
     }
 
-    @Test func runsWithoutAnInterruptionAreNotCounted() {
-        #expect(verdict(.pressed(.view(.list)), .shown(.view(.list))) == .uninterrupted)
-        #expect(verdict(.pressed(.view(.list)), .tooLate) == .tooLate)
+    /// What the request leaves out has to stay as it was.
+    @Test func changingMoreThanWasAskedMissesTheGoal() {
+        #expect(!report(expecting: .list, nil, endingWith: (.list, .size)).reachedGoal)
+        #expect(report(expecting: .list, nil, endingWith: (.list, .kind)).reachedGoal)
     }
 }

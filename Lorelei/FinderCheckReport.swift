@@ -8,9 +8,11 @@
 #if DEBUG
 import Foundation
 
-/// A window that ends up right can still have flickered through a sort order
-/// nobody wanted, so the report keeps the order of events.
-nonisolated struct FinderCheckReport: Equatable, Sendable {
+/// Scores three things apart: whether the interruption landed, whether the
+/// window ended up as expected, and which presses nobody wanted. A window
+/// that ends up right can still have flickered through a wrong sort order,
+/// and a correction nobody understood changes nothing at all.
+nonisolated struct FinderCheckReport: Sendable {
     enum Event: Equatable, Sendable {
         case pressed(FinderStep)
         /// The window was seen to show it.
@@ -21,68 +23,56 @@ nonisolated struct FinderCheckReport: Equatable, Sendable {
         case tooLate
     }
 
-    enum Verdict: String, Sendable {
-        case uninterrupted
-        /// Nothing the user took back had been sent yet.
-        case inTime = "in time"
-        /// Something they took back had already been sent. Slow, not wrong.
-        case afterAPress = "after a press"
-        case tooLate = "too late"
-        /// Something they took back was sent after they took it back.
-        case keptGoing = "KEPT GOING"
-    }
-
+    let expected: FinderGoal
+    let start: FinderWindowState
+    /// Nil when the test folder is no longer in front.
+    var end: FinderWindowState?
     private(set) var events: [(event: Event, at: Duration)] = []
 
-    static func == (left: Self, right: Self) -> Bool {
-        left.events.elementsEqual(right.events) { $0 == $1 }
+    init(expected: FinderGoal, start: FinderWindowState) {
+        self.expected = expected
+        self.start = start
     }
 
     mutating func add(_ event: Event, at time: Duration) {
         events.append((event, time))
     }
 
-    var verdict: Verdict {
-        if events.contains(where: { $0.event == .tooLate }) { return .tooLate }
-        guard let interruption = events.firstIndex(where: { $0.event == .corrected || $0.event == .stopped }) else {
-            return .uninterrupted
-        }
-        let before = Self.presses(in: events[..<interruption])
-        let after = Self.presses(in: events[interruption...])
-        if events[interruption].event == .stopped {
-            if !after.isEmpty { return .keptGoing }
-            return before.isEmpty ? .inTime : .afterAPress
-        }
-        if after.indices.contains(where: { Self.isReplaced(after[$0], by: after[($0 + 1)...]) }) { return .keptGoing }
-        return before.contains { Self.isReplaced($0, by: after[...]) } ? .afterAPress : .inTime
+    var reachedGoal: Bool {
+        end?.view == expected.view ?? start.view && end?.sort == expected.sort ?? start.sort
+    }
+
+    /// Already sent when the user changed their mind. Slow, not wrong.
+    var unwantedBefore: [FinderStep] { presses(in: events[..<interruption]).filter(isUnwanted) }
+
+    /// Sent once they had. Always a bug, and after Stop so is any press.
+    var unwantedAfter: [FinderStep] {
+        let later = events[interruption...]
+        return later.first?.event == .stopped ? presses(in: later) : presses(in: later).filter(isUnwanted)
     }
 
     /// Without the folder or the words, like every log line.
     var summary: String {
-        let start = events.first { if case .pressed = $0.event { true } else { false } }?.at
-        let seen = events.first { if case .shown = $0.event { true } else { false } }?.at
-        let steps = events.map { "\($0.event) \(Self.milliseconds($0.at))" }.joined(separator: ", ")
-        return "\(verdict.rawValue); first press \(start.map(Self.milliseconds) ?? "none"), "
-            + "first change seen \(seen.map(Self.milliseconds) ?? "none"); \(steps)"
+        let interrupted = events.indices.contains(interruption) ? "\(events[interruption].event)" : "none"
+        let steps = events.map { "\($0.event) \(Int(($0.at / .milliseconds(1)).rounded())) ms" }
+        return "interruption \(interrupted); goal \(reachedGoal ? "reached" : "MISSED"); "
+            + "unwanted presses \(unwantedBefore.count) before, \(unwantedAfter.count) after; "
+            + steps.joined(separator: ", ")
     }
 
-    private static func presses(in events: ArraySlice<(event: Event, at: Duration)>) -> [FinderStep] {
+    private var interruption: Int {
+        events.firstIndex { [.corrected, .stopped, .tooLate].contains($0.event) } ?? events.endIndex
+    }
+
+    private func presses(in events: ArraySlice<(event: Event, at: Duration)>) -> [FinderStep] {
         events.compactMap { if case .pressed(let step) = $0.event { step } else { nil } }
     }
 
-    /// A later step set the same thing to another value.
-    private static func isReplaced(_ step: FinderStep, by later: ArraySlice<FinderStep>) -> Bool {
-        later.contains {
-            switch (step, $0) {
-            case (.view(let old), .view(let new)): old != new
-            case (.sort(let old), .sort(let new)): old != new
-            default: false
-            }
+    private func isUnwanted(_ step: FinderStep) -> Bool {
+        switch step {
+        case .view(let view): view != expected.view
+        case .sort(let sort): sort != expected.sort
         }
-    }
-
-    private static func milliseconds(_ duration: Duration) -> String {
-        "\(Int((duration / .milliseconds(1)).rounded())) ms"
     }
 }
 #endif

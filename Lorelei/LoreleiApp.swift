@@ -17,6 +17,8 @@ struct FinderCheckRequest {
     /// The full path. A name could also be some other folder.
     let folder: String
     let prompt: String
+    /// How the window should end up. What it leaves out should not change.
+    let expected: FinderGoal
     let interruption: (delay: Duration, prompt: String?)?
 }
 
@@ -43,19 +45,32 @@ enum LoreleiDebugURLHandler {
         return AXProbeRequest(wake: wake)
     }
 
-    /// Parses `lorelei://finder-check?folder=PATH&prompt=...`, optionally with
-    /// `after=MS` and `then=...` for a correction, or `after=MS` alone for Stop.
+    /// Parses `lorelei://finder-check?folder=PATH&prompt=...&expect=list,name`,
+    /// optionally with `after=MS` and `then=...` for a correction, or
+    /// `after=MS` alone for Stop. `expect=none` is for requests to refuse.
     static func finderCheckRequest(url: URL) -> FinderCheckRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-check" else { return nil }
         func value(_ name: String) -> String? {
             components.queryItems?.first { $0.name == name }?.value
         }
-        guard let folder = value("folder"), !folder.isEmpty, let prompt = value("prompt") else { return nil }
+        guard let folder = value("folder"), !folder.isEmpty, let prompt = value("prompt"),
+              let expect = value("expect") else { return nil }
+        var expected = FinderGoal()
+        for name in expect.split(separator: ",").map(String.init) where name != "none" {
+            if let view = FinderView(rawValue: name) {
+                expected.view = view
+            } else if let sort = FinderSort(rawValue: name) {
+                expected.sort = sort
+            } else {
+                return nil
+            }
+        }
         let delay = value("after").flatMap(Int.init)
         return FinderCheckRequest(
             folder: folder,
             prompt: prompt,
+            expected: expected,
             interruption: delay.map { (.milliseconds($0), value("then")) }
         )
     }

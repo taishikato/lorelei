@@ -124,14 +124,13 @@ final class FinderCommandRunner {
     }
 
 #if DEBUG
-    /// The front window, if it shows the folder at this path. A window that
-    /// only tells its title could be any folder of that name, so it is nil.
-    func frontPlace(atPath path: String) -> FinderWindowState.Place? {
-        guard window.isFinderInFront, let place = window.read()?.place,
-              let front = URL(string: place.folder), front.isFileURL,
+    /// The front window, if it shows the folder at this path.
+    func frontState(atPath path: String) -> FinderWindowState? {
+        guard window.isFinderInFront, let state = window.read(),
+              let front = URL(string: state.place.folder), front.isFileURL,
               front.resolvingSymlinksInPath().path == URL(filePath: path).resolvingSymlinksInPath().path
         else { return nil }
-        return place
+        return state
     }
 
     /// Listens in a place already checked, with no second look that could

@@ -739,13 +739,14 @@ final class CompanionManager: ObservableObject {
             LoreleiDiagLog.log("finder-check: refused, the prototype is off or Lorelei is busy")
             return false
         }
-        guard let place = finderRunner.frontPlace(atPath: check.folder) else {
+        guard let state = finderRunner.frontState(atPath: check.folder) else {
             LoreleiDiagLog.log("finder-check: refused, the test folder is not in front")
             return false
         }
+        let place = state.place
         finderRunner.beginListening(at: place)
         let start = ContinuousClock.now
-        var report = FinderCheckReport()
+        var report = FinderCheckReport(expected: check.expected, start: state)
         func add(_ event: FinderCheckReport.Event) { report.add(event, at: start.duration(to: .now)) }
         finderRunner.onCheckEvent = { add($0) }
         let id = startFinderRun(check.prompt, with: finderRunner)
@@ -767,7 +768,7 @@ final class CompanionManager: ObservableObject {
                     stopCurrentRun()
                     return
                 }
-                guard finderRunner.frontPlace(atPath: check.folder) == place else {
+                guard finderRunner.frontState(atPath: check.folder)?.place == place else {
                     LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
                     return
                 }
@@ -783,6 +784,7 @@ final class CompanionManager: ObservableObject {
             await first?.value
             await interruption?.value
             await second?.value
+            report.end = finderRunner.frontState(atPath: check.folder)
             LoreleiDiagLog.log("finder-check: \(report.summary)")
             return report
         }
