@@ -329,6 +329,8 @@ private enum BuddyDictationStartSource {
 private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
+    /// Words so far, while the user is still speaking.
+    let hearPartialTranscript: ((String) -> Void)?
 }
 
 @MainActor
@@ -402,9 +404,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         self.init(audioInputDeviceStore: AudioInputDeviceStore())
     }
 
-    /// Words so far, while the user is still speaking.
-    var onPartialTranscript: ((String) -> Void)?
-
     init(
         audioInputDeviceStore: AudioInputDeviceStore,
         transcriptionProvider: (any BuddyTranscriptionProvider)? = nil
@@ -441,13 +440,15 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     func startPushToTalkFromKeyboardShortcut(
         currentDraftText: String,
         updateDraftText: @escaping (String) -> Void,
-        submitDraftText: @escaping (String) -> Void
+        submitDraftText: @escaping (String) -> Void,
+        hearPartialTranscript: ((String) -> Void)? = nil
     ) async {
         await startPushToTalk(
             startSource: .keyboardShortcut,
             currentDraftText: currentDraftText,
             updateDraftText: updateDraftText,
             submitDraftText: submitDraftText,
+            hearPartialTranscript: hearPartialTranscript,
             shouldAutomaticallySubmitFinalDraftOnStop: currentDraftText
                 .trimmingCharacters(in: .whitespacesAndNewlines)
                 .isEmpty
@@ -512,6 +513,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         currentDraftText: String,
         updateDraftText: @escaping (String) -> Void,
         submitDraftText: @escaping (String) -> Void,
+        hearPartialTranscript: ((String) -> Void)? = nil,
         shouldAutomaticallySubmitFinalDraftOnStop: Bool
     ) async {
         guard !isDictationInProgress else { return }
@@ -558,7 +560,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         latestRecognizedText = ""
         draftCallbacks = BuddyDictationDraftCallbacks(
             updateDraftText: updateDraftText,
-            submitDraftText: submitDraftText
+            submitDraftText: submitDraftText,
+            hearPartialTranscript: hearPartialTranscript
         )
         activeStartSource = startSource
         shouldAutomaticallySubmitFinalDraft = shouldAutomaticallySubmitFinalDraftOnStop
@@ -708,7 +711,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 onTranscriptUpdate: { [weak self] transcriptText in
                     Task { @MainActor in
                         self?.latestRecognizedText = transcriptText
-                        self?.onPartialTranscript?(transcriptText)
+                        self?.draftCallbacks?.hearPartialTranscript?(transcriptText)
                     }
                 },
                 onFinalTranscriptReady: { [weak self] transcriptText in

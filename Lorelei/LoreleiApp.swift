@@ -83,7 +83,9 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
-    private let companionManager = CompanionManager()
+    private let companionManager = CompanionManager(
+        finderRunner: FinderCommandRunner.prototypeIfEnabled()
+    )
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
 #endif

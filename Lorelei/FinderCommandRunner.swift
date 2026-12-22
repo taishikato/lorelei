@@ -41,20 +41,25 @@ final class FinderCommandRunner {
     private let window: any FinderWindowControlling
     private let interpreter: any FinderRequestInterpreting
     private let pollInterval: Duration
-    private let pollLimit: Int
+    private let changeTimeout: Duration
     private let partialSettleDelay: Duration
+
+    private struct Request {
+        let place: FinderWindowState.Place
+        let interpretation: Task<FinderRequest, Error>
+        /// How the window should end up, including what this request kept
+        /// from the one it corrected. Nil unless it asks for a change.
+        let goal: Task<FinderGoal?, Never>
+    }
 
     /// Changes whenever the user takes over: they started to speak, or
     /// pressed Stop. A run acts only while the turn it started in is current.
     private var turn = 0
     private var target: FinderWindowState.Place?
-    /// The goal a new utterance interrupted, so a correction can keep the
-    /// part it does not mention.
-    private var unfinished: FinderGoal?
-    private var running: FinderGoal?
-    /// The turn new speech interrupted, in case its request is still being
-    /// worked out.
-    private var interruptedTurn: Int?
+    private var current: Request?
+    /// The request new speech interrupted in this same window, so a
+    /// correction can keep the part it does not mention.
+    private var interrupted: Request?
     private var guess: (words: [String], task: Task<FinderRequest, Error>)?
     private var guessDelay: Task<Void, Never>?
 
@@ -62,35 +67,42 @@ final class FinderCommandRunner {
         window: any FinderWindowControlling,
         interpreter: any FinderRequestInterpreting,
         pollInterval: Duration = .milliseconds(20),
-        pollLimit: Int = 75,
+        changeTimeout: Duration = .milliseconds(1500),
         partialSettleDelay: Duration = .milliseconds(200)
     ) {
         self.window = window
         self.interpreter = interpreter
         self.pollInterval = pollInterval
-        self.pollLimit = pollLimit
+        self.changeTimeout = changeTimeout
         self.partialSettleDelay = partialSettleDelay
+    }
+
+    /// The prototype, when it is turned on with
+    /// `defaults write dev.taishi.lorelei LoreleiFinderPrototypeEnabled -bool YES`.
+    static func prototypeIfEnabled() -> FinderCommandRunner? {
+        guard UserDefaults.standard.bool(forKey: "LoreleiFinderPrototypeEnabled") else { return nil }
+        return FinderCommandRunner(window: AXFinderWindow(), interpreter: AppleFinderRequestInterpreter())
     }
 
     /// The user began to speak. Holds any run at its current step and
     /// remembers the window they are looking at. False when another app is in
     /// front, and the request belongs elsewhere.
     func beginListening() -> Bool {
-        interruptedTurn = turn
         turn += 1
         dropGuess()
-        unfinished = running
-        running = nil
-        target = nil
-        guard window.isFinderInFront else {
-            unfinished = nil
-            return false
-        }
+        let isFinderInFront = window.isFinderInFront
         // Finder that cannot be read still owns the request: `run` says so
         // rather than letting it reach an outside AI.
-        target = window.read()?.place
-        interpreter.prewarm()
-        return true
+        target = isFinderInFront ? window.read()?.place : nil
+        interrupted = nil
+        if let current, current.place == target {
+            interrupted = current
+        } else {
+            current?.interpretation.cancel()
+        }
+        current = nil
+        if target != nil { interpreter.prewarm() }
+        return isFinderInFront
     }
 
     /// Words so far. Starts working out what they mean once they pause, but
@@ -107,35 +119,41 @@ final class FinderCommandRunner {
     }
 
     func stop() {
-        interruptedTurn = nil
         turn += 1
         dropGuess()
-        running = nil
-        unfinished = nil
+        current?.interpretation.cancel()
+        interrupted?.interpretation.cancel()
+        current = nil
+        interrupted = nil
     }
 
     func run(_ transcript: String) async -> FinderOutcome {
-        guard target != nil else {
-            unfinished = nil
-            return .say("I can't read this Finder window.")
-        }
+        guard let target else { return .say("I can't read this Finder window.") }
         let myTurn = turn
+        let interpretation = takeGuess(for: transcript)
+            ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
+        let goal = Task { [interrupted] () -> FinderGoal? in
+            guard case .change(let asked)? = try? await interpretation.value else { return nil }
+            guard asked.view == nil || asked.sort == nil,
+                  let earlier = await interrupted?.goal.value else { return asked }
+            return asked.completed(by: earlier)
+        }
+        interrupted = nil
+        current = Request(place: target, interpretation: interpretation, goal: goal)
+        defer {
+            if turn == myTurn { current = nil }
+        }
+
         let request: FinderRequest
         do {
-            request = try await interpret(transcript)
+            request = try await interpretation.value
         } catch {
             guard turn == myTurn else { return .interrupted }
-            unfinished = nil
             LoreleiDiagLog.log("finder: interpret failed \(type(of: error))")
             return .say("I didn't get that. Try again.")
         }
-        guard turn == myTurn else {
-            if interruptedTurn == myTurn, case .change(let goal) = request { unfinished = goal }
-            return .interrupted
-        }
+        guard turn == myTurn else { return .interrupted }
 
-        let interrupted = unfinished
-        unfinished = nil
         switch request {
         case .stop:
             return .stopped
@@ -144,12 +162,9 @@ final class FinderCommandRunner {
         case .question:
             guard let state = window.read(), state.place == target else { return .say("That window is gone.") }
             return .say(Self.describe(state))
-        case .change(let asked):
-            let goal = interrupted.map(asked.completed(by:)) ?? asked
-            running = goal
-            let outcome = await reach(goal, turn: myTurn)
-            if turn == myTurn { running = nil }
-            return outcome
+        case .change:
+            guard let goal = await goal.value, turn == myTurn else { return .interrupted }
+            return await reach(goal, turn: myTurn)
         }
     }
 
@@ -175,20 +190,25 @@ final class FinderCommandRunner {
     }
 
     private func took(_ step: FinderStep, turn myTurn: Int) async -> Bool {
-        for _ in 0 ..< pollLimit {
+        let deadline = ContinuousClock.now + changeTimeout
+        repeat {
             if let state = window.read(), state.shows(step) { return true }
             try? await Task.sleep(for: pollInterval)
             guard turn == myTurn else { return false }
-        }
+        } while ContinuousClock.now < deadline
         return false
     }
 
-    private func interpret(_ transcript: String) async throws -> FinderRequest {
-        defer { dropGuess() }
-        if let guess, guess.words == Self.words(transcript) {
-            return try await guess.task.value
+    /// The guess belongs to the run from here on, so later speech cannot
+    /// cancel it by dropping its own.
+    private func takeGuess(for transcript: String) -> Task<FinderRequest, Error>? {
+        guard let guess, guess.words == Self.words(transcript) else {
+            dropGuess()
+            return nil
         }
-        return try await interpreter.interpret(transcript)
+        guessDelay = nil
+        self.guess = nil
+        return guess.task
     }
 
     private func dropGuess() {

@@ -157,10 +157,9 @@ final class CompanionManager: ObservableObject {
     /// Tests inject a fake so no real accessibility action ever runs.
     private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
     /// Handles requests made in Finder with Apple's on-device model alone.
-    /// A prototype: nil, and Finder requests go to Codex, unless turned on
-    /// with `defaults write dev.taishi.lorelei LoreleiFinderPrototypeEnabled -bool YES`.
+    /// Nil, and Finder requests go to Codex, unless the prototype is on.
     private let finderRunner: FinderCommandRunner?
-    /// The current press of the shortcut belongs to `finderRunner`.
+    /// Finder was in front when the shortcut was pressed.
     private var isFinderTurn = false
     private var finderTask: Task<Void, Never>?
     private let presentFinderMessage: ((String) -> Void)?
@@ -343,11 +342,7 @@ final class CompanionManager: ObservableObject {
         }
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
         self.desktopActionExecutorOverride = desktopActionExecutor
-        self.finderRunner = finderRunner ?? (
-            UserDefaults.standard.bool(forKey: "LoreleiFinderPrototypeEnabled")
-                ? FinderCommandRunner(window: AXFinderWindow(), interpreter: AppleFinderRequestInterpreter())
-                : nil
-        )
+        self.finderRunner = finderRunner
         self.presentFinderMessage = presentFinderMessage
     }
 
@@ -565,6 +560,9 @@ final class CompanionManager: ObservableObject {
         case .pressed:
             guard !buddyDictationManager.isDictationInProgress else { return }
             beginFinderTurnIfNeeded()
+            let hearPartialTranscript: ((String) -> Void)? = isFinderTurn
+                ? { [weak self] in self?.finderRunner?.hearPartial($0) }
+                : nil
             setRunStatusListening()
 
             if !isOverlayVisible {
@@ -591,7 +589,8 @@ final class CompanionManager: ObservableObject {
                         self?.lastTranscript = finalTranscript
                         print("🗣️ Companion received transcript: \(finalTranscript)")
                         self?.handleSpokenTranscript(finalTranscript)
-                    }
+                    },
+                    hearPartialTranscript: hearPartialTranscript
                 )
             }
         case .released:
@@ -730,31 +729,29 @@ final class CompanionManager: ObservableObject {
     // MARK: - Finder on Apple's on-device model
 
     /// Decides at the press, while the window the user means is in front.
-    /// Speech during a Codex turn still steers that turn.
     private func beginFinderTurnIfNeeded() {
-        isFinderTurn = !isAssistantTurnActive && finderRunner?.beginListening() == true
+        isFinderTurn = finderRunner?.beginListening() == true
         // A run that new speech holds never resumes, even if nothing is said.
         finderTask = nil
-        buddyDictationManager.onPartialTranscript = isFinderTurn
-            ? { [weak self] in self?.finderRunner?.hearPartial($0) }
-            : nil
     }
 
     private func handleSpokenTranscript(_ transcript: String) {
-        guard isFinderTurn, let finderRunner else {
+        defer { isFinderTurn = false }
+        // Speech during a running Codex turn still steers it.
+        guard isFinderTurn, activeTurn == nil, let finderRunner else {
             handleFinalTranscriptLocally(transcript)
             return
         }
-        isFinderTurn = false
         cancelTranscribingWatchdog()
-        runStatus = .working("Finder")
+        // A Codex turn that is starting or winding down keeps its status.
+        if !isAssistantTurnActive { runStatus = .working("Finder") }
         finderTask = Task { @MainActor in
             let start = ContinuousClock.now
             let outcome = await finderRunner.run(transcript)
             LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
             if outcome == .interrupted { return }
             finderTask = nil
-            runStatus = .idle
+            if !isAssistantTurnActive { runStatus = .idle }
             if case .say(let message) = outcome { showFinderMessage(message) }
         }
     }
@@ -1149,6 +1146,8 @@ final class CompanionManager: ObservableObject {
         if drainingTurn?.taskID != responseTaskTracker.currentTaskID {
             currentResponseTask?.cancel()
         }
+        finderRunner?.stop()
+        finderTask = nil
         _ = resolvePendingCodexAppServerApproval(.cancel)
         lastTranscript = transcript
         if appendUserEntry {
@@ -1667,6 +1666,7 @@ final class CompanionManager: ObservableObject {
         // Defense in depth: never steal an in-flight command turn's status.
         guard currentResponseTask == nil, pendingCodexAppServerApproval == nil else { return }
         ownsSystemDictationRunStatus = true
+        isFinderTurn = false
         setRunStatusListening()
     }
 

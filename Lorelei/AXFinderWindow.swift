@@ -35,32 +35,49 @@ final class AXFinderWindow: FinderWindowControlling {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
     }
 
+    private var front: (window: AXUIElement, id: Int)?
+
     func read() -> FinderWindowState? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == "com.apple.finder" else { return nil }
-        let finder = AXUIElementCreateApplication(app.processIdentifier)
-        // Finder can hang on a slow volume; never hang with it.
-        AXUIElementSetMessagingTimeout(finder, 0.5)
-        guard let window: AXUIElement = finder.value(kAXFocusedWindowAttribute),
-              let folder: String = window.value(kAXTitleAttribute) else { return nil }
+        return try? readWindow(of: AXUIElementCreateApplication(app.processIdentifier), app.processIdentifier)
+    }
+
+    func press(_ step: FinderStep) -> Bool {
+        guard let item = items?.elements[step] else { return false }
+        let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
+        // No reply in time does not mean it failed; the window tells.
+        return result == .success || result == .cannotComplete
+    }
+
+    private func readWindow(of finder: AXUIElement, _ processID: pid_t) throws -> FinderWindowState? {
+        guard let window: AXUIElement = try finder.value(kAXFocusedWindowAttribute),
+              let title: String = try window.value(kAXTitleAttribute) else { return nil }
         let place = FinderWindowState.Place(
-            windowID: Int(bitPattern: CFHash(window)),
-            folder: window.value(kAXDocumentAttribute) ?? folder
+            windowID: id(of: window),
+            folder: try window.value(kAXDocumentAttribute) ?? title
         )
-        if let state = state(of: finder, processID: app.processIdentifier, place: place) { return state }
+        if let state = try state(of: finder, processID, place: place) { return state }
         // Finder may have rebuilt its menus since they were last walked.
         items = nil
-        return state(of: finder, processID: app.processIdentifier, place: place)
+        return try state(of: finder, processID, place: place)
+    }
+
+    private func id(of window: AXUIElement) -> Int {
+        if let front, CFEqual(front.window, window) { return front.id }
+        let id = (front?.id ?? 0) + 1
+        front = (window, id)
+        return id
     }
 
     private func state(
-        of finder: AXUIElement, processID: pid_t, place: FinderWindowState.Place
-    ) -> FinderWindowState? {
-        guard let items = menuItems(of: finder, processID: processID) else { return nil }
+        of finder: AXUIElement, _ processID: pid_t, place: FinderWindowState.Place
+    ) throws -> FinderWindowState? {
+        guard let items = try menuItems(of: finder, processID) else { return nil }
         var state = FinderWindowState(place: place, available: [])
         for (step, item) in items {
-            if item.value(kAXEnabledAttribute) == true { state.available.insert(step) }
-            guard let mark: String = item.value(kAXMenuItemMarkCharAttribute), !mark.isEmpty else { continue }
+            if try item.value(kAXEnabledAttribute) == true { state.available.insert(step) }
+            guard let mark: String = try item.value(kAXMenuItemMarkCharAttribute), !mark.isEmpty else { continue }
             switch step {
             case .view(let view): state.view = view
             case .sort(let sort): state.sort = sort
@@ -71,26 +88,21 @@ final class AXFinderWindow: FinderWindowControlling {
         return state.available.contains(where: \.isView) ? state : nil
     }
 
-    func press(_ step: FinderStep) -> Bool {
-        guard let item = items?.elements[step] else { return false }
-        return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
-    }
-
-    private func menuItems(of finder: AXUIElement, processID: pid_t) -> [FinderStep: AXUIElement]? {
+    private func menuItems(of finder: AXUIElement, _ processID: pid_t) throws -> [FinderStep: AXUIElement]? {
         if let items, items.processID == processID { return items.elements }
-        guard let menuBar: AXUIElement = finder.value(kAXMenuBarAttribute) else { return nil }
+        guard let menuBar: AXUIElement = try finder.value(kAXMenuBarAttribute) else { return nil }
         var found: [FinderStep: AXUIElement] = [:]
-        func collect(_ element: AXUIElement, depth: Int) {
+        func collect(_ element: AXUIElement, depth: Int) throws {
             guard depth < 6 else { return }
-            for child: AXUIElement in element.value(kAXChildrenAttribute) ?? [] {
-                if let command: String = child.value(kAXIdentifierAttribute), let step = Self.commands[command] {
+            for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
+                if let command: String = try child.value(kAXIdentifierAttribute), let step = Self.commands[command] {
                     found[step] = child
                 }
-                collect(child, depth: depth + 1)
+                try collect(child, depth: depth + 1)
             }
         }
-        for menu: AXUIElement in menuBar.value(kAXChildrenAttribute) ?? [] {
-            collect(menu, depth: 0)
+        for menu: AXUIElement in try menuBar.value(kAXChildrenAttribute) ?? [] {
+            try collect(menu, depth: 0)
             // The View menu holds every command, so stop there.
             if !found.isEmpty { break }
         }
@@ -133,10 +145,16 @@ private extension FinderStep {
     }
 }
 
+private struct FinderNotResponding: Error {}
+
 private extension AXUIElement {
-    func value<T>(_ attribute: String) -> T? {
+    /// Finder can hang on a slow volume. The timeout holds for one element
+    /// only, and the first one missed ends the whole read.
+    func value<T>(_ attribute: String) throws -> T? {
+        AXUIElementSetMessagingTimeout(self, 0.5)
         var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(self, attribute as CFString, &value) == .success else { return nil }
-        return value as? T
+        let result = AXUIElementCopyAttributeValue(self, attribute as CFString, &value)
+        if result == .cannotComplete { throw FinderNotResponding() }
+        return result == .success ? value as? T : nil
     }
 }

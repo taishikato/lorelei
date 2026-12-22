@@ -52,6 +52,7 @@ final class FakeFinderInterpreter: FinderRequestInterpreting {
     struct Refused: Error {}
     var answers: [String: FinderRequest] = [:]
     var gate: SleepGate?
+    var slow: [String: SleepGate] = [:]
     private(set) var asked: [String] = []
 
     func prewarm() {}
@@ -59,6 +60,7 @@ final class FakeFinderInterpreter: FinderRequestInterpreting {
     func interpret(_ transcript: String) async throws -> FinderRequest {
         asked.append(transcript)
         try? await gate?.wait()
+        try await slow[transcript]?.wait()
         if let goal = FinderPhraseParser.parse(transcript) { return .change(goal) }
         guard let answer = answers[transcript] else { throw Refused() }
         return answer
@@ -71,7 +73,7 @@ func makeFinderRunner(_ window: FakeFinderWindow, _ interpreter: FakeFinderInter
         window: window,
         interpreter: interpreter,
         pollInterval: .milliseconds(1),
-        pollLimit: 5,
+        changeTimeout: .milliseconds(20),
         partialSettleDelay: .zero
     )
 }
@@ -130,6 +132,72 @@ struct FinderCommandRunnerTests {
         interpreter.gate = nil
         #expect(await runner.run("Actually, sort by name.") == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    /// The first request was being worked out ahead of time, and the
+    /// correction is understood before it is.
+    @Test func correctionThatOvertakesTheFirstRequestKeepsItsView() async {
+        let window = FakeFinderWindow(sort: .kind)
+        let interpreter = FakeFinderInterpreter()
+        let gate = SleepGate()
+        interpreter.slow = ["rows please, biggest things together": gate]
+        interpreter.answers["rows please, biggest things together"] = .change(FinderGoal(view: .list, sort: .size))
+        let runner = makeFinderRunner(window, interpreter)
+        _ = runner.beginListening()
+        runner.hearPartial("rows please, biggest things together")
+        while interpreter.asked.isEmpty { await Task.yield() }
+        let first = Task { await runner.run("Rows please, biggest things together.") }
+        for _ in 0..<20 { await Task.yield() }
+
+        _ = runner.beginListening()
+        let second = Task { await runner.run("Actually, sort by name.") }
+        while interpreter.asked.count < 2 { await Task.yield() }
+        await gate.release()
+
+        #expect(await first.value == .interrupted)
+        #expect(await second.value == .done)
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    /// A run that ends late must not cancel what the next one is waiting for.
+    @Test func lateFirstRequestLeavesTheNextOneAlone() async {
+        let window = FakeFinderWindow(sort: .kind)
+        let interpreter = FakeFinderInterpreter()
+        let firstGate = SleepGate()
+        let secondGate = SleepGate()
+        interpreter.slow = ["rows please": firstGate, "alphabetize this": secondGate]
+        interpreter.answers["rows please"] = .change(FinderGoal(view: .list))
+        interpreter.answers["alphabetize this"] = .change(FinderGoal(sort: .name))
+        let runner = makeFinderRunner(window, interpreter)
+        _ = runner.beginListening()
+        let first = Task { await runner.run("rows please") }
+        while interpreter.asked.isEmpty { await Task.yield() }
+
+        _ = runner.beginListening()
+        runner.hearPartial("alphabetize this")
+        while interpreter.asked.count < 2 { await Task.yield() }
+        await firstGate.release()
+        #expect(await first.value == .interrupted)
+        let second = Task { await runner.run("Alphabetize this.") }
+        await secondGate.release()
+        #expect(await second.value == .done)
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    @Test func interruptedGoalDoesNotFollowTheUserToAnotherFolder() async {
+        let window = FakeFinderWindow(sort: .kind)
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        window.afterPress = { _ in
+            window.move(to: "Documents")
+            window.state?.view = .icons
+            _ = runner.beginListening()
+        }
+        #expect(await runner.run(request) == .interrupted)
+        window.afterPress = nil
+        #expect(await runner.run("Sort by name.") == .done)
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+        #expect(window.state?.view == .icons)
     }
 
     @Test func takingItBackStopsWhereItIs() async {
