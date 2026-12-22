@@ -612,6 +612,8 @@ struct SpokenRequestTests {
     @Test func aNegationReachesOverAPause() {
         #expect(hear([(0, "Don't sort these files"), (400, "by size")]).last
             == .request("Don't sort these files by size", isAddressed: true))
+        #expect(hear([(0, "Do not sort these files."), (400, "By size.")]).last
+            == .request("Do not sort these files By size.", isAddressed: true))
     }
 
     @Test(arguments: ["actually no sort by size", "No sort by size", "sorry I meant sort by size"])
@@ -626,6 +628,9 @@ struct SpokenRequestTests {
     @Test func laterItIsARequestOfItsOwn() {
         #expect(hear([(0, "Don't sort these files"), (4000, "by size")]).last
             == .request("by size", isAddressed: false))
+        #expect(hear([(0, "Don't sort these files."), (400, "Put the photo on the shelf instead.")]).last == .nothing)
+        #expect(hear([(0, "Don't sort by name."), (400, "Sort by size.")]).last
+            == .request("Sort by size.", isAddressed: true))
         #expect(hear([(0, "Don't sort these files"), (40_000, "by size")]).last == .nothing)
     }
 

@@ -85,10 +85,12 @@ nonisolated struct SpokenRequest: Sendable {
         if let unfinished {
             // 'No' and then a pause is not 'no icons'.
             let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished.text)) ? ", " : " "
-            text = unfinished.text + pause + words
-        } else if let last, isSameBreath, Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)) {
+            text = Self.open(unfinished.text) + pause + words
+        } else if let last, isSameBreath, Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)),
+                  FinderEvidence.namesAnything(in: spoken), !Self.isInstruction(spoken),
+                  !Self.matches("\(Self.lead)(\(Self.story))\\b", spoken) {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
-            text = last.text + " " + words
+            text = Self.open(last.text) + " " + words
         }
         if question == .sortByWhat, Self.matches(Self.sortAnswer, spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
@@ -185,8 +187,8 @@ nonisolated struct SpokenRequest: Sendable {
     /// size' is no request. And 'could you sort these' does not say how.
     private static func isOpen(_ text: String) -> Bool {
         openings.contains(text)
-            || isBegun(text) && !matches("\\b(by|as) \\w+", text) && !FinderEvidence.namesAnything(in: text)
-                && !FinderEvidence.asksForMore(in: text)
+            || matches("\(lead)(\(wrapper) )?(\(changing))( (\(objects)))*$", text)
+                && !FinderEvidence.namesAnything(in: text) && !FinderEvidence.asksForMore(in: text)
             || matches("\\b(\(openEnds))$", text)
             // Whose words come next. 'To' is easily heard as 'too'.
             || matches("\\b(said|says|told|tells|asked|asks)( \\w+){0,3}$", text)
@@ -242,6 +244,9 @@ nonisolated struct SpokenRequest: Sendable {
     /// The verbs that say nothing without a view or an order.
     private static let changing = "sort|sorting|sorted|order|ordering|arrange|arranging|organize|organizing|group|line (this|these|it|them)"
         + "|show|see|view|switch|switching|change|changing|flip|make|put|putting|pop|display|turn|set|list"
+    /// What can stand between such a verb and how it should be.
+    private static let objects = "me|it|this|these|them|those|that|everything|all|of|the|my|whole|entire|current|front|here|in|to|into"
+        + "|over|back|up|out|on|please|just|sorted|ordered|arranged|(\(content))\\w*"
     /// What a folder holds. 'Sort the laundry by size' is not for Finder.
     private static let content = "file|folder|finder|window|item|thing|stuff|document|doc|pdf|photo|picture|image|video|song|download"
         + "|screenshot|app|content|icon|list|view|project|one|invoice|receipt|note|recording"
@@ -278,6 +283,12 @@ nonisolated struct SpokenRequest: Sendable {
     /// 'By' is easily heard as 'my'.
     private static let sortAnswer = "^(by |my |the |file )*(\\w+ )?(\(sortKeys))( \\w+){0,2}$"
     private static let sortKeys = "name|size|kind|type|date|tags?|modified|created|added|opened"
+
+    /// The recognizer ends every part with a period, also in mid-sentence.
+    /// 'Do not sort these. By size.' would ask for the size.
+    private static func open(_ text: String) -> String {
+        text.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".,!?")))
+    }
 
     private static func plain(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")

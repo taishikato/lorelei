@@ -229,6 +229,10 @@ struct FinderCorrectionEvidenceTests {
         #expect(FinderEvidence.request(FinderGoal(sort: .size), from: transcript) == .unclear)
     }
 
+    @Test func aNegationInOneSentenceHolds() {
+        #expect(FinderEvidence.request(FinderGoal(sort: .size), from: "Do not sort these files By size.") != .change(FinderAsk(FinderGoal(sort: .size))))
+    }
+
     @Test func aCorrectionThatWasUnderstoodCounts() {
         #expect(FinderEvidence.request(FinderGoal(sort: .name), from: "Sort by size, actually by name")
             == .change(FinderAsk(FinderGoal(sort: .name))))

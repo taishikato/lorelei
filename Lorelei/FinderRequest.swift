@@ -348,9 +348,9 @@ nonisolated enum FinderEvidence {
     private static func evidence(for words: String, topic: String, others: String, in text: String) -> Evidence {
         guard has("\\b(\(words))", in: text) else { return .missing }
         if has("\\bkeep ([a-z]+ ){0,3}(\(topic)|\(words))", in: text) { return .kept }
-        let object = "(\(topic)|\(words))[a-z]*\\b(?! ((it|them|this|these|files) )?by (?!([a-z]+ ){0,2}(\(words))))"
+        let object = "(\(topic)|\(words))[a-z]*\\b(?! ((it|them|this|these|the|my|files|folder) ){0,3}by (?!([a-z]+ ){0,2}(\(words))))"
         let calledOff = "\\b((\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no )\(object)"
-            + "( (it|them|this|these|files))?( by( [a-z]+){1,2})?"
+            + "( (it|them|this|these|the|my|files|folder)){0,3}( by( [a-z]+){1,2})?"
         var rest = text[...]
         while let match = rest.range(of: calledOff, options: .regularExpression) {
             rest = rest[match.upperBound...]
