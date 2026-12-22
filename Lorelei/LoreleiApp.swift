@@ -36,6 +36,10 @@ enum LoreleiDebugURLHandler {
         return AXProbeRequest(wake: wake)
     }
 
+    static func isFinderProbe(url: URL) -> Bool {
+        url.scheme == "lorelei" && url.host() == "finder-probe"
+    }
+
     /// Parses `lorelei://wake-probe?on=1|0`. Returns nil when the host is not
     /// wake-probe; otherwise the desired on/off state (default on).
     static func wakeProbeRequest(url: URL) -> Bool? {
@@ -133,6 +137,10 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
                 AXFocusProbe.runAndLog(wake: request.wake)
                 continue
             }
+            if LoreleiDebugURLHandler.isFinderProbe(url: url) {
+                AXFinderWindow.probeAndLog()
+                continue
+            }
             if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
                 if enabled {
                     wakeWordProbe.start()
@@ -160,6 +168,11 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 
         if let request = LoreleiDebugURLHandler.axProbeRequest(url: url) {
             AXFocusProbe.runAndLog(wake: request.wake)
+            return
+        }
+
+        if LoreleiDebugURLHandler.isFinderProbe(url: url) {
+            AXFinderWindow.probeAndLog()
             return
         }
 

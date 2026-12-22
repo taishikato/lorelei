@@ -100,6 +100,32 @@ final class AXFinderWindow: FinderWindowControlling {
     }
 }
 
+#if DEBUG
+extension AXFinderWindow {
+    /// Reads the front Finder window twice, presses nothing, and logs what
+    /// was found without the folder's name.
+    static func probeAndLog() {
+        let window = AXFinderWindow()
+        guard window.isFinderInFront else {
+            LoreleiDiagLog.log("finder-probe: Finder is not in front")
+            return
+        }
+        for pass in ["first", "cached"] {
+            let start = ContinuousClock.now
+            let state = window.read()
+            let took = start.duration(to: .now)
+            let found = window.items?.elements.count ?? 0
+            LoreleiDiagLog.log(
+                "finder-probe: \(pass) read \(took), commands \(found)/\(commands.count), "
+                    + "enabled \(state?.available.count ?? 0), view \(state?.view?.rawValue ?? "unknown"), "
+                    + "sort \(state?.sort?.rawValue ?? "unknown"), window \(state?.place.windowID ?? 0), "
+                    + "folder \(state?.place.folder.hashValue ?? 0)"
+            )
+        }
+    }
+}
+#endif
+
 private extension FinderStep {
     var isView: Bool {
         if case .view = self { return true }
