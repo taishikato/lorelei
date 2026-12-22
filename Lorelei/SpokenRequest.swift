@@ -32,7 +32,7 @@ nonisolated struct SpokenRequest: Sendable {
     private var unfinished: (text: String, asks: ContinuousClock.Instant, until: ContinuousClock.Instant)?
     /// The last request, which short words such as 'by name' can go on from.
     /// Gone once someone talks about something else.
-    private var last: (text: String, ended: ContinuousClock.Instant)?
+    private var last: (text: String, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
     private var question: Question?
     private var stopped: ContinuousClock.Instant?
 
@@ -73,16 +73,21 @@ nonisolated struct SpokenRequest: Sendable {
         }
 
         if let unfinished, began > unfinished.until { self.unfinished = nil }
+        let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
+        let isThanks = (unfinished?.text ?? "").isEmpty && isSameBreath
+            && Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken)
+        // 'Oh.' is no change of topic, and what follows may correct it.
+        if Self.matches("^((\(Self.fillers)) )+$", spoken + " "), !isThanks {
+            let until = max(unfinished?.until ?? ended, ended + patience)
+            unfinished = (unfinished?.text ?? "", ended + patience, until)
+            return .unfinished
+        }
         // Talk is no answer, and its second half could pass for one.
         if question != nil, !Self.isAnswer(spoken) { dropQuestion() }
-        let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
-        if unfinished == nil, isSameBreath,
-           Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) {
-            return .goOn
-        }
+        if isThanks { return .goOn }
 
         var text = words
-        if let unfinished {
+        if let unfinished, !unfinished.text.isEmpty {
             // 'No' and then a pause is not 'no icons'.
             let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished.text)) ? ", " : " "
             text = Self.open(unfinished.text) + pause + words
@@ -107,7 +112,8 @@ nonisolated struct SpokenRequest: Sendable {
         }
         unfinished = nil
 
-        let hasTopic = question != nil || (last.map { $0.ended.duration(to: began) < Self.sameTopic } ?? false)
+        let hasTopic = question != nil
+            || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
         // 'And open the first one', right after a request, is one as well.
         let goesOn = isSameBreath && Self.matches("^(and|then|also|but)\\b", sentence)
         guard goesOn || Self.isInstruction(sentence) || hasTopic && Self.isShort(sentence) || Self.isQuestion(sentence)
@@ -116,13 +122,27 @@ nonisolated struct SpokenRequest: Sendable {
             return .nothing
         }
         question = nil
-        last = (text, ended)
-        return .request(text, isAddressed: isSameBreath || Self.isAddressed(sentence))
+        let isAddressed = isSameBreath || Self.isAddressed(sentence)
+        // 'Do not sort these' is no reason to sort them by what is said next.
+        last = (text, ended, isAddressed, !Self.matches("\\b(don't|do not|not|never|without|stop)\\b", sentence))
+        return .request(text, isAddressed: isAddressed)
+    }
+
+    /// What became of the last request. Short words go on from one that was
+    /// carried out, or that was surely meant for Finder. 'By name' after
+    /// 'I can't do that in Finder yet.' is an answer.
+    mutating func settle(_ outcome: FinderOutcome) {
+        switch outcome {
+        case .done: last?.isTopic = true
+        case .unclear, .stopped: last?.isTopic = false
+        default: if last?.isAddressed == false { last?.isTopic = false }
+        }
     }
 
     /// The rest of the sentence did not come. What to ask, if it matters.
     /// 'Sword by' over a request can only have been 'sort by'.
     mutating func giveUpWaiting(isCorrecting: Bool) -> Question? {
+        if let question { return question }
         let text = Self.plain(unfinished?.text ?? "")
         let isSort = Self.matches("\(Self.lead)(\(Self.wrapper) )?(sort|sorting|order|ordering|arrange|organize)\\b", text)
         guard isSort || Self.matches("\\bby( file| date)?$", text),
@@ -178,7 +198,7 @@ nonisolated struct SpokenRequest: Sendable {
     ].joined(separator: "|")
     /// Nothing yet on their own, but a fine end to a sentence.
     private static let openings: Set<String> = [
-        "hmm", "ok", "okay", "hey", "please", "lorelei", "hey lorelei", "sort", "sort this", "sort these", "order",
+        "please", "sort", "sort this", "sort these", "order",
         "arrange", "organize", "show", "show me", "show this", "show this folder", "switch", "change", "make",
         "make it", "put", "i want", "can you", "could you", "would you", "this", "this folder"
     ]
@@ -227,9 +247,12 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     /// Said before getting to the point.
-    private static let lead = "^((um|uh|hmm|oh|ok|okay|hey|alright|all right|right|so|well|and|then|also|but|now|please|lorelei|finder"
+    private static let lead = "^((\(fillers)|and|then|also|but|now|please|finder"
         + "|actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|never mind|nevermind|scratch that|forget it|you know|just"
-        + "|maybe|yeah|yes|great|good|perfect|cool|nice|thanks|thank you|on second thought|instead|let's see) )*"
+        + "|maybe|on second thought|instead|let's see) )*"
+    /// The part of it that says nothing at all.
+    private static let fillers = "um|uh|hmm|oh|ah|er|ok|okay|hey|alright|all right|right|so|well|lorelei|yeah|yes|great|good|perfect"
+        + "|cool|nice|thanks|thank you"
     private static let wrapper = "(((can|could|would|will) (you|we|i)|do you think you (can|could)|would you mind|do you mind|go ahead and"
         + "|let's|lets|let me|i (want|need|wanna)( you)?( to)?|i'd (like|love|prefer|rather)( you)?( to)?"
         + "|i would (like|love|prefer|rather)( you)?( to)?|we need to|try|try to|how about|what about|why don't you|why don't we)"

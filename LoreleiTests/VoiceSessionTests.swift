@@ -625,9 +625,52 @@ struct SpokenRequestTests {
         #expect(!text.lowercased().contains("no sort"))
     }
 
+    /// Whoever just said not to sort did not ask for anything that 'by size'
+    /// could go on from.
+    @Test(arguments: [1_500, 1_700, 4_000, 29_999]) func aNegationIsNoTopic(_ pause: Int) {
+        #expect(hear([(0, "Don't sort these files."), (pause, "By size.")]).last == .nothing)
+        #expect(hear([(0, "Sort by name."), (3_000, "Don't sort these files."), (pause, "By size.")]).last == .nothing)
+        #expect(hear([(0, "Don't sort these files."), (pause, "Sort by size.")]).last
+            == .request("Sort by size.", isAddressed: true))
+        #expect(hear([(0, "Sort by name."), (pause, "By size.")]).last == .request("By size.", isAddressed: false))
+    }
+
+    /// What the last request led to decides what may go on from it.
+    @Test func onlyWhatWasForFinderIsATopic() {
+        func hearBySize(after first: String, _ outcome: FinderOutcome) -> SpokenRequest.Meaning {
+            var spoken = SpokenRequest()
+            _ = spoken.hear(first, began: start, ended: start)
+            spoken.settle(outcome)
+            return spoken.hear("By size", began: start + .seconds(3), ended: start + .seconds(4))
+        }
+        let request = SpokenRequest.Meaning.request("By size", isAddressed: false)
+        #expect(hearBySize(after: "Don't sort by name, sort by kind", .done) == request)
+        #expect(hearBySize(after: "Sort these files by color", .unsupported) == request)
+        #expect(hearBySize(after: "Do not sort these files", .unsupported) == .nothing)
+        #expect(hearBySize(after: "Sort by name", .unclear) == .nothing)
+        #expect(hearBySize(after: "Put it in a list", .unsupported) == .nothing)
+    }
+
+    @Test(arguments: [
+        ["Oh.", "Sorry, I meant icon view."], ["Oh sorry.", "I meant icon view."], ["Sorry, I meant icon view."],
+        ["Oh.", "Um.", "Actually, icon view."], ["Hmm.", "No, make it icons."]
+    ]) func aCorrectionSurvivesHesitation(_ parts: [String]) {
+        guard case .request(let text, _)? = hear([(0, "Switch to list view.")] + parts.map { (380, $0) }).last else {
+            Issue.record("the correction is lost")
+            return
+        }
+        #expect(text.contains("icon"))
+    }
+
+    @Test func talkAfterHesitationIsStillTalk() {
+        let request = SpokenRequest.Meaning.request("Switch to list view.", isAddressed: true)
+        #expect(hear([(0, "Switch to list view."), (380, "Oh."), (380, "I have to go"), (380, "by size")])
+            == [request, .unfinished, .nothing, .nothing])
+        #expect(hear([(0, "Oh."), (380, "by size")]) == [.unfinished, .nothing])
+        #expect(hear([(0, "Sort by"), (380, "uh"), (380, "name")]).last == .request("Sort by name", isAddressed: true))
+    }
+
     @Test func laterItIsARequestOfItsOwn() {
-        #expect(hear([(0, "Don't sort these files"), (4000, "by size")]).last
-            == .request("by size", isAddressed: false))
         #expect(hear([(0, "Don't sort these files."), (400, "Put the photo on the shelf instead.")]).last == .nothing)
         #expect(hear([(0, "Don't sort by name."), (400, "Sort by size.")]).last
             == .request("Sort by size.", isAddressed: true))
