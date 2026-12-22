@@ -728,13 +728,34 @@ struct SpokenRequestTests {
 
     @Test(arguments: [
         ["Oh.", "Sorry, I meant icon view."], ["Oh sorry.", "I meant icon view."], ["Sorry, I meant icon view."],
-        ["Oh.", "Um.", "Actually, icon view."], ["Hmm.", "No, make it icons."]
+        ["Oh.", "Um.", "Actually, icon view."], ["No.", "Icons."], ["Hmm.", "No, make it icons."]
     ]) func aCorrectionSurvivesHesitation(_ parts: [String]) {
         guard case .request(let text, _)? = hear([(0, "Switch to list view.")] + parts.map { (380, $0) }).last else {
             Issue.record("the correction is lost")
             return
         }
-        #expect(text.contains("icon"))
+        #expect(text.lowercased().contains("icon"))
+    }
+
+    @Test func aPauseInsideAViewsNameIsNoNewRequest() {
+        #expect(hear([(0, "Flip this over to list."), (400, "View and sort it by size.")]).last
+            == .request("Flip this over to list View and sort it by size.", isAddressed: true))
+        #expect(hear([(0, "Sort by size"), (400, "view from up there")]).last == .nothing)
+    }
+
+    @Test func aReasonTakesNothingBack() {
+        #expect(hear([(0, "Switch to gallery view"), (400, "so I can see the pictures")]).last == .goOn)
+        #expect(hear([(0, "Switch to gallery view"), (400, "so I can see the thumbnails better")]).last == .goOn)
+        for other in ["so I can see them as icons", "so I can see no icons", "because I want it by size", "so I said wait", "so anyway I left"] {
+            #expect(hear([(0, "Switch to gallery view"), (400, other)]).last != .goOn)
+        }
+        #expect(hear([(0, "so I can see the pictures")]) == [.nothing])
+    }
+
+    @Test func umInsideARequestIsNothing() {
+        #expect(hear([(0, "Could you, uh, sort everything in here by tags?")])
+            == [.request("Could you, uh, sort everything in here by tags?", isAddressed: false)])
+        #expect(hear([(0, "Sort by name, um")]) == [.unfinished])
     }
 
     @Test func talkAfterHesitationIsStillTalk() {

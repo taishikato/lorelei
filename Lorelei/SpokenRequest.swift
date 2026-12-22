@@ -17,7 +17,8 @@ nonisolated struct SpokenRequest: Sendable {
         /// `isAddressed` is false when it could as well be said to someone in
         /// the room, so an answer to it would only be in the way.
         case request(String, isAddressed: Bool)
-        /// 'Please', right after a request. It takes nothing back.
+        /// 'Please' or 'so I can see them', right after a request. It takes
+        /// nothing back.
         case goOn
         case stop
         case endSession
@@ -75,7 +76,7 @@ nonisolated struct SpokenRequest: Sendable {
         if let unfinished, began > unfinished.until { self.unfinished = nil }
         let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
         let isThanks = (unfinished?.text ?? "").isEmpty && isSameBreath
-            && Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken)
+            && (Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) || Self.isReason(spoken))
         // 'Oh.' is no change of topic, and what follows may correct it.
         if Self.matches("^((\(Self.fillers)) )+$", spoken + " "), !isThanks {
             let until = max(unfinished?.until ?? ended, ended + patience)
@@ -87,10 +88,16 @@ nonisolated struct SpokenRequest: Sendable {
         if isThanks { return .goOn }
 
         var text = words
+        // 'No.' and 'Icons.' ask for icons, and 'no icons' does not.
+        let isCorrecting = unfinished.map { Self.matches("\(Self.lead)$", Self.plain($0.text) + " ") } ?? false
         if let unfinished, !unfinished.text.isEmpty {
             // 'No' and then a pause is not 'no icons'.
             let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished.text)) ? ", " : " "
             text = Self.open(unfinished.text) + pause + words
+        } else if let last, isSameBreath, Self.matches("^view\\b", spoken),
+                  Self.matches("\\b(icons?|list|columns?|gallery)$", Self.plain(last.text)) {
+            // 'Show this as a list', 'view and sort it by size'.
+            text = Self.open(last.text) + " " + words
         } else if let last, isSameBreath, Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)),
                   FinderEvidence.namesAnything(in: spoken), !Self.isInstruction(spoken),
                   !Self.matches("\(Self.lead)(\(Self.story))\\b", spoken) {
@@ -116,7 +123,8 @@ nonisolated struct SpokenRequest: Sendable {
             || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
         // 'And open the first one', right after a request, is one as well.
         let goesOn = isSameBreath && Self.matches("^(and|then|also|but)\\b", sentence)
-        guard goesOn || Self.isInstruction(sentence) || hasTopic && Self.isShort(sentence) || Self.isQuestion(sentence)
+        guard goesOn || Self.isInstruction(sentence)
+                || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
             last = nil
             return .nothing
@@ -213,6 +221,13 @@ nonisolated struct SpokenRequest: Sendable {
             // Whose words come next. 'To' is easily heard as 'too'.
             || matches("\\b(said|says|told|tells|asked|asks)( \\w+){0,3}$", text)
             || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)
+    }
+
+    /// 'So I can see the pictures' tells why, unless it says something else
+    /// about the window as well.
+    private static func isReason(_ text: String) -> Bool {
+        matches("^(so|so that|because) (i|we) (can|could|need|want|have)\\b", text)
+            && !matches("\\b(\(negation)|actually|wait|instead|sorry)\\b", text) && !requestShapes.contains { matches($0, text) }
     }
 
     private static func isAnswer(_ text: String) -> Bool {
@@ -313,10 +328,12 @@ nonisolated struct SpokenRequest: Sendable {
         text.trimmingCharacters(in: .whitespaces.union(CharacterSet(charactersIn: ".,!?")))
     }
 
+    /// 'Um' only means something at the end, where more is coming.
     private static func plain(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
             .joined(separator: " ")
+            .replacingOccurrences(of: "\\b(um|uh|er|ah|hmm) (?=\\w)", with: "", options: .regularExpression)
     }
 
     private static func matches(_ pattern: String, _ text: String) -> Bool {
