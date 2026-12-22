@@ -60,7 +60,7 @@ final class FakeFinderWindow: FinderWindowControlling {
         return true
     }
 
-    func move(to folder: String) {
+    func move(to folder: String?) {
         state?.place = .init(windowID: 1, folder: folder)
     }
 }
@@ -456,6 +456,24 @@ struct FinderCommandRunnerTests {
         #expect(!makeFinderRunner(window, FakeFinderInterpreter()).beginListening())
     }
 
+    /// Another folder of the same name would look the same, so a change could
+    /// land there. Asking about the window is still fine.
+    @Test func unknownFolderIsNotChanged() async {
+        let window = FakeFinderWindow()
+        window.move(to: nil)
+        let interpreter = FakeFinderInterpreter()
+        interpreter.answers["how is this sorted"] = .question
+        let runner = makeFinderRunner(window, interpreter)
+        _ = runner.beginListening()
+        guard case .say = await runner.start(request).value else {
+            Issue.record("expected a message")
+            return
+        }
+        #expect(window.pressed.isEmpty)
+        _ = runner.beginListening()
+        #expect(await runner.start("how is this sorted").value == .say("Icon view, sorted by name"))
+    }
+
     /// Finder is in front but cannot be read: still not a request for Codex.
     @Test func unreadableFinderIsKeptAndChangesNothing() async {
         let window = FakeFinderWindow()
@@ -464,5 +482,31 @@ struct FinderCommandRunnerTests {
         #expect(runner.beginListening())
         #expect(await runner.start(request).value == .say("I can't read this Finder window."))
         #expect(window.pressed.isEmpty)
+    }
+}
+
+struct FinderFolderTests {
+    private func path(_ folders: String...) -> [(name: String, url: URL)] {
+        folders.indices.map { (folders[$0], URL(filePath: "/" + folders[...$0].joined(separator: "/"))) }
+    }
+
+    @Test func folderIsTheOneTheWindowIsNamedAfter() {
+        #expect(AXFinderWindow.folder(titled: "Example", inPath: path("Users", "Example")) == "file:///Users/Example")
+    }
+
+    @Test func aSelectedFileIsNotTheFolder() {
+        #expect(
+            AXFinderWindow.folder(titled: "Example", inPath: path("Users", "Example", "a.txt")) == "file:///Users/Example"
+        )
+    }
+
+    /// Either the inner folder is open, or it is selected in the outer one.
+    @Test func theSameNameTwiceIsNotGuessed() {
+        #expect(AXFinderWindow.folder(titled: "Example", inPath: path("Users", "Example", "Example")) == nil)
+    }
+
+    @Test func withoutAPathThereIsNoFolder() {
+        #expect(AXFinderWindow.folder(titled: "Example", inPath: []) == nil)
+        #expect(AXFinderWindow.folder(titled: "Example", inPath: path("Users")) == nil)
     }
 }

@@ -84,23 +84,28 @@ final class AXFinderWindow: FinderWindowControlling {
               let title: String = try window.value(kAXTitleAttribute) else { return nil }
         return FinderWindowState.Place(
             windowID: id(of: window),
-            folder: try folderURL(in: window, title: title) ?? title
+            folder: try folderURL(in: window, title: title)
         )
     }
 
-    /// Only the path bar tells the folder's URL, so without one two folders
-    /// of the same name look alike. It goes on to a selected file, past the
-    /// folder the window is named after.
+    /// Only the path bar tells the folder's URL.
     private func folderURL(in window: AXUIElement, title: String) throws -> String? {
         guard let sides = try child(of: window, role: kAXSplitGroupRole),
               let content = try child(of: sides, role: kAXSplitGroupRole),
               let pathBar = try child(of: content, role: kAXListRole) else { return nil }
         let steps: [AXUIElement] = try pathBar.value(kAXChildrenAttribute) ?? []
-        for step in steps.reversed() where try step.value(kAXValueAttribute) == title {
-            let url: URL? = try step.value(kAXURLAttribute)
-            return url?.absoluteString
-        }
-        return nil
+        return Self.folder(titled: title, inPath: try steps.compactMap { step in
+            guard let name: String = try step.value(kAXValueAttribute),
+                  let url: URL = try step.value(kAXURLAttribute) else { return nil }
+            return (name, url)
+        })
+    }
+
+    /// The path goes on to whatever is selected, past the folder the window
+    /// is named after. With that name in it twice, it could be either.
+    nonisolated static func folder(titled title: String, inPath path: [(name: String, url: URL)]) -> String? {
+        let matches = path.filter { $0.name == title }
+        return matches.count == 1 ? matches[0].url.absoluteString : nil
     }
 
     private func child(of element: AXUIElement, role: String) throws -> AXUIElement? {
@@ -190,9 +195,8 @@ extension AXFinderWindow {
                 "finder-probe: \(pass) read \(took), commands \(found)/\(views.count + sorts.count), "
                     + "enabled \(state?.available.count ?? 0), view \(state?.view?.rawValue ?? "unknown"), "
                     + "sort \(state?.sort?.rawValue ?? "unknown"), window \(state?.place.windowID ?? 0), "
-                    + "folder \(state?.place.folder.hashValue ?? 0), "
-                    // finder-check only works in a window that tells its URL.
-                    + "folder URL \(state?.place.folder.hasPrefix("file://") == true ? "yes" : "no")"
+                    + "folder \(state?.place.folder?.hashValue ?? 0), "
+                    + "folder known \(state?.place.folder != nil ? "yes" : "no")"
             )
             let checkStart = ContinuousClock.now
             let place = window.placeNow()

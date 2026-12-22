@@ -73,7 +73,9 @@ nonisolated struct FinderWindowState: Equatable, Sendable {
     /// The same window can move to another folder or tab, so both count.
     struct Place: Equatable, Sendable {
         let windowID: Int
-        let folder: String
+        /// Nil when Finder does not tell which folder it is. Two of those
+        /// may differ, so nothing is changed there.
+        let folder: String?
     }
 
     var place: Place

@@ -127,7 +127,7 @@ final class FinderCommandRunner {
     /// The front window, if it shows the folder at this path.
     func frontState(atPath path: String) -> FinderWindowState? {
         guard window.isFinderInFront, let state = window.read(),
-              let front = URL(string: state.place.folder), front.isFileURL,
+              let front = state.place.folder.flatMap(URL.init(string:)), front.isFileURL,
               front.resolvingSymlinksInPath().path == URL(filePath: path).resolvingSymlinksInPath().path
         else { return nil }
         return state
@@ -209,6 +209,9 @@ final class FinderCommandRunner {
             return .say(Self.describe(state))
         case .change:
             guard let goal = await request.goal.value, turn == myTurn else { return .interrupted }
+            guard request.place.folder != nil else {
+                return .say("I can't tell which folder this is. Turn on Finder's path bar and try again.")
+            }
             return await reach(goal, in: request.place, turn: myTurn)
         }
     }
