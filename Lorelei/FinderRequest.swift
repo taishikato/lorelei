@@ -22,11 +22,42 @@ nonisolated struct FinderGoal: Equatable, Sendable {
     var sort: FinderSort?
 
     var isEmpty: Bool { view == nil && sort == nil }
+}
 
-    /// This goal, with the parts it does not mention taken from the one it
-    /// corrects: 'as a list, by size' then 'actually, by name'.
-    func completed(by earlier: FinderGoal) -> FinderGoal {
-        FinderGoal(view: view ?? earlier.view, sort: sort ?? earlier.sort)
+/// What one utterance says about the view, or about the sort order. The
+/// difference between the first two only shows in a correction: after 'as a
+/// list, by size', 'actually, icons' still wants the size order, and
+/// 'forget the sort, just icons' does not.
+nonisolated enum FinderWish<Value: Equatable & Sendable>: Equatable, Sendable {
+    case unmentioned
+    case calledOff
+    case set(Value)
+
+    func resolved(after earlier: Value?) -> Value? {
+        switch self {
+        case .unmentioned: return earlier
+        case .calledOff: return nil
+        case .set(let value): return value
+        }
+    }
+}
+
+nonisolated struct FinderAsk: Equatable, Sendable {
+    var view: FinderWish<FinderView>
+    var sort: FinderWish<FinderSort>
+
+    init(view: FinderWish<FinderView> = .unmentioned, sort: FinderWish<FinderSort> = .unmentioned) {
+        self.view = view
+        self.sort = sort
+    }
+
+    init(_ goal: FinderGoal) {
+        self.init(view: goal.view.map { .set($0) } ?? .unmentioned, sort: goal.sort.map { .set($0) } ?? .unmentioned)
+    }
+
+    /// How the window should end up, given the request this one corrects.
+    func goal(after earlier: FinderGoal? = nil) -> FinderGoal {
+        FinderGoal(view: view.resolved(after: earlier?.view), sort: sort.resolved(after: earlier?.sort))
     }
 }
 
@@ -60,7 +91,7 @@ extension FinderGoal {
 }
 
 nonisolated enum FinderRequest: Equatable, Sendable {
-    case change(FinderGoal)
+    case change(FinderAsk)
     case question
     case stop
     /// Something Lorelei cannot do in Finder. Nothing is changed, not even
@@ -68,198 +99,206 @@ nonisolated enum FinderRequest: Equatable, Sendable {
     case unsupported
 }
 
-/// Reads the plain ways of asking, with no model and no wait. It answers
-/// only when it knows every word, so 'Sort by size and delete the first' or
-/// 'Don't sort by size' is never half understood: those return nil and go
-/// to the model.
+/// Reads the plainest ways of asking, with no model and no wait. It accepts
+/// whole sentences of one shape, 'show/sort ... and ...', and nothing else:
+/// negations, questions and anything unusual return nil and go to the model.
 nonisolated enum FinderPhraseParser {
-    private enum Meaning {
-        case view(FinderView)
-        case sort(FinderSort)
-        /// Takes back what came before, so something must replace it.
-        case correction
-        /// Closes a correction: 'by name instead'.
-        case instead
-        case filler
+    private static let views: [(String, FinderView)] = [
+        ("icons?", .icons), ("list", .list), ("columns?", .columns), ("gallery", .gallery)
+    ]
+    private static let sorts: [(String, FinderSort)] = [
+        ("by (?:file )?name|alphabetically|(?:in )?alphabetical order", .name),
+        ("by (?:kind|type|file type)", .kind),
+        ("by (?:file )?size", .size),
+        ("by (?:date (?:last )?modified|(?:last )?modified date|modification date)", .dateModified),
+        ("by (?:date created|creation date)", .dateCreated),
+        ("by date added", .dateAdded),
+        ("by (?:date )?last opened(?: date)?", .dateLastOpened),
+        ("by tags?", .tags)
+    ]
+
+    private static let opener = pattern(
+        "(?:ok|okay|hey|lorelei|um|uh|hmm|oh|please|now|actually|go ahead and|(?:can|could|would|will) you"
+            + "|i want to|i'd like to|let's)"
+    )
+    private static let object = "(?:me )?(?:(?:this|these|it|them|everything)|(?:this|the|my|these) (?:folder|window|files|items))"
+    private static let showVerb = "(?:show|switch|change|make|set|put|display|use|turn)"
+    private static let sortVerb = "(?:sort|sorted|order|ordered|arrange|arranged|organize|organized)"
+
+    /// 'Show this list' and 'sort the icons' may mean the items, so a view
+    /// needs 'as', 'in' or 'to' before it, 'view' after it, or no object.
+    private static let viewClauses = views.map { word, view in
+        (pattern(
+            "(?:(?:\(showVerb) )?(?:\(object) )?(?:to|as|in|into) (?:an? )?\(word)(?: view)?"
+                + "|(?:\(showVerb) )?(?:\(object) )?(?:(?:to|as|in|into) )?(?:the )?\(word) view"
+                + "|(?:\(showVerb) )?\(word))"
+        ), view)
     }
+    private static let sortClauses = sorts.map { words, sort in
+        (pattern("(?:(?:\(sortVerb)|put) (?:\(object) |(?:this|the|my) list )?)?(?:\(words))"), sort)
+    }
+    private static let joiner = pattern("(?:and then|and also|and|then)")
+    /// Not a bare 'no': 'no icons' and 'no, icons' sound the same.
+    private static let correction = pattern("(?:no wait|wait|actually|sorry|i mean)")
+    private static let closer = pattern("(?:please|instead|now|for me|thanks|thank you)")
 
-    private static let phrases: [[String]: Meaning] = {
-        var table: [[String]: Meaning] = [:]
-        func add(_ meaning: Meaning, _ list: [String]) {
-            for phrase in list { table[phrase.split(separator: " ").map(String.init)] = meaning }
-        }
-        add(.view(.icons), ["icon", "icons"])
-        add(.view(.list), ["list"])
-        add(.view(.columns), ["column", "columns"])
-        add(.view(.gallery), ["gallery"])
-        add(.sort(.name), ["by name", "by file name", "by filename", "name order", "alphabetically", "alphabetical order"])
-        add(.sort(.kind), ["by kind", "by type", "by file type"])
-        add(.sort(.size), ["by size", "by file size", "size order"])
-        add(.sort(.tags), ["by tag", "by tags"])
-        for (key, words) in [
-            (FinderSort.dateModified, ["modified", "last modified"]),
-            (.dateCreated, ["created"]),
-            (.dateAdded, ["added"]),
-            (.dateLastOpened, ["last opened"])
-        ] {
-            for word in words { add(.sort(key), ["by date \(word)", "by \(word)", "by \(word) date"]) }
-        }
-        add(.sort(.dateModified), ["by modification date"])
-        add(.sort(.dateCreated), ["by creation date"])
-        add(.correction, ["actually", "no", "wait", "never mind", "i mean", "sorry"])
-        add(.instead, ["instead", "rather"])
-        add(.filler, [
-            "show", "switch", "change", "make", "set", "put", "use", "display", "view", "see", "sort", "sorted",
-            "order", "ordered", "arrange", "arranged", "organize", "organized",
-            "this", "these", "it", "them", "that", "the", "a", "an", "my", "me", "here",
-            "folder", "window", "files", "file", "items", "everything",
-            "to", "as", "in", "into", "with", "and", "then", "also", "now", "please", "just", "ok", "okay", "hey",
-            "lorelei", "um", "uh", "hmm", "oh", "go", "ahead", "sorting",
-            "can you", "could you", "would you", "will you", "can we", "could we", "i want", "i'd like", "let's"
-        ])
-        // 'Sort this list by size' is about the items, not the view.
-        for verb in orderingVerbs {
-            for word in itemPointers { add(.filler, ["\(verb) \(word) list"]) }
-        }
-        return table
-    }()
-    private static let orderingVerbs = ["sort", "sorting", "order", "arrange", "organize"]
-    private static let itemPointers = ["this", "the", "my", "these", "those", "that"]
-    private static let longestPhrase = phrases.keys.map(\.count).max() ?? 1
-
-    static func isFiller(_ words: [String]) -> Bool {
-        words.allSatisfy { word in
-            if case .filler = phrases[[word]] { return true }
-            return false
-        }
+    private static func pattern(_ words: String) -> Regex<Substring> {
+        try! Regex("\(words)(?: |$)", as: Substring.self)
     }
 
     static func parse(_ transcript: String) -> FinderGoal? {
-        let words = transcript.lowercased()
+        var rest = transcript.lowercased()
             .replacingOccurrences(of: "’", with: "'")
             .split { !$0.isLetter && !$0.isNumber && $0 != "'" }
-            .map(String.init)
-        var goal = FinderGoal()
-        // A second value for the same thing is only clear after a correction.
-        var viewIsSettled = false
-        var sortIsSettled = false
-        var awaitsReplacement = false
-        var index = 0
-        while index < words.count {
-            let match = (1...longestPhrase).reversed().lazy.compactMap { length -> (Meaning, Int)? in
-                guard index + length <= words.count,
-                      let meaning = phrases[Array(words[index ..< index + length])] else { return nil }
-                return (meaning, length)
-            }.first
-            guard let (meaning, length) = match else { return nil }
-            switch meaning {
-            case .view(let view):
-                guard !namesItems(words, at: index) else { return nil }
-                guard !viewIsSettled || goal.view == view else { return nil }
-                // 'By size, no wait, as a list': is the size still wanted?
-                guard !awaitsReplacement || goal.view != nil else { return nil }
-                goal.view = view
-                viewIsSettled = true
-                awaitsReplacement = false
-            case .sort(let sort):
-                guard !sortIsSettled || goal.sort == sort else { return nil }
-                guard !awaitsReplacement || goal.sort != nil else { return nil }
-                goal.sort = sort
-                sortIsSettled = true
-                awaitsReplacement = false
-            case .correction:
-                // 'No icons' and 'No, icons' sound the same.
-                if goal.isEmpty, words[index] == "no" { return nil }
-                viewIsSettled = false
-                sortIsSettled = false
-                awaitsReplacement = !goal.isEmpty
-            case .instead:
-                viewIsSettled = false
-                sortIsSettled = false
-            case .filler:
-                break
-            }
-            index += length
-        }
-        // 'Sort by size, never mind.' takes it back without a replacement.
-        return goal.isEmpty || awaitsReplacement ? nil : goal
-    }
-
-    /// Whether 'icons', 'columns' or 'list' may mean what is in the window
-    /// rather than how it looks: 'Sort the icons', 'List these files'.
-    private static func namesItems(_ words: [String], at index: Int) -> Bool {
-        let next = index + 1 < words.count ? words[index + 1] : nil
-        if words[index] == "list", let next,
-           itemPointers.contains(next) || ["them", "it", "files", "items", "everything"].contains(next) {
+            .joined(separator: " ")[...]
+        func skip(_ pattern: Regex<Substring>) -> Bool {
+            guard let match = rest.prefixMatch(of: pattern), !match.output.isEmpty else { return false }
+            rest = rest[match.range.upperBound...]
             return true
         }
-        guard next != "view", index > 0 else { return false }
-        return itemPointers.contains(words[index - 1]) || orderingVerbs.contains(words[index - 1])
+
+        while skip(opener) {}
+        var goal = FinderGoal()
+        var isCorrection = false
+        while true {
+            if let view = viewClauses.first(where: { skip($0.0) })?.1 {
+                // A correction replaces a value; otherwise each is said once.
+                guard isCorrection ? goal.view != nil && goal.view != view : goal.view == nil else { return nil }
+                goal.view = view
+            } else if let sort = sortClauses.first(where: { skip($0.0) })?.1 {
+                guard isCorrection ? goal.sort != nil && goal.sort != sort : goal.sort == nil else { return nil }
+                goal.sort = sort
+            } else {
+                return nil
+            }
+            while skip(closer) {}
+            if rest.isEmpty { return goal }
+            isCorrection = skip(correction)
+            if !isCorrection { _ = skip(joiner) }
+        }
     }
 }
 
 /// Holds the model to the user's words. The model picks the nearest thing
-/// Finder can do ('date taken' becomes 'date created') and sometimes adds a
-/// view nobody mentioned, so each value it returns needs a word that means
-/// it. A missing word here costs an unanswered request, never a wrong change.
+/// Finder can do ('date taken' becomes 'date created'), adds a view nobody
+/// mentioned, or keeps a value the user took back. A phrase missing here
+/// costs an unanswered request, never a wrong change.
 nonisolated enum FinderEvidence {
-    private static let views: [FinderView: [String]] = [
-        .icons: ["icon", "grid", "thumbnail", "tile"],
-        .list: ["list", "row", "table"],
-        .columns: ["column"],
-        .gallery: ["gallery", "preview", "filmstrip"]
+    private static let views: [FinderView: String] = [
+        .icons: "icon|grid|thumbnail|tile",
+        .list: "list|row|table",
+        .columns: "column",
+        .gallery: "gallery|preview|filmstrip"
     ]
-    private static let sorts: [FinderSort: [String]] = [
-        .name: ["name", "alphabet", "title", "letter", "a to z"],
-        .kind: ["kind", "type", "format"],
-        .size: ["size", "big", "large", "small", "heav", "space", "storage"],
-        .dateModified: ["modif", "changed", "edited", "edits", "updated", "saved", "worked on", "touched"],
-        .dateCreated: ["creation", "created", "made"],
-        .dateAdded: ["added", "arriv", "put into", "put in this", "put in here", "landed", "showed up", "came in"],
-        .dateLastOpened: ["opened", "used", "viewed", "looked at"],
-        .tags: ["tag", "label"]
+    private static let sorts: [FinderSort: String] = [
+        .name: "name|alphabet|title|letter|a to z",
+        .kind: "kind|type|format",
+        .size: "size|big|large|small|heav|space|storage",
+        .dateModified: "modif|changed|edited|edits|updated|saved|worked on|touched",
+        .dateCreated: "creation|created|made",
+        .dateAdded: "added|arriv|put into|put in this|put in here|landed|showed up|came in",
+        .dateLastOpened: "opened|used|viewed|looked at",
+        .tags: "tag|label"
     ]
+    private static let anyView = "view|" + views.values.joined(separator: "|")
+    private static let sorting = "sort|order|arrang|organi"
+    private static let anySort = sorting + "|size|name|kind|type|date|tag"
+    private static let callingOff = "never mind|nevermind|forget|dont|do not|not|stop|skip|cancel|drop|leave"
     /// Finder's own direction is all Lorelei can give.
-    private static let directions = [
-        "reverse", "backwards", "ascending", "descending", "z to a", "smallest", "oldest", "newest", "latest",
-        "biggest first", "largest first", "recent first", "ones first", "files first", "on top", "at the top"
-    ]
+    private static let direction = [
+        "reverse", "backwards", "ascending", "descending", "z to a", "on top", "at the top",
+        "smallest", "oldest", "newest", "latest",
+        "(small|larg|big|heav|old|new|recent|earl)\\w* (\\w+ )?(first|last|to)\\b"
+    ].joined(separator: "|")
+    private static let otherAction = "delete|remove|rename|copy|duplicate|trash|close|hide|email|send|share|zip"
+        + "|compress|eject|print|move|open (the|it|this|that)\\b|new folder"
+    private static let filler = "um|uh|hey|ok|okay|please|now|just|go|ahead|lorelei|can|could|would|you|so"
+    private static let question = "^((um|uh|hey|so|ok|okay|,) )*(did|is|are|was|were|does|do you|which|when|where"
+        + "|what is|whats|what view|how do|how can|how is|how are|can you see|do i|am i)\\b"
 
-    /// Nil when the user did not say what the model claims, or said more.
-    static func supported(_ goal: FinderGoal, by transcript: String) -> FinderGoal? {
-        func mentions(_ stems: [String], in words: [String]) -> Bool {
-            let text = " " + words.joined(separator: " ")
-            return stems.contains { text.contains(" " + $0) }
+    /// The request the user's words support, given what the model made of it.
+    static func request(_ claimed: FinderGoal, from transcript: String) -> FinderRequest {
+        let text = normalized(transcript)
+        if has(question, in: text) { return .question }
+        guard !has("\\b(\(direction))", in: text), !has("\\b(\(otherAction))", in: text) else { return .unsupported }
+
+        var ask = FinderAsk()
+        if let sort = claimed.sort, let words = sorts[sort] {
+            switch evidence(for: words, topic: sorting, in: text) {
+            case .said: ask.sort = .set(sort)
+            case .calledOff: ask.sort = .calledOff
+            case .kept: break
+            case .missing: return .unsupported
+            }
+        } else if has("\\b(\(anySort))", in: text) {
+            ask.sort = .calledOff
         }
-        let words = wanted(transcript.lowercased().split { !$0.isLetter }.map(String.init))
-        guard !mentions(directions, in: words) else { return nil }
-
-        var goal = goal
-        let sortStems = goal.sort.flatMap { sorts[$0] } ?? []
-        if goal.sort != nil, !mentions(sortStems, in: words) { return nil }
-        var viewStems = goal.view.flatMap { views[$0] } ?? []
-        if goal.view != nil, !mentions(viewStems, in: words) {
-            goal.view = nil
-            viewStems = []
+        let isAboutView = has("\\b(\(anyView))", in: text)
+        if let view = claimed.view, let words = views[view], has("\\b(\(words))", in: text) {
+            switch evidence(for: words, topic: anyView + "|no \(words)", in: text) {
+            case .said: ask.view = .set(view)
+            case .calledOff: ask.view = .calledOff
+            case .kept, .missing: break
+            }
+        } else if isAboutView, !has("\\bkeep\\b", in: text) {
+            // They spoke of a view and the model missed it: half a change is
+            // wrong, unless they were calling the view off.
+            guard has("\\b(\(callingOff)|no) ([a-z]+ ){0,2}(\(anyView))", in: text) else { return .unsupported }
+            ask.view = .calledOff
         }
-        guard !goal.isEmpty else { return nil }
-        // They spoke of a view and the model missed it: half a change is wrong.
-        if goal.view == nil, mentions(Array(views.values.joined()), in: words) { return nil }
 
+        let goal = ask.goal()
+        guard !goal.isEmpty else { return .stop }
         // 'Sort by name and open the first one': a part that names nothing in
         // the goal asks for something else.
-        let parts = words.split { ["and", "then", "also", "plus"].contains($0) }.map(Array.init)
+        let wanted = [goal.view.flatMap { views[$0] }, goal.sort.flatMap { sorts[$0] }].compactMap { $0 }
+            .joined(separator: "|")
+        let parts = text.replacingOccurrences(of: "\\b(and|then|also|plus)\\b", with: "&", options: .regularExpression)
+            .split(separator: "&")
         guard parts.allSatisfy({
-            mentions(sortStems + viewStems, in: $0) || FinderPhraseParser.isFiller($0)
-        }) else { return nil }
-        return goal
+            has("\\b(\(wanted))", in: $0)
+                || has("\\b(\(callingOff)|keep)\\b.*\\b(\(anyView)|\(anySort))", in: $0)
+                || has("^((\(filler)|,)? ?)*$", in: $0)
+        }) else { return .unsupported }
+        return .change(ask)
     }
 
-    /// Leaves out what follows 'instead of' and 'rather than'.
-    private static func wanted(_ words: [String]) -> [String] {
-        let end = words.indices.dropLast().first {
-            ["instead of", "rather than"].contains("\(words[$0]) \(words[$0 + 1])")
+    private enum Evidence { case said, calledOff, kept, missing }
+
+    /// Whether the words still stand after the last time their topic was
+    /// called off: 'by name, no, leave the sorting' does not want a sort.
+    private static func evidence(for words: String, topic: String, in text: String) -> Evidence {
+        guard has("\\b(\(words))", in: text) else { return .missing }
+        if has("\\bkeep ([a-z]+ ){0,3}(\(topic)|\(words))", in: text) { return .kept }
+        let calledOff = "\\b(\(callingOff)) ([a-z]+ ){0,2}(\(topic)|\(words))[a-z]*"
+            + "( (it|them|this|these|files))?( by( [a-z]+){1,2})?|\\bno (sorting|(\(words)))[a-z]*( view)?"
+        var rest = text[...]
+        while let match = rest.range(of: calledOff, options: .regularExpression) {
+            rest = rest[match.upperBound...]
         }
-        return Array(words[..<(end ?? words.endIndex)])
+        return has("\\b(\(words))", in: rest) ? .said : .calledOff
+    }
+
+    /// Lowercase words, with every pause as ' , ', without what follows
+    /// 'instead of', and with items named as items: 'sort the icons'.
+    private static func normalized(_ transcript: String) -> String {
+        var text = transcript.lowercased().filter { !"'’".contains($0) }
+        for (from, to) in [
+            ("[^a-z0-9]*[,.;:!?][^a-z0-9]*", " , "),
+            ("[^a-z0-9,]+", " "),
+            ("\\b(instead of|rather than) [^,]*", ""),
+            ("\\bwhy dont you\\b", "please"),
+            ("\\b(sort|sorting|order|arrange|organize|put)(( this| the| my| these| those| that| all)*)"
+                + " (icons|columns|list)\\b(?! view)", "$1 items"),
+            ("\\bfiles? list\\b", "files"),
+            ("\\blist (this|the|my|these|those|that|them|files|items|everything|all)\\b", "show items")
+        ] {
+            text = text.replacingOccurrences(of: from, with: to, options: .regularExpression)
+        }
+        return text.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func has(_ pattern: String, in text: some StringProtocol) -> Bool {
+        text.range(of: pattern, options: .regularExpression) != nil
     }
 }

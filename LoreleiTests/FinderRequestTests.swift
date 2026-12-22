@@ -22,7 +22,8 @@ struct FinderPhraseParserTests {
         ("Make this list view.", FinderGoal(view: .list)),
         ("Icons, sorted by name.", FinderGoal(view: .icons, sort: .name)),
         ("Put it in the list view and sort by name.", FinderGoal(view: .list, sort: .name)),
-        ("Icons by kind, no, by date added.", FinderGoal(view: .icons, sort: .dateAdded)),
+        ("Icons by kind, no wait, by date added.", FinderGoal(view: .icons, sort: .dateAdded)),
+        ("Could you put these files in alphabetical order, please?", FinderGoal(sort: .name)),
         ("Sort by name instead.", FinderGoal(sort: .name))
     ])
     func readsPlainRequests(_ transcript: String, _ goal: FinderGoal) {
@@ -43,8 +44,13 @@ struct FinderPhraseParserTests {
         "Wait, no list view.",
         "Sort the icons by name.",
         "Sort the columns by name.",
-        "Put this list in alphabetical order.",
         "List these files by size.",
+        "Show this list by size.",
+        "Never mind sorting by size.",
+        "Never mind the list view.",
+        "Can you see the list view?",
+        "Show this in list view. Actually, no list view.",
+        "Sort by size, actually by size.",
         "Show it as a list. Actually, no.",
         "Sort by size, no wait, show it as a list.",
         ""
@@ -54,62 +60,100 @@ struct FinderPhraseParserTests {
     }
 }
 
+/// What the model claims, held against the words. The claims are ones the
+/// real model made for these sentences, or could.
 @MainActor
 struct FinderEvidenceTests {
-    @Test func refusesASortTheUserDidNotName() {
-        #expect(FinderEvidence.supported(FinderGoal(sort: .dateCreated), by: "Sort by date taken.") == nil)
-        #expect(FinderEvidence.supported(FinderGoal(sort: .size), by: "Order the photos by resolution.") == nil)
-    }
-
-    @Test func dropsAViewTheUserDidNotMention() {
-        #expect(FinderEvidence.supported(FinderGoal(view: .list, sort: .name), by: "Alphabetize this.")
-            == FinderGoal(sort: .name))
-    }
-
-    @Test func refusesARequestWithAnotherActionInIt() {
-        #expect(FinderEvidence.supported(FinderGoal(sort: .name), by: "Sort by name and show the path bar.") == nil)
+    nonisolated static func change(
+        _ view: FinderWish<FinderView> = .unmentioned, _ sort: FinderWish<FinderSort> = .unmentioned
+    ) -> FinderRequest {
+        .change(FinderAsk(view: view, sort: sort))
     }
 
     @Test(arguments: [
-        "Sort by name and open the first one.",
-        "Sort by name and add a tag to the first file.",
-        "Sort by name and change the label to red."
+        // Not what was named.
+        ("Sort by date taken.", FinderGoal(sort: .dateCreated)),
+        ("Order the photos by resolution.", FinderGoal(sort: .size)),
+        ("Change the sort to date created.", FinderGoal(sort: .dateModified)),
+        ("Put them in order by date.", FinderGoal(sort: .dateAdded)),
+        ("Sort by name instead of size.", FinderGoal(sort: .size)),
+        // Only half of it.
+        ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified)),
+        // Something else as well.
+        ("Sort by name and show the path bar.", FinderGoal(sort: .name)),
+        ("Sort by name and open the first one.", FinderGoal(sort: .name)),
+        ("Sort by name and add a tag to the first file.", FinderGoal(sort: .name)),
+        ("Sort by name and change the label to red.", FinderGoal(sort: .name)),
+        ("Sort by name, delete the first one.", FinderGoal(sort: .name)),
+        ("Switch to list view and sort by download count.", FinderGoal(view: .list)),
+        // A direction.
+        ("Sort by size, smallest first.", FinderGoal(sort: .size)),
+        ("Sort by size in reverse.", FinderGoal(sort: .size)),
+        ("Sort by size, descending.", FinderGoal(sort: .size)),
+        ("Sort by size from small to large.", FinderGoal(sort: .size)),
+        ("Sort by size, larger items first.", FinderGoal(sort: .size))
     ])
-    func ordinaryVerbsAreNotEvidence(_ transcript: String) {
-        #expect(FinderEvidence.supported(FinderGoal(sort: .name), by: transcript) == nil)
+    func refuses(_ transcript: String, _ claimed: FinderGoal) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == .unsupported)
     }
 
-    @Test func refusesASortNamedInPassing() {
-        #expect(FinderEvidence.supported(
-            FinderGoal(sort: .dateModified), by: "Change the sort to date created."
-        ) == nil)
-        #expect(FinderEvidence.supported(FinderGoal(sort: .dateAdded), by: "Put them in order by date.") == nil)
-        #expect(FinderEvidence.supported(FinderGoal(sort: .size), by: "Sort by name instead of size.") == nil)
-        #expect(FinderEvidence.supported(FinderGoal(sort: .name), by: "Sort by name instead of size.")
-            == FinderGoal(sort: .name))
+    @Test(arguments: [
+        ("Never mind sorting by size.", FinderGoal(sort: .size)),
+        ("Never mind the list view.", FinderGoal(view: .list)),
+        ("Show this in list view. Actually, no list view.", FinderGoal(view: .list)),
+        ("Show icons, no icons please.", FinderGoal(view: .icons)),
+        ("I'd rather not sort by date modified.", FinderGoal(sort: .dateModified)),
+        ("Don't sort by size.", FinderGoal(sort: .size)),
+        ("Keep it in list view.", FinderGoal(view: .list))
+    ])
+    func takingItBackIsNotAChange(_ transcript: String, _ claimed: FinderGoal) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == .stop)
     }
 
-    @Test(arguments: ["Sort by size, smallest first.", "Sort by size in reverse.", "Sort by size, descending."])
-    func refusesADirection(_ transcript: String) {
-        #expect(FinderEvidence.supported(FinderGoal(sort: .size), by: transcript) == nil)
+    @Test(arguments: [
+        ("Can you see the list view?", FinderGoal(view: .list)),
+        ("Did you sort this by name?", FinderGoal(sort: .name))
+    ])
+    func aQuestionIsNotAChange(_ transcript: String, _ claimed: FinderGoal) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == .question)
     }
 
-    @Test func acceptsAnOpeningPhraseBeforeAnd() {
-        #expect(FinderEvidence.supported(FinderGoal(sort: .size), by: "Go ahead and put the biggest files in order.")
-            == FinderGoal(sort: .size))
+    @Test(arguments: [
+        ("Alphabetize this.", FinderGoal(view: .list, sort: .name), change(.unmentioned, .set(.name))),
+        ("Sort the icons by name.", FinderGoal(view: .icons, sort: .name), change(.unmentioned, .set(.name))),
+        ("Sort the columns by size.", FinderGoal(view: .columns, sort: .size), change(.unmentioned, .set(.size))),
+        ("Go ahead and put the biggest files in order.", FinderGoal(sort: .size), change(.unmentioned, .set(.size))),
+        ("Sort by name instead of size.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        ("Why don't you sort by size?", FinderGoal(sort: .size), change(.unmentioned, .set(.size))),
+        ("Don't use icons, use a list.", FinderGoal(view: .list), change(.set(.list))),
+        ("No, list view would be better.", FinderGoal(view: .list), change(.set(.list))),
+        ("No, sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name)))
+    ])
+    func keepsWhatTheWordsSupport(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 
-    @Test func refusesHalfOfWhatTheUserAskedFor() {
-        #expect(FinderEvidence.supported(
-            FinderGoal(sort: .dateModified), by: "Show this as a table, ordered by when it was edited."
-        ) == nil)
+    /// Unmentioned keeps what the earlier request asked; called off does not.
+    @Test(arguments: [
+        ("Actually, icons please.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Actually, don't sort them, just switch to gallery view.",
+         FinderGoal(view: .gallery), change(.set(.gallery), .calledOff)),
+        ("Actually, forget the sort, just show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Sort these by name, no wait, leave the sorting alone and just switch to icon view.",
+         FinderGoal(view: .icons, sort: .name), change(.set(.icons), .calledOff)),
+        ("Forget the list view, just sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
+        ("Keep the list view but sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name)))
+    ])
+    func tellsCalledOffFromUnmentioned(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 
     @Test func modelAnswersOutsideTheListsAreUnsupported() {
-        #expect(FinderAnswer(kind: .change, view: .list, sort: .unlisted, extra: .no).request == .unsupported)
-        #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .yes).request == .unsupported)
-        #expect(FinderAnswer(kind: .change, view: .none, sort: .none, extra: .no).request == .unsupported)
-        #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .no).request
-            == .change(FinderGoal(view: .list)))
+        let text = "Show this as a list."
+        #expect(FinderAnswer(kind: .change, view: .list, sort: .unlisted, extra: .no).request(from: text) == .unsupported)
+        #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .yes).request(from: text) == .unsupported)
+        #expect(FinderAnswer(kind: .change, view: .none, sort: .none, extra: .no).request(from: text) == .unsupported)
+        #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .no).request(from: text)
+            == .change(FinderAsk(view: .set(.list))))
     }
 }

@@ -44,6 +44,11 @@ final class FinderCommandRunner {
     private let changeTimeout: Duration
     private let partialSettleDelay: Duration
 
+    private struct Listening {
+        /// Nil when Finder was in front but its window could not be read.
+        let place: FinderWindowState.Place?
+    }
+
     private struct Request {
         let place: FinderWindowState.Place
         let interpretation: Task<FinderRequest, Error>
@@ -55,7 +60,9 @@ final class FinderCommandRunner {
     /// Changes whenever the user takes over: they started to speak, or
     /// pressed Stop. A run acts only while the turn it started in is current.
     private var turn = 0
-    private var target: FinderWindowState.Place?
+    /// What the next transcript belongs to. Used up by `start`, and gone
+    /// after Stop, so words from before a Stop do nothing.
+    private var listening: Listening?
     private var current: Request?
     /// The request new speech interrupted in this same window, so a
     /// correction can keep the part it does not mention.
@@ -93,17 +100,25 @@ final class FinderCommandRunner {
         let isFinderInFront = window.isFinderInFront
         // Finder that cannot be read still owns the request: `run` says so
         // rather than letting it reach an outside AI.
-        target = isFinderInFront ? window.read()?.place : nil
+        let place = isFinderInFront ? window.read()?.place : nil
+        listening = isFinderInFront ? Listening(place: place) : nil
         interrupted = nil
-        if let current, current.place == target {
+        if let current, current.place == place {
             interrupted = current
         } else {
             current?.interpretation.cancel()
         }
         current = nil
-        if target != nil { interpreter.prewarm() }
+        if place != nil { interpreter.prewarm() }
         return isFinderInFront
     }
+
+#if DEBUG
+    func isListening(inFolderNamed name: String) -> Bool {
+        guard let folder = listening?.place?.folder else { return false }
+        return folder == name || URL(string: folder)?.lastPathComponent == name
+    }
+#endif
 
     /// Words so far. Starts working out what they mean once they pause, but
     /// changes nothing until the final transcript says the same.
@@ -125,28 +140,38 @@ final class FinderCommandRunner {
         interrupted?.interpretation.cancel()
         current = nil
         interrupted = nil
+        listening = nil
     }
 
-    func run(_ transcript: String) async -> FinderOutcome {
-        guard let target else { return .say("I can't read this Finder window.") }
-        let myTurn = turn
+    /// Takes the request before returning, so that Stop, new speech or
+    /// another window right after this call already finds it owned.
+    func start(_ transcript: String) -> Task<FinderOutcome, Never> {
+        guard let listening else { return Task { .interrupted } }
+        self.listening = nil
+        guard let place = listening.place else {
+            return Task { .say("I can't read this Finder window.") }
+        }
         let interpretation = takeGuess(for: transcript)
             ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
         let goal = Task { [interrupted] () -> FinderGoal? in
-            guard case .change(let asked)? = try? await interpretation.value else { return nil }
-            guard asked.view == nil || asked.sort == nil,
-                  let earlier = await interrupted?.goal.value else { return asked }
-            return asked.completed(by: earlier)
+            guard case .change(let ask)? = try? await interpretation.value else { return nil }
+            guard ask.view == .unmentioned || ask.sort == .unmentioned else { return ask.goal() }
+            return ask.goal(after: await interrupted?.goal.value)
         }
         interrupted = nil
-        current = Request(place: target, interpretation: interpretation, goal: goal)
-        defer {
-            if turn == myTurn { current = nil }
+        let request = Request(place: place, interpretation: interpretation, goal: goal)
+        current = request
+        return Task { [turn] in
+            let outcome = await self.carryOut(request, turn: turn)
+            if self.turn == turn { self.current = nil }
+            return outcome
         }
+    }
 
-        let request: FinderRequest
+    private func carryOut(_ request: Request, turn myTurn: Int) async -> FinderOutcome {
+        let answer: FinderRequest
         do {
-            request = try await interpretation.value
+            answer = try await request.interpretation.value
         } catch {
             guard turn == myTurn else { return .interrupted }
             LoreleiDiagLog.log("finder: interpret failed \(type(of: error))")
@@ -154,49 +179,48 @@ final class FinderCommandRunner {
         }
         guard turn == myTurn else { return .interrupted }
 
-        switch request {
+        switch answer {
         case .stop:
             return .stopped
         case .unsupported:
             return .say("I can't do that in Finder yet.")
         case .question:
-            guard let state = window.read(), state.place == target else { return .say("That window is gone.") }
+            guard let state = window.read(), state.place == request.place else { return .say("That window is gone.") }
             return .say(Self.describe(state))
         case .change:
-            guard let goal = await goal.value, turn == myTurn else { return .interrupted }
-            return await reach(goal, turn: myTurn)
+            guard let goal = await request.goal.value, turn == myTurn else { return .interrupted }
+            return await reach(goal, in: request.place, turn: myTurn)
         }
     }
 
-    private func reach(_ goal: FinderGoal, turn myTurn: Int) async -> FinderOutcome {
-        var taken: Set<FinderStep> = []
+    private func reach(_ goal: FinderGoal, in place: FinderWindowState.Place, turn myTurn: Int) async -> FinderOutcome {
+        var pressed: Set<FinderStep> = []
+        var pending: (step: FinderStep, deadline: ContinuousClock.Instant)?
         while true {
-            guard let state = window.read(), state.place == target else {
+            let state = window.read()
+            guard window.isFinderInFront, state == nil || state?.place == place else {
                 return .say("Stopped. You moved to another window.")
             }
-            guard let step = goal.nextStep(from: state) else { return .done }
-            // Needed again after it worked: the user changed it back.
-            guard taken.insert(step).inserted else { return .stopped }
-            guard state.available.contains(step) else {
-                return .say("Finder can't do that in this window.")
+            if let step = pending?.step, state?.shows(step) == true { pending = nil }
+
+            if let pending {
+                guard ContinuousClock.now < pending.deadline else { return .say("Finder didn't change.") }
+            } else {
+                guard let state else { return .say("I can't read this Finder window.") }
+                guard let step = goal.nextStep(from: state) else { return .done }
+                // Needed again after it worked: the user changed it back.
+                guard pressed.insert(step).inserted else { return .stopped }
+                guard state.available.contains(step) else { return .say("Finder can't do that in this window.") }
+                // Nothing suspends between the turn check below and here.
+                LoreleiDiagLog.log("finder: press \(step)")
+                guard window.press(step) else { return .say("Finder didn't change.") }
+                pending = (step, .now + changeTimeout)
             }
-            // No await between the turn check in the loop below (or in run)
-            // and this press, so nothing the user interrupted gets through.
-            guard window.press(step), await took(step, turn: myTurn) else {
-                return turn == myTurn ? .say("Finder didn't change.") : .interrupted
-            }
+            // Even when Finder changes at once, a real pause lets the
+            // shortcut and the Stop button in before the next step.
+            try? await Task.sleep(for: pollInterval)
             guard turn == myTurn else { return .interrupted }
         }
-    }
-
-    private func took(_ step: FinderStep, turn myTurn: Int) async -> Bool {
-        let deadline = ContinuousClock.now + changeTimeout
-        repeat {
-            if let state = window.read(), state.shows(step) { return true }
-            try? await Task.sleep(for: pollInterval)
-            guard turn == myTurn else { return false }
-        } while ContinuousClock.now < deadline
-        return false
     }
 
     /// The guess belongs to the run from here on, so later speech cannot

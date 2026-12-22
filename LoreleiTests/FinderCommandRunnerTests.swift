@@ -28,7 +28,16 @@ final class FakeFinderWindow: FinderWindowControlling {
         )
     }
 
-    func read() -> FinderWindowState? { state }
+    /// A folder that only the next read sees.
+    var glimpse: String?
+
+    func read() -> FinderWindowState? {
+        guard let glimpse else { return state }
+        self.glimpse = nil
+        var other = state
+        other?.place = .init(windowID: 1, folder: glimpse)
+        return other
+    }
 
     func press(_ step: FinderStep) -> Bool {
         pressed.append(step)
@@ -61,7 +70,7 @@ final class FakeFinderInterpreter: FinderRequestInterpreting {
         asked.append(transcript)
         try? await gate?.wait()
         try await slow[transcript]?.wait()
-        if let goal = FinderPhraseParser.parse(transcript) { return .change(goal) }
+        if let goal = FinderPhraseParser.parse(transcript) { return .change(FinderAsk(goal)) }
         guard let answer = answers[transcript] else { throw Refused() }
         return answer
     }
@@ -86,7 +95,7 @@ struct FinderCommandRunnerTests {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         #expect(runner.beginListening())
-        #expect(await runner.run(request) == .done)
+        #expect(await runner.start(request).value == .done)
         #expect(window.pressed == [.view(.list), .sort(.size)])
     }
 
@@ -94,7 +103,7 @@ struct FinderCommandRunnerTests {
         let window = FakeFinderWindow(view: .list, sort: .size)
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
-        #expect(await runner.run(request) == .done)
+        #expect(await runner.start(request).value == .done)
         #expect(window.pressed.isEmpty)
     }
 
@@ -105,11 +114,11 @@ struct FinderCommandRunnerTests {
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
         window.afterPress = { _ in _ = runner.beginListening() }
-        #expect(await runner.run(request) == .interrupted)
+        #expect(await runner.start(request).value == .interrupted)
         #expect(window.pressed == [.view(.list)])
 
         window.afterPress = nil
-        #expect(await runner.run("Actually, sort by name.") == .done)
+        #expect(await runner.start("Actually, sort by name.").value == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
         #expect(window.state?.view == .list)
     }
@@ -122,7 +131,7 @@ struct FinderCommandRunnerTests {
         interpreter.gate = gate
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
-        let first = Task { await runner.run(request) }
+        let first = Task { await runner.start(request).value }
         while interpreter.asked.isEmpty { await Task.yield() }
         _ = runner.beginListening()
         await gate.release()
@@ -130,7 +139,7 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
 
         interpreter.gate = nil
-        #expect(await runner.run("Actually, sort by name.") == .done)
+        #expect(await runner.start("Actually, sort by name.").value == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
@@ -141,16 +150,16 @@ struct FinderCommandRunnerTests {
         let interpreter = FakeFinderInterpreter()
         let gate = SleepGate()
         interpreter.slow = ["rows please, biggest things together": gate]
-        interpreter.answers["rows please, biggest things together"] = .change(FinderGoal(view: .list, sort: .size))
+        interpreter.answers["rows please, biggest things together"] = .change(FinderAsk(FinderGoal(view: .list, sort: .size)))
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
         runner.hearPartial("rows please, biggest things together")
         while interpreter.asked.isEmpty { await Task.yield() }
-        let first = Task { await runner.run("Rows please, biggest things together.") }
+        let first = Task { await runner.start("Rows please, biggest things together.").value }
         for _ in 0..<20 { await Task.yield() }
 
         _ = runner.beginListening()
-        let second = Task { await runner.run("Actually, sort by name.") }
+        let second = Task { await runner.start("Actually, sort by name.").value }
         while interpreter.asked.count < 2 { await Task.yield() }
         await gate.release()
 
@@ -166,11 +175,11 @@ struct FinderCommandRunnerTests {
         let firstGate = SleepGate()
         let secondGate = SleepGate()
         interpreter.slow = ["rows please": firstGate, "alphabetize this": secondGate]
-        interpreter.answers["rows please"] = .change(FinderGoal(view: .list))
-        interpreter.answers["alphabetize this"] = .change(FinderGoal(sort: .name))
+        interpreter.answers["rows please"] = .change(FinderAsk(FinderGoal(view: .list)))
+        interpreter.answers["alphabetize this"] = .change(FinderAsk(FinderGoal(sort: .name)))
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
-        let first = Task { await runner.run("rows please") }
+        let first = Task { await runner.start("rows please").value }
         while interpreter.asked.isEmpty { await Task.yield() }
 
         _ = runner.beginListening()
@@ -178,7 +187,7 @@ struct FinderCommandRunnerTests {
         while interpreter.asked.count < 2 { await Task.yield() }
         await firstGate.release()
         #expect(await first.value == .interrupted)
-        let second = Task { await runner.run("Alphabetize this.") }
+        let second = Task { await runner.start("Alphabetize this.").value }
         await secondGate.release()
         #expect(await second.value == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
@@ -193,9 +202,9 @@ struct FinderCommandRunnerTests {
             window.state?.view = .icons
             _ = runner.beginListening()
         }
-        #expect(await runner.run(request) == .interrupted)
+        #expect(await runner.start(request).value == .interrupted)
         window.afterPress = nil
-        #expect(await runner.run("Sort by name.") == .done)
+        #expect(await runner.start("Sort by name.").value == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
         #expect(window.state?.view == .icons)
     }
@@ -207,8 +216,8 @@ struct FinderCommandRunnerTests {
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
         window.afterPress = { _ in _ = runner.beginListening() }
-        _ = await runner.run(request)
-        #expect(await runner.run("Never mind.") == .stopped)
+        _ = await runner.start(request).value
+        #expect(await runner.start("Never mind.").value == .stopped)
         #expect(window.pressed == [.view(.list)])
     }
 
@@ -217,14 +226,92 @@ struct FinderCommandRunnerTests {
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
         window.afterPress = { _ in runner.stop() }
-        #expect(await runner.run(request) == .interrupted)
+        #expect(await runner.start(request).value == .interrupted)
         #expect(window.pressed == [.view(.list)])
 
         window.afterPress = nil
         window.state?.view = .icons
         _ = runner.beginListening()
-        #expect(await runner.run("Sort by name.") == .done)
+        #expect(await runner.start("Sort by name.").value == .done)
         #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    /// Stop, or new speech elsewhere, can land before the run gets its first
+    /// chance to execute.
+    @Test func stopRightAfterStartPressesNothing() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        let run = runner.start(request)
+        runner.stop()
+        #expect(await run.value == .interrupted)
+        #expect(window.pressed.isEmpty)
+    }
+
+    @Test func requestInAnotherFolderRightAfterStartLeavesTheFirstBehind() async {
+        let window = FakeFinderWindow(sort: .kind)
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        let first = runner.start(request)
+        window.move(to: "Documents")
+        _ = runner.beginListening()
+        let second = runner.start("Sort by name.")
+        #expect(await first.value == .interrupted)
+        #expect(await second.value == .done)
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    /// The transcript of speech that Stop ended can still arrive.
+    @Test func transcriptAfterStopDoesNothing() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        runner.stop()
+        #expect(await runner.start(request).value == .interrupted)
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// Finder can change at once, so Stop must get in between two steps even
+    /// when there is nothing to wait for.
+    @Test func stopQueuedDuringAStepHoldsTheNext() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        window.afterPress = { _ in Task { @MainActor in runner.stop() } }
+        #expect(await runner.start(request).value == .interrupted)
+        #expect(window.pressed == [.view(.list)])
+    }
+
+    @Test(arguments: [
+        (FinderAsk(view: .set(.gallery), sort: .calledOff), [FinderStep.view(.list), .view(.gallery)]),
+        (FinderAsk(view: .set(.gallery)), [.view(.list), .view(.gallery), .sort(.size)]),
+        (FinderAsk(view: .calledOff, sort: .set(.name)), [.view(.list), .sort(.name)])
+    ])
+    func correctionCanCallOffTheOtherHalf(_ ask: FinderAsk, _ steps: [FinderStep]) async {
+        let window = FakeFinderWindow(sort: .kind)
+        let interpreter = FakeFinderInterpreter()
+        interpreter.answers["the correction"] = .change(ask)
+        let runner = makeFinderRunner(window, interpreter)
+        _ = runner.beginListening()
+        window.afterPress = { _ in _ = runner.beginListening() }
+        _ = await runner.start(request).value
+        window.afterPress = nil
+        #expect(await runner.start("the correction").value == .done)
+        #expect(window.pressed == steps)
+    }
+
+    /// Seeing another folder once ends the run, even if the first one is
+    /// back by the next look.
+    @Test func aGlimpseOfAnotherFolderEndsTheRun() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        window.afterPress = { _ in window.glimpse = "Documents" }
+        guard case .say = await runner.start(request).value else {
+            Issue.record("expected a message")
+            return
+        }
+        #expect(window.pressed == [.view(.list)])
     }
 
     @Test func movingToAnotherFolderStopsTheRest() async {
@@ -232,7 +319,7 @@ struct FinderCommandRunnerTests {
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
         window.afterPress = { _ in window.move(to: "Documents") }
-        guard case .say = await runner.run(request) else {
+        guard case .say = await runner.start(request).value else {
             Issue.record("expected a message")
             return
         }
@@ -244,7 +331,7 @@ struct FinderCommandRunnerTests {
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
         window.move(to: "Documents")
-        _ = await runner.run(request)
+        _ = await runner.start(request).value
         #expect(window.pressed.isEmpty)
     }
 
@@ -253,7 +340,7 @@ struct FinderCommandRunnerTests {
         window.ignoresPresses = true
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
-        #expect(await runner.run(request) == .say("Finder didn't change."))
+        #expect(await runner.start(request).value == .say("Finder didn't change."))
         #expect(window.pressed == [.view(.list)])
     }
 
@@ -262,7 +349,7 @@ struct FinderCommandRunnerTests {
         window.state?.available.remove(.view(.list))
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
-        guard case .say = await runner.run(request) else {
+        guard case .say = await runner.start(request).value else {
             Issue.record("expected a message")
             return
         }
@@ -276,11 +363,11 @@ struct FinderCommandRunnerTests {
         interpreter.answers["Delete the first file."] = .unsupported
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
-        #expect(await runner.run("How is this sorted?") == .say("List view, sorted by date added"))
+        #expect(await runner.start("How is this sorted?").value == .say("List view, sorted by date added"))
         _ = runner.beginListening()
-        #expect(await runner.run("Delete the first file.") == .say("I can't do that in Finder yet."))
+        #expect(await runner.start("Delete the first file.").value == .say("I can't do that in Finder yet."))
         _ = runner.beginListening()
-        #expect(await runner.run("The model refuses this one.") == .say("I didn't get that. Try again."))
+        #expect(await runner.start("The model refuses this one.").value == .say("I didn't get that. Try again."))
         #expect(window.pressed.isEmpty)
     }
 
@@ -289,7 +376,7 @@ struct FinderCommandRunnerTests {
     @Test func partialIsInterpretedOnceAndChangesNothing() async {
         let window = FakeFinderWindow()
         let interpreter = FakeFinderInterpreter()
-        interpreter.answers["alphabetize this"] = .change(FinderGoal(sort: .name))
+        interpreter.answers["alphabetize this"] = .change(FinderAsk(FinderGoal(sort: .name)))
         interpreter.answers["Alphabetize this."] = .unsupported
         window.state?.sort = .size
         let runner = makeFinderRunner(window, interpreter)
@@ -297,20 +384,20 @@ struct FinderCommandRunnerTests {
         runner.hearPartial("alphabetize this")
         while interpreter.asked.isEmpty { await Task.yield() }
         #expect(window.pressed.isEmpty)
-        #expect(await runner.run("Alphabetize this.") == .done)
+        #expect(await runner.start("Alphabetize this.").value == .done)
         #expect(interpreter.asked == ["alphabetize this"])
     }
 
     @Test func partialThatChangedIsNotReused() async {
         let window = FakeFinderWindow(sort: .size)
         let interpreter = FakeFinderInterpreter()
-        interpreter.answers["alphabetize this"] = .change(FinderGoal(sort: .name))
+        interpreter.answers["alphabetize this"] = .change(FinderAsk(FinderGoal(sort: .name)))
         interpreter.answers["Alphabetize this, forget it."] = .stop
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
         runner.hearPartial("alphabetize this")
         while interpreter.asked.isEmpty { await Task.yield() }
-        #expect(await runner.run("Alphabetize this, forget it.") == .stopped)
+        #expect(await runner.start("Alphabetize this, forget it.").value == .stopped)
         #expect(window.pressed.isEmpty)
     }
 
@@ -326,7 +413,7 @@ struct FinderCommandRunnerTests {
         window.state = nil
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         #expect(runner.beginListening())
-        #expect(await runner.run(request) == .say("I can't read this Finder window."))
+        #expect(await runner.start(request).value == .say("I can't read this Finder window."))
         #expect(window.pressed.isEmpty)
     }
 }

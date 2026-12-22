@@ -37,7 +37,7 @@ nonisolated struct FinderAnswer: Equatable {
     var sort: Sort
     var extra: Extra
 
-    var request: FinderRequest {
+    func request(from transcript: String) -> FinderRequest {
         switch kind {
         case .question: return .question
         case .leave: return .stop
@@ -47,7 +47,7 @@ nonisolated struct FinderAnswer: Equatable {
                 view: FinderView(rawValue: view.rawValue),
                 sort: FinderSort(rawValue: sort.rawValue)
             )
-            return goal.isEmpty ? .unsupported : .change(goal)
+            return goal.isEmpty ? .unsupported : FinderEvidence.request(goal, from: transcript)
         }
     }
 }
@@ -64,21 +64,18 @@ final class AppleFinderRequestInterpreter: FinderRequestInterpreting {
 
     func interpret(_ transcript: String) async throws -> FinderRequest {
         if let goal = FinderPhraseParser.parse(transcript) {
-            return .change(goal)
+            return .change(FinderAsk(goal))
         }
         // A session keeps its history, so each request gets a new one.
         let session = warmSession ?? LanguageModelSession(instructions: Self.instructions)
         warmSession = nil
-        let request = try await session.respond(
+        return try await session.respond(
             to: transcript,
             generating: FinderAnswer.self,
             // The examples already show the shape; repeating it costs time.
             includeSchemaInPrompt: false,
             options: GenerationOptions(samplingMode: .greedy)
-        ).content.request
-        guard case .change(let claimed) = request else { return request }
-        guard let goal = FinderEvidence.supported(claimed, by: transcript) else { return .unsupported }
-        return .change(goal)
+        ).content.request(from: transcript)
     }
 
     static let instructions = """

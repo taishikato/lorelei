@@ -161,7 +161,9 @@ final class CompanionManager: ObservableObject {
     private let finderRunner: FinderCommandRunner?
     /// Finder was in front when the shortcut was pressed.
     private var isFinderTurn = false
-    private var finderTask: Task<Void, Never>?
+    /// The Codex turn that was running at that press, which speech steers.
+    private var steeredTurnID: String?
+    private var finderRun: (id: UUID, task: Task<Void, Never>)?
     private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
@@ -240,7 +242,7 @@ final class CompanionManager: ObservableObject {
 
     /// Stop is only meaningful for an in-flight command turn.
     var canStopCurrentRun: Bool {
-        isAssistantTurnActive || finderTask != nil
+        isAssistantTurnActive || finderRun != nil
     }
 
     /// Identity of the in-flight command turn, or nil between turns.
@@ -701,7 +703,7 @@ final class CompanionManager: ObservableObject {
                 guard let self else { return false }
                 // Keep command-turn UI (.working / .needsApproval) intact.
                 return self.currentResponseTask == nil
-                    && self.finderTask == nil
+                    && self.finderRun == nil
                     && self.pendingCodexAppServerApproval == nil
             }
         )
@@ -721,8 +723,27 @@ final class CompanionManager: ObservableObject {
         handleSpokenTranscript(prompt)
     }
 
+    /// Runs a request in one named test folder and nowhere else. It has no
+    /// way to Codex: anything unexpected is logged and nothing happens.
+    @discardableResult
+    func runFinderCheck(_ prompt: String, inFolderNamed folder: String) -> Bool {
+        guard let finderRunner, !isAssistantTurnActive else {
+            LoreleiDiagLog.log("finder-check: refused, the prototype is off or Codex is busy")
+            return false
+        }
+        beginFinderTurnIfNeeded()
+        isFinderTurn = false
+        guard finderRunner.isListening(inFolderNamed: folder) else {
+            dropFinderRun()
+            LoreleiDiagLog.log("finder-check: refused, the test folder is not in front")
+            return false
+        }
+        startFinderRun(prompt, with: finderRunner)
+        return true
+    }
+
     func waitForFinderTaskForTesting() async {
-        await finderTask?.value
+        await finderRun?.task.value
     }
 #endif
 
@@ -731,29 +752,46 @@ final class CompanionManager: ObservableObject {
     /// Decides at the press, while the window the user means is in front.
     private func beginFinderTurnIfNeeded() {
         isFinderTurn = finderRunner?.beginListening() == true
+        steeredTurnID = activeTurn?.turnID
         // A run that new speech holds never resumes, even if nothing is said.
-        finderTask = nil
+        finderRun = nil
     }
 
     private func handleSpokenTranscript(_ transcript: String) {
         defer { isFinderTurn = false }
-        // Speech during a running Codex turn still steers it.
-        guard isFinderTurn, activeTurn == nil, let finderRunner else {
+        // Only a Codex turn the user already saw running at the press takes
+        // words spoken over Finder. One that began or ended since does not.
+        let isSteering = steeredTurnID != nil && steeredTurnID == activeTurn?.turnID
+        guard isFinderTurn, !isSteering, let finderRunner else {
             handleFinalTranscriptLocally(transcript)
             return
         }
+        startFinderRun(transcript, with: finderRunner)
+    }
+
+    private func startFinderRun(_ transcript: String, with finderRunner: FinderCommandRunner) {
         cancelTranscribingWatchdog()
         // A Codex turn that is starting or winding down keeps its status.
         if !isAssistantTurnActive { runStatus = .working("Finder") }
-        finderTask = Task { @MainActor in
-            let start = ContinuousClock.now
-            let outcome = await finderRunner.run(transcript)
+        let id = UUID()
+        let start = ContinuousClock.now
+        let run = finderRunner.start(transcript)
+        finderRun = (id, Task { @MainActor in
+            let outcome = await run.value
             LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
-            if outcome == .interrupted { return }
-            finderTask = nil
+            // Whatever replaced this run owns the UI now.
+            guard finderRun?.id == id else { return }
+            finderRun = nil
             if !isAssistantTurnActive { runStatus = .idle }
             if case .say(let message) = outcome { showFinderMessage(message) }
-        }
+        })
+    }
+
+    private func dropFinderRun() {
+        finderRunner?.stop()
+        guard finderRun != nil else { return }
+        finderRun = nil
+        if !isAssistantTurnActive { runStatus = .idle }
     }
 
     private func showFinderMessage(_ message: String) {
@@ -766,11 +804,7 @@ final class CompanionManager: ObservableObject {
 
     func stopCurrentRun() {
         speechOutput.stopSpeaking()
-        finderRunner?.stop()
-        if finderTask != nil {
-            finderTask = nil
-            runStatus = .idle
-        }
+        dropFinderRun()
 
         guard currentResponseTask != nil
             || pendingCodexAppServerApproval != nil
@@ -1146,8 +1180,7 @@ final class CompanionManager: ObservableObject {
         if drainingTurn?.taskID != responseTaskTracker.currentTaskID {
             currentResponseTask?.cancel()
         }
-        finderRunner?.stop()
-        finderTask = nil
+        dropFinderRun()
         _ = resolvePendingCodexAppServerApproval(.cancel)
         lastTranscript = transcript
         if appendUserEntry {
@@ -1973,6 +2006,7 @@ final class CompanionManager: ObservableObject {
             transport: liveCodexAppServerTransport,
             executor: codexAppServerExecutor
         )
+        dropFinderRun()
         currentResponseTask?.cancel()
         currentResponseTask = nil
         activeTurn = nil

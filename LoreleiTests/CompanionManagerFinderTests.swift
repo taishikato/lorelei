@@ -137,4 +137,88 @@ struct CompanionManagerFinderTests {
         #expect(manager.runStatus != .idle)
         manager.stop()
     }
+
+    @Test func stopRightAfterTheRequestPressesNothing() async throws {
+        let suite = "CompanionManagerFinderEarlyStop"
+        let window = FakeFinderWindow()
+        let (manager, defaults) = try makeManager(suite, window: window, launches: LaunchCounter())
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        manager.handleDebugPrompt("Show this folder as a list and sort by size.")
+        manager.stopCurrentRun()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(window.pressed.isEmpty)
+        #expect(manager.runStatus == .idle)
+    }
+
+    @Test func newSessionEndsTheFinderRun() async throws {
+        let suite = "CompanionManagerFinderNewSession"
+        let window = FakeFinderWindow()
+        let (manager, defaults) = try makeManager(suite, window: window, launches: LaunchCounter())
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        manager.handleDebugPrompt("Show this folder as a list and sort by size.")
+        manager.createFreshSelectedSession()
+        try await Task.sleep(for: .milliseconds(50))
+
+        #expect(window.pressed.isEmpty)
+        #expect(!manager.canStopCurrentRun)
+    }
+
+    /// The end of a replaced run must not clear the run that replaced it.
+    @Test func replacedRunLeavesTheNewOneStoppable() async throws {
+        let suite = "CompanionManagerFinderReplaced"
+        let window = FakeFinderWindow()
+        let interpreter = FakeFinderInterpreter()
+        let gate = SleepGate()
+        interpreter.slow = ["alphabetize this": gate]
+        interpreter.answers["alphabetize this"] = .change(FinderAsk(sort: .set(.name)))
+        let (manager, defaults) = try makeManager(
+            suite, window: window, interpreter: interpreter, launches: LaunchCounter()
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        manager.handleDebugPrompt("Show this folder as a list.")
+        manager.handleDebugPrompt("alphabetize this")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(manager.canStopCurrentRun)
+        #expect(manager.runStatus == .working("Finder"))
+
+        await gate.release()
+        await manager.waitForFinderTaskForTesting()
+        #expect(manager.runStatus == .idle)
+    }
+
+    /// The live check never reaches Codex and never leaves its test folder.
+    @Test func finderCheckRunsOnlyInItsFolder() async throws {
+        let suite = "CompanionManagerFinderCheck"
+        let window = FakeFinderWindow()
+        let launches = LaunchCounter()
+        let (manager, defaults) = try makeManager(suite, window: window, launches: launches)
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        #expect(!manager.runFinderCheck("Sort by size.", inFolderNamed: "Lorelei check"))
+        window.isFinderInFront = false
+        #expect(!manager.runFinderCheck("Sort by size.", inFolderNamed: "Downloads"))
+        #expect(window.pressed.isEmpty)
+
+        window.isFinderInFront = true
+        #expect(manager.runFinderCheck("Sort by size.", inFolderNamed: "Downloads"))
+        await manager.waitForFinderTaskForTesting()
+        #expect(window.pressed == [.sort(.size)])
+        #expect(launches.value == 0)
+    }
+
+    @Test func finderCheckIsRefusedWhileCodexIsBusy() throws {
+        let suite = "CompanionManagerFinderCheckBusy"
+        let window = FakeFinderWindow()
+        let (manager, defaults) = try makeManager(suite, window: window, launches: LaunchCounter())
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        manager.submitTypedMessage("Summarize my notes")
+        #expect(!manager.runFinderCheck("Sort by size.", inFolderNamed: "Downloads"))
+        #expect(window.pressed.isEmpty)
+        manager.stop()
+    }
 }

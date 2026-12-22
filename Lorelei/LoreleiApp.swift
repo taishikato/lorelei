@@ -13,6 +13,12 @@ struct AXProbeRequest: Equatable {
     let wake: Bool
 }
 
+struct FinderCheckRequest {
+    let folder: String
+    let prompt: String
+    let interruption: (delay: Duration, prompt: String?)?
+}
+
 enum LoreleiDebugURLHandler {
     static func debugPrompt(fromURL url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -34,6 +40,23 @@ enum LoreleiDebugURLHandler {
         }
         let wake = components.queryItems?.first(where: { $0.name == "wake" })?.value == "1"
         return AXProbeRequest(wake: wake)
+    }
+
+    /// Parses `lorelei://finder-check?folder=NAME&prompt=...`, optionally with
+    /// `after=MS` and `then=...` for a correction, or `after=MS` alone for Stop.
+    static func finderCheckRequest(url: URL) -> FinderCheckRequest? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-check" else { return nil }
+        func value(_ name: String) -> String? {
+            components.queryItems?.first { $0.name == name }?.value
+        }
+        guard let folder = value("folder"), !folder.isEmpty, let prompt = value("prompt") else { return nil }
+        let delay = value("after").flatMap(Int.init)
+        return FinderCheckRequest(
+            folder: folder,
+            prompt: prompt,
+            interruption: delay.map { (.milliseconds($0), value("then")) }
+        )
     }
 
     static func isFinderProbe(url: URL) -> Bool {
@@ -134,26 +157,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     /// Modern AppKit delivers scheme opens here; the kAEGetURL handler below
     /// stays as a fallback for Apple-Event senders.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if let request = LoreleiDebugURLHandler.axProbeRequest(url: url) {
-                AXFocusProbe.runAndLog(wake: request.wake)
-                continue
-            }
-            if LoreleiDebugURLHandler.isFinderProbe(url: url) {
-                AXFinderWindow.probeAndLog()
-                continue
-            }
-            if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
-                if enabled {
-                    wakeWordProbe.start()
-                } else {
-                    wakeWordProbe.stop()
-                }
-                continue
-            }
-            guard let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) else { continue }
-            companionManager.handleDebugPrompt(prompt)
-        }
+        for url in urls { handleDebugURL(url) }
     }
 #endif
 
@@ -168,30 +172,34 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        handleDebugURL(url)
+    }
+
+    private func handleDebugURL(_ url: URL) {
         if let request = LoreleiDebugURLHandler.axProbeRequest(url: url) {
             AXFocusProbe.runAndLog(wake: request.wake)
-            return
-        }
-
-        if LoreleiDebugURLHandler.isFinderProbe(url: url) {
+        } else if LoreleiDebugURLHandler.isFinderProbe(url: url) {
             AXFinderWindow.probeAndLog()
-            return
-        }
-
-        if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
+        } else if let check = LoreleiDebugURLHandler.finderCheckRequest(url: url) {
+            guard companionManager.runFinderCheck(check.prompt, inFolderNamed: check.folder),
+                  let interruption = check.interruption else { return }
+            Task {
+                try? await Task.sleep(for: interruption.delay)
+                if let prompt = interruption.prompt {
+                    companionManager.runFinderCheck(prompt, inFolderNamed: check.folder)
+                } else {
+                    companionManager.stopCurrentRun()
+                }
+            }
+        } else if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
             if enabled {
                 wakeWordProbe.start()
             } else {
                 wakeWordProbe.stop()
             }
-            return
+        } else if let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) {
+            companionManager.handleDebugPrompt(prompt)
         }
-
-        guard let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) else {
-            return
-        }
-
-        companionManager.handleDebugPrompt(prompt)
     }
 #endif
 
