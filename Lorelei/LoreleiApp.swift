@@ -148,6 +148,11 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
 #endif
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+#if DEBUG
+        // Unit tests run inside the app. They bring their own objects, and
+        // the panel would sit on top of whatever the Mac is used for.
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else { return }
+#endif
         print("🎯 Lorelei: Starting...")
         print("🎯 Lorelei: Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown")")
 

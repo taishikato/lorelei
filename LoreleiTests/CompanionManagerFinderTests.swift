@@ -32,6 +32,7 @@ struct CompanionManagerFinderTests {
                 return transport ?? BlockingCodexAppServerTransport(lines: [])
             },
             computerUseInstallationOverride: .some(nil),
+            overlayWindowManager: OverlayWindowManagerRecorder(),
             audioFeedback: audio ?? BuddyAudioFeedbackRecorder(),
             finderRunner: makeFinderRunner(window, interpreter ?? FakeFinderInterpreter()),
             presentFinderMessage: { messages.record($0) }
@@ -300,6 +301,7 @@ struct FinderCheckTests {
                 return BlockingCodexAppServerTransport(lines: [])
             },
             computerUseInstallationOverride: .some(nil),
+            overlayWindowManager: OverlayWindowManagerRecorder(),
             audioFeedback: BuddyAudioFeedbackRecorder(),
             finderRunner: makeFinderRunner(window, interpreter),
             presentFinderMessage: { _ in }
