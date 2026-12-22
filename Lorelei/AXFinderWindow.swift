@@ -206,6 +206,41 @@ extension AXFinderWindow {
                     + "same place \(place != nil && place == state?.place ? "yes" : "no")"
             )
         }
+        window.logWhetherItemsTellTheFolder()
+    }
+
+    /// The path bar is hidden by default, so it matters whether the files in
+    /// the window tell their folder too. Logs roles only, never a name.
+    private func logWhetherItemsTellTheFolder() {
+        guard let app = NSWorkspace.shared.frontmostApplication,
+              let front: AXUIElement = try? AXUIElementCreateApplication(app.processIdentifier)
+                  .value(kAXFocusedWindowAttribute),
+              let folder = placeNow()?.folder.flatMap(URL.init(string:)),
+              let sides = try? child(of: front, role: kAXSplitGroupRole),
+              let content = try? child(of: sides, role: kAXSplitGroupRole) else {
+            LoreleiDiagLog.log("finder-probe: items not looked at")
+            return
+        }
+        func search(_ element: AXUIElement, _ path: [String]) throws -> (URL, [String])? {
+            guard path.count < 8 else { return nil }
+            for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
+                let role: String = try child.value(kAXRoleAttribute) ?? "?"
+                if path.isEmpty, role == kAXListRole { continue }
+                if let url: URL = try child.value(kAXURLAttribute) { return (url, path + [role]) }
+                if let found = try search(child, path + [role]) { return found }
+            }
+            return nil
+        }
+        let start = ContinuousClock.now
+        guard let (url, path) = try? search(content, []) else {
+            LoreleiDiagLog.log("finder-probe: no item tells its URL, took \(start.duration(to: .now))")
+            return
+        }
+        let isInFolder = url.deletingLastPathComponent().standardizedFileURL.path == folder.standardizedFileURL.path
+        LoreleiDiagLog.log(
+            "finder-probe: first item at \(path.joined(separator: ">")), in this folder \(isInFolder ? "yes" : "no"), "
+                + "took \(start.duration(to: .now))"
+        )
     }
 }
 #endif
