@@ -31,12 +31,21 @@ final class FakeFinderWindow: FinderWindowControlling {
     /// A folder that only the next read sees.
     var glimpse: String?
 
+    /// Runs once a read has its answer, before anyone sees it. The real menu
+    /// bar takes time to walk, and the user can move meanwhile.
+    var afterRead: (() -> Void)?
+
     func read() -> FinderWindowState? {
+        defer { afterRead?() }
         guard let glimpse else { return state }
         self.glimpse = nil
         var other = state
         other?.place = .init(windowID: 1, folder: glimpse)
         return other
+    }
+
+    func placeNow() -> FinderWindowState.Place? {
+        isFinderInFront ? state?.place : nil
     }
 
     func press(_ step: FinderStep) -> Bool {
@@ -311,6 +320,26 @@ struct FinderCommandRunnerTests {
             Issue.record("expected a message")
             return
         }
+        #expect(window.pressed == [.view(.list)])
+    }
+
+    /// The read still tells the old folder, but the menu command would act on
+    /// the new one.
+    @Test func movingDuringAReadChangesNothingThere() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        window.afterRead = { window.move(to: "Documents") }
+        #expect(await runner.start(request).value == .say("Stopped. You moved to another window."))
+        #expect(window.pressed.isEmpty)
+    }
+
+    @Test func movingDuringALaterReadStopsTheRest() async {
+        let window = FakeFinderWindow()
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        _ = runner.beginListening()
+        window.afterPress = { _ in window.afterRead = { window.move(to: "Documents") } }
+        #expect(await runner.start(request).value == .say("Stopped. You moved to another window."))
         #expect(window.pressed == [.view(.list)])
     }
 

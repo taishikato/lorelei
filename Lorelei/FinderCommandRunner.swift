@@ -13,6 +13,9 @@ protocol FinderWindowControlling: AnyObject {
     var isFinderInFront: Bool { get }
     /// Nil when there is no folder window or it cannot be read.
     func read() -> FinderWindowState?
+    /// Where a command sent now would land. Unlike `read` this is a quick
+    /// look, and nil when Finder is not in front.
+    func placeNow() -> FinderWindowState.Place?
     /// Sends the change. Whether it happened is read back afterwards.
     func press(_ step: FinderStep) -> Bool
 }
@@ -214,7 +217,7 @@ final class FinderCommandRunner {
         while true {
             let state = window.read()
             guard window.isFinderInFront, state == nil || state?.place == place else {
-                return .say("Stopped. You moved to another window.")
+                return .say(Self.moved)
             }
             if let step = pending?.step, state?.shows(step) == true { pending = nil }
 
@@ -226,6 +229,9 @@ final class FinderCommandRunner {
                 // Needed again after it worked: the user changed it back.
                 guard pressed.insert(step).inserted else { return .stopped }
                 guard state.available.contains(step) else { return .say("Finder can't do that in this window.") }
+                // The menu command acts on whatever is in front by now, and
+                // the read above took a while.
+                guard window.placeNow() == place else { return .say(Self.moved) }
                 // Nothing suspends between the turn check below and here.
                 LoreleiDiagLog.log("finder: press \(step)")
                 guard window.press(step) else { return .say("Finder didn't change.") }
@@ -237,6 +243,8 @@ final class FinderCommandRunner {
             guard turn == myTurn else { return .interrupted }
         }
     }
+
+    private static let moved = "Stopped. You moved to another window."
 
     /// The guess belongs to the run from here on, so later speech cannot
     /// cancel it by dropping its own.

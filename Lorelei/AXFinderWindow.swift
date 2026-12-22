@@ -43,6 +43,15 @@ final class AXFinderWindow: FinderWindowControlling {
         return try? readWindow(of: AXUIElementCreateApplication(app.processIdentifier), app.processIdentifier)
     }
 
+    /// Asks Finder itself whether it is in front: `NSWorkspace` only learns of
+    /// a switch when the main run loop turns, which is after the press.
+    func placeNow() -> FinderWindowState.Place? {
+        guard let processID = items?.processID else { return nil }
+        let finder = AXUIElementCreateApplication(processID)
+        guard (try? finder.value(kAXFrontmostAttribute)) == true else { return nil }
+        return try? place(in: finder)
+    }
+
     func press(_ step: FinderStep) -> Bool {
         guard let item = items?.elements[step] else { return false }
         let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
@@ -51,16 +60,20 @@ final class AXFinderWindow: FinderWindowControlling {
     }
 
     private func readWindow(of finder: AXUIElement, _ processID: pid_t) throws -> FinderWindowState? {
-        guard let window: AXUIElement = try finder.value(kAXFocusedWindowAttribute),
-              let title: String = try window.value(kAXTitleAttribute) else { return nil }
-        let place = FinderWindowState.Place(
-            windowID: id(of: window),
-            folder: try window.value(kAXDocumentAttribute) ?? title
-        )
+        guard let place = try place(in: finder) else { return nil }
         if let state = try state(of: finder, processID, place: place) { return state }
         // Finder may have rebuilt its menus since they were last walked.
         items = nil
         return try state(of: finder, processID, place: place)
+    }
+
+    private func place(in finder: AXUIElement) throws -> FinderWindowState.Place? {
+        guard let window: AXUIElement = try finder.value(kAXFocusedWindowAttribute),
+              let title: String = try window.value(kAXTitleAttribute) else { return nil }
+        return FinderWindowState.Place(
+            windowID: id(of: window),
+            folder: try window.value(kAXDocumentAttribute) ?? title
+        )
     }
 
     private func id(of window: AXUIElement) -> Int {
@@ -134,6 +147,13 @@ extension AXFinderWindow {
                     + "folder \(state?.place.folder.hashValue ?? 0), "
                     // finder-check only works in a window that tells its URL.
                     + "folder URL \(state?.place.folder.hasPrefix("file://") == true ? "yes" : "no")"
+            )
+            let checkStart = ContinuousClock.now
+            let place = window.placeNow()
+            let checkTook = checkStart.duration(to: .now)
+            LoreleiDiagLog.log(
+                "finder-probe: \(pass) check before a press \(checkTook), "
+                    + "same place \(place != nil && place == state?.place ? "yes" : "no")"
             )
         }
     }
