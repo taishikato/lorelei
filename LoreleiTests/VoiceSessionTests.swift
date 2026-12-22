@@ -131,6 +131,27 @@ struct VoiceSessionTests {
         #expect(session.microphone == .listening)
     }
 
+    /// 'Please' after a pause takes nothing back.
+    @Test func pleaseLetsItGoOn() async throws {
+        try await start()
+        // Both arrive before the first request gets to do anything.
+        say("sort this folder by name")
+        say("Please.")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+        #expect(session.message == "Sorted by name")
+    }
+
+    /// Someone in the room said something like a request, and went on.
+    @Test func doesNotTalkIntoAConversation() async throws {
+        interpreter.slow["Could you crack the window open?"] = SleepGate()
+        try await start()
+        say("Could you crack the window open?")
+        say("It is stuffy in here.")
+        #expect(session.message == nil)
+        #expect(session.work == .none)
+    }
+
     @Test func asksForTheMissingWordAndTakesItAlone() async throws {
         try await start()
         say("Sort this folder by")

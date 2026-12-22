@@ -46,8 +46,8 @@ final class VoiceSession: ObservableObject {
     private var voices: [ContinuousClock.Instant] = []
     /// What the current request changed so far.
     private var taken: [FinderStep] = []
-    /// The words of the request that a new voice held.
-    private var lastRequest = ""
+    /// The request that a new voice may hold.
+    private var lastRequest = (text: "", isAddressed: false)
     private var isFinderInFront = false
     /// Anything started before the last start, stop or end is stale.
     private var epoch = UUID()
@@ -220,6 +220,11 @@ final class VoiceSession: ObservableObject {
             end()
         case .request(let text, let isAddressed):
             carryOut(text, isAddressed: isAddressed)
+        case .goOn:
+            note("go on")
+            if !isMoreComing, runner.isHolding {
+                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed)
+            }
         }
     }
 
@@ -232,8 +237,8 @@ final class VoiceSession: ObservableObject {
         hiding?.cancel()
         message = nil
         note("request")
-        let earlier = lastRequest
-        lastRequest = text
+        let earlier = lastRequest.text
+        lastRequest = (text, isAddressed)
         let id = UUID()
         run = id
         work = .understanding
@@ -279,7 +284,7 @@ final class VoiceSession: ObservableObject {
         let wasHolding = runner.isHolding
         spoken.forget()
         runner.dropHeld()
-        if wasHolding { show(SpokenRequest.Question.again.rawValue) }
+        if wasHolding, lastRequest.isAddressed { show(SpokenRequest.Question.again.rawValue) }
     }
 
     private func forgetSpeech() {

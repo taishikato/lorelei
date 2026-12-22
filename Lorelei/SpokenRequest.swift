@@ -17,6 +17,8 @@ nonisolated struct SpokenRequest: Sendable {
         /// `isAddressed` is false when it could as well be said to someone in
         /// the room, so an answer to it would only be in the way.
         case request(String, isAddressed: Bool)
+        /// 'Please', right after a request. It takes nothing back.
+        case goOn
         case stop
         case endSession
     }
@@ -48,6 +50,11 @@ nonisolated struct SpokenRequest: Sendable {
         if Self.stops.contains(spoken) || Self.matches("\\b(stop|cancel that|never ?mind|forget it)( please)?$", spoken) {
             forget()
             return .stop
+        }
+
+        if unfinished.isEmpty, let last, last.ended.duration(to: began) < Self.sameBreath,
+           Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) {
+            return .goOn
         }
 
         // 'No' and then a pause is not 'no icons'.
