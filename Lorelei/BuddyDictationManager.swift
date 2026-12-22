@@ -8,10 +8,8 @@
 //
 
 import AppKit
-import AudioToolbox
 import AVFoundation
 import Combine
-import CoreAudio
 import Foundation
 
 enum BuddyPushToTalkShortcut {
@@ -377,12 +375,12 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     }
 
     var needsInitialPermissionPrompt: Bool {
-        return AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
+        audioCapture.needsMicrophoneAccess && AVCaptureDevice.authorizationStatus(for: .audio) == .notDetermined
     }
 
     private let transcriptionProvider: any BuddyTranscriptionProvider
     let audioInputDeviceStore: AudioInputDeviceStore
-    private let audioEngine = AVAudioEngine()
+    private let audioCapture: any BuddyAudioCapturing
     private var activeTranscriptionSession: (any BuddyStreamingTranscriptionSession)?
     private var audioPrerollForwarder: BuddyAudioPrerollForwarder?
     private var activeStartSource: BuddyDictationStartSource?
@@ -406,11 +404,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
     init(
         audioInputDeviceStore: AudioInputDeviceStore,
-        transcriptionProvider: (any BuddyTranscriptionProvider)? = nil
+        transcriptionProvider: (any BuddyTranscriptionProvider)? = nil,
+        audioCapture: (any BuddyAudioCapturing)? = nil
     ) {
         let transcriptionProvider = transcriptionProvider ?? BuddyTranscriptionProviderFactory.makeDefaultProvider()
         self.transcriptionProvider = transcriptionProvider
         self.audioInputDeviceStore = audioInputDeviceStore
+        self.audioCapture = audioCapture ?? BuddyMicrophoneCapture(audioInputDeviceStore: audioInputDeviceStore)
         self.transcriptionProviderDisplayName = transcriptionProvider.displayName
         super.init()
 
@@ -476,8 +476,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             draftCallbacks?.updateDraftText(currentDraftText)
         }
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        audioCapture.stop()
         activeTranscriptionSession?.cancel()
 
         resetSessionState()
@@ -540,7 +539,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         currentPermissionProblem = nil
         isPreparingToRecord = true
 
-        guard await requestMicrophonePermissionWithoutDuplicatePrompts() else {
+        guard await hasAccessToAudio() else {
             print("🎙️ BuddyDictationManager: permissions missing or denied")
             isPreparingToRecord = false
             return
@@ -603,8 +602,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                     activeTranscriptionSession?.requestFinalTranscript()
                 } else {
                     print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
-                    audioEngine.stop()
-                    audioEngine.inputNode.removeTap(onBus: 0)
+                    audioCapture.stop()
                     activeTranscriptionSession?.cancel()
                     resetSessionState()
                 }
@@ -645,8 +643,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         let finalTranscriptFallbackDelaySeconds = activeTranscriptionSession?.finalTranscriptFallbackDelaySeconds
             ?? Self.defaultFinalTranscriptFallbackDelaySeconds
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        audioCapture.stop()
         activeTranscriptionSession?.requestFinalTranscript()
 
         finalizeFallbackWorkItem?.cancel()
@@ -678,28 +675,17 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         let prerollForwarder = BuddyAudioPrerollForwarder()
         audioPrerollForwarder = prerollForwarder
 
-        let inputNode = audioEngine.inputNode
-        applySelectedAudioInputDevice(to: inputNode)
-        let inputFormat = inputNode.outputFormat(forBus: 0)
-
-        // A device that provides no input (e.g. AirPods in output-only mode)
-        // reports a zero-channel format. installTap raises an exception on
-        // such a format, so bail out with a clean error instead of crashing.
-        guard inputFormat.channelCount > 0 else {
-            audioEngine.stop()
+        do {
+            try audioCapture.start { [weak self] buffer in
+                prerollForwarder.forward(buffer)
+                self?.updateAudioPowerLevel(from: buffer)
+            }
+        } catch {
+            audioCapture.stop()
             prerollForwarder.discard()
             audioPrerollForwarder = nil
-            throw BuddyDictationError.inputDeviceProvidesNoAudio
+            throw error
         }
-
-        inputNode.removeTap(onBus: 0)
-        inputNode.installTap(onBus: 0, bufferSize: 1024, format: inputFormat) { [weak self] buffer, _ in
-            prerollForwarder.forward(buffer)
-            self?.updateAudioPowerLevel(from: buffer)
-        }
-
-        audioEngine.prepare()
-        try audioEngine.start()
 
         print("🎙️ BuddyDictationManager: audio capture started, opening transcription provider \(transcriptionProvider.displayName)")
         LoreleiDiagLog.log("dictation: audio engine running, opening provider")
@@ -733,8 +719,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 }
             )
         } catch {
-            audioEngine.stop()
-            inputNode.removeTap(onBus: 0)
+            audioCapture.stop()
             prerollForwarder.discard()
             audioPrerollForwarder = nil
             throw error
@@ -744,41 +729,6 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         prerollForwarder.attach(activeTranscriptionSession)
         print("🎙️ BuddyDictationManager: provider ready, preroll flushed")
         LoreleiDiagLog.log("dictation: provider ready, preroll flushed")
-    }
-
-    private func applySelectedAudioInputDevice(to inputNode: AVAudioInputNode) {
-        // Re-enumerate at record time so a device hot-plugged since the
-        // settings window was last open is still resolvable this session.
-        audioInputDeviceStore.refreshDevices()
-        // Always pin to the effective device (chosen when connected, else the
-        // system default) so picking System Default or unplugging the chosen
-        // device releases a previously pinned one - the long-lived engine
-        // keeps the last set device otherwise.
-        guard var deviceID = audioInputDeviceStore.effectiveInputDeviceID() else {
-            return
-        }
-
-        guard let audioUnit = inputNode.audioUnit else {
-            print("⚠️ BuddyDictationManager: unable to apply selected input device because input audio unit is unavailable")
-            LoreleiDiagLog.log("dictation: selected input device unavailable because input audio unit is nil")
-            return
-        }
-
-        // Pin AVAudioEngine input to the chosen Core Audio device before
-        // reading its format. System Default leaves the input unpinned.
-        let status = AudioUnitSetProperty(
-            audioUnit,
-            kAudioOutputUnitProperty_CurrentDevice,
-            kAudioUnitScope_Global,
-            0,
-            &deviceID,
-            UInt32(MemoryLayout<AudioDeviceID>.size)
-        )
-
-        if status != noErr {
-            print("⚠️ BuddyDictationManager: failed to apply selected input device (\(status))")
-            LoreleiDiagLog.log("dictation: failed to apply selected input device status=\(status)")
-        }
     }
 
     private func handleRecognitionError(_ error: Error) {
@@ -817,8 +767,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             currentDraftCallbacks?.updateDraftText(finalDraftText)
         }
 
-        audioEngine.stop()
-        audioEngine.inputNode.removeTap(onBus: 0)
+        audioCapture.stop()
         activeTranscriptionSession?.cancel()
 
         resetSessionState()
@@ -908,7 +857,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         return orderedKeyterms
     }
 
-    private func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
+    private nonisolated func updateAudioPowerLevel(from audioBuffer: AVAudioPCMBuffer) {
         guard let channelData = audioBuffer.floatChannelData else { return }
 
         let channelSamples = channelData[0]
@@ -955,6 +904,11 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         }
 
         recordedAudioPowerHistory = updatedRecordedAudioPowerHistory
+    }
+
+    private func hasAccessToAudio() async -> Bool {
+        guard audioCapture.needsMicrophoneAccess else { return true }
+        return await requestMicrophonePermissionWithoutDuplicatePrompts()
     }
 
     private func requestMicrophonePermissionIfNeededForDictation() async -> Bool {

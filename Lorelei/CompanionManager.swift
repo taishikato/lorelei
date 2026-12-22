@@ -133,7 +133,7 @@ final class CompanionManager: ObservableObject {
     @Published private(set) var isSelectionLoading = false
     @Published private(set) var selectionError: CompanionSessionSelectionError?
 
-    let buddyDictationManager = BuddyDictationManager()
+    let buddyDictationManager: BuddyDictationManager
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager: any OverlayWindowManaging
     let agentProjectStore: AgentProjectStore
@@ -285,6 +285,7 @@ final class CompanionManager: ObservableObject {
     }
 
     init(
+        buddyDictationManager: BuddyDictationManager? = nil,
         speechOutput: SpeechOutputing? = nil,
         workspaceSettingsStore: WorkspaceSettingsStore? = nil,
         agentProjectStore: AgentProjectStore? = nil,
@@ -306,6 +307,7 @@ final class CompanionManager: ObservableObject {
         finderRunner: FinderCommandRunner? = nil,
         presentFinderMessage: ((String) -> Void)? = nil
     ) {
+        self.buddyDictationManager = buddyDictationManager ?? BuddyDictationManager()
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
         self.audioFeedback = audioFeedback ?? BuddyAudioFeedback(speechOutput: resolvedSpeechOutput)
