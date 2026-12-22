@@ -751,6 +751,21 @@ struct SpeechPartsTests {
         #expect(words(parts.finish(through: 24_000)) == [""])
     }
 
+    /// A part owns the words that start in it, also after it is gone.
+    @Test(arguments: ["drop", "give up", "finish"]) func aLateWordOverTheEdgeIsOld(_ how: String) {
+        var parts = SpeechParts()
+        parts.pause(at: 16_000, began: now, ended: now)
+        switch how {
+        case "drop": parts.drop(through: 16_000)
+        case "give up": _ = parts.giveUp(at: 16_000)
+        default: _ = parts.finish(through: 16_000)
+        }
+        parts.add(word("old", 15_680, 16_640))
+        parts.add(word("new", 16_000, 16_960))
+        parts.pause(at: 24_000, began: now, ended: now)
+        #expect(words(parts.finish(through: 24_000)) == ["new"])
+    }
+
     @Test func droppedSpeechNeverComesBack() {
         var parts = SpeechParts()
         parts.drop(through: 1_000)

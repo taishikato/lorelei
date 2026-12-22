@@ -118,10 +118,10 @@ nonisolated struct SpeechParts {
         parts.append(Part(end: end, began: began, ended: ended))
     }
 
-    /// Words belong to the part they start in. The recognizer rounds their
-    /// end up, past the end of the part.
+    /// Words belong to the part they start in, also when that part is gone.
+    /// The recognizer rounds their end up, past the end of the part.
     mutating func add(_ word: Word) {
-        guard (word.start + word.end) / 2 >= droppedThrough else { return }
+        guard word.start >= droppedThrough else { return }
         if let part = parts.firstIndex(where: { word.start < $0.end }) {
             parts[part].words.append(word)
         } else {
