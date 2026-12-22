@@ -430,6 +430,26 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
     }
 
+    /// A pause or a question mark can turn the same words into another
+    /// request, so what was made of them without it no longer counts.
+    @Test(arguments: [
+        ("Never mind all that show icons", "Never mind all that. Show icons."),
+        ("cancel that show icons instead", "Cancel that, show icons instead."),
+        ("rows please", "Rows, please?")
+    ])
+    func partialWithOtherPausesIsNotReused(_ partial: String, _ final: String) async {
+        let window = FakeFinderWindow(view: .list)
+        let interpreter = FakeFinderInterpreter()
+        interpreter.answers[partial] = .stop
+        interpreter.answers[final] = .change(FinderAsk(FinderGoal(view: .icons)))
+        let runner = makeFinderRunner(window, interpreter)
+        _ = runner.beginListening()
+        runner.hearPartial(partial)
+        while interpreter.asked.isEmpty { await Task.yield() }
+        #expect(await runner.start(final).value == .done)
+        #expect(window.pressed == [.view(.icons)])
+    }
+
     @Test func otherAppsAreNotListenedTo() {
         let window = FakeFinderWindow()
         window.isFinderInFront = false

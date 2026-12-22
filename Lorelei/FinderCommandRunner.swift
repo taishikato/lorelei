@@ -144,7 +144,7 @@ final class FinderCommandRunner {
     /// Words so far. Starts working out what they mean once they pause, but
     /// changes nothing until the final transcript says the same.
     func hearPartial(_ transcript: String) {
-        let words = Self.words(transcript)
+        let words = Self.spoken(transcript)
         guard !words.isEmpty, words != guess?.words, FinderPhraseParser.parse(transcript) == nil else { return }
         dropGuess()
         guessDelay = Task { [partialSettleDelay, interpreter] in
@@ -260,7 +260,7 @@ final class FinderCommandRunner {
     /// The guess belongs to the run from here on, so later speech cannot
     /// cancel it by dropping its own.
     private func takeGuess(for transcript: String) -> Task<FinderRequest, Error>? {
-        guard let guess, guess.words == Self.words(transcript) else {
+        guard let guess, guess.words == Self.spoken(transcript) else {
             dropGuess()
             return nil
         }
@@ -276,8 +276,13 @@ final class FinderCommandRunner {
         guess = nil
     }
 
-    private static func words(_ transcript: String) -> [String] {
-        transcript.lowercased().split { !$0.isLetter && !$0.isNumber }.map(String.init)
+    /// Words and pauses: 'never mind, all icons' and 'never mind all icons'
+    /// are different requests. Only a period at the very end says nothing new.
+    private static func spoken(_ transcript: String) -> [String] {
+        let text = transcript.lowercased()
+        var parts = text.matches(of: try! Regex("[\\p{L}\\p{N}'’]+|[^\\s\\p{L}\\p{N}'’]")).map { String(text[$0.range]) }
+        if parts.last == "." { parts.removeLast() }
+        return parts
     }
 
     private static func describe(_ state: FinderWindowState) -> String {
