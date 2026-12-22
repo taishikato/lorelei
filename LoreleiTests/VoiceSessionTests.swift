@@ -227,6 +227,15 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
+    @Test func theAnswerCanBeTheRestOfTheSentence() async throws {
+        try await start()
+        say("Sort everything")
+        try await wait("the question") { session.message == "Sort by what?" }
+        say("here by size")
+        try await settle()
+        #expect(interpreter.asked == ["Sort everything here by size"])
+    }
+
     /// A cough neither ends the wait nor makes it longer.
     @Test func aCoughDoesNotLeaveWordsWaiting() async throws {
         try await start()
@@ -589,6 +598,15 @@ struct SpokenRequestTests {
     @Test func aNegationReachesOverAPause() {
         #expect(hear([(0, "Don't sort these files"), (400, "by size")]).last
             == .request("Don't sort these files by size", isAddressed: true))
+    }
+
+    @Test(arguments: ["actually no sort by size", "No sort by size", "sorry I meant sort by size"])
+    func aCorrectionIsNoStory(_ words: String) {
+        guard case .request(let text, _)? = hear([(0, "Sort by name"), (300, words)]).last else {
+            Issue.record("'\(words)' is a request")
+            return
+        }
+        #expect(!text.lowercased().contains("no sort"))
     }
 
     @Test func laterItIsARequestOfItsOwn() {

@@ -89,6 +89,11 @@ nonisolated struct SpokenRequest: Sendable {
         if question == .sortByWhat, Self.matches("^(by |my |the |file )*(\\w+ )?(\(Self.sortKeys))( \\w+){0,2}$", spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
+        // 'No, sort by date' and 'no sort' sound the same. Only one says how.
+        text = text.replacingOccurrences(
+            of: "(^|\\b(actually|wait|oh|sorry),? )no (?=(sort|order|arrange|show|make|put|switch|use|change)\\b.*\\b(by|as|to|in)\\b)",
+            with: "$1no, ", options: [.regularExpression, .caseInsensitive]
+        )
         let sentence = Self.plain(text)
         if isMoreComing || Self.isOpen(sentence) {
             unfinished = (text, ended + patience, ended + (Self.isBegun(sentence) ? patience * 3 : patience))
@@ -117,7 +122,8 @@ nonisolated struct SpokenRequest: Sendable {
         guard isSort || Self.matches("\\bby( file| date)?$", text),
               isCorrecting || isSort
                 || Self.matches("\\b(actually|wait|instead)\\b", text) && last != nil else { return nil }
-        unfinished = nil
+        // The answer can be the rest of the sentence, for as long as this is asked.
+        unfinished?.until = .now + .seconds(60)
         question = .sortByWhat
         return question
     }
@@ -132,6 +138,7 @@ nonisolated struct SpokenRequest: Sendable {
 
     /// The question is no longer on screen.
     mutating func dropQuestion() {
+        if question != nil { unfinished = nil }
         question = nil
     }
 
@@ -211,7 +218,7 @@ nonisolated struct SpokenRequest: Sendable {
 
     /// Said before getting to the point.
     private static let lead = "^((um|uh|hmm|oh|ok|okay|hey|alright|all right|right|so|well|and|then|also|but|now|please|lorelei|finder"
-        + "|actually|no|nope|wait|hold on|hang on|sorry|i mean|never mind|nevermind|scratch that|forget it|you know|just"
+        + "|actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|never mind|nevermind|scratch that|forget it|you know|just"
         + "|maybe|yeah|yes|great|good|perfect|cool|nice|thanks|thank you|on second thought|instead|let's see) )*"
     private static let wrapper = "(((can|could|would|will) (you|we|i)|do you think you (can|could)|would you mind|do you mind|go ahead and"
         + "|let's|lets|let me|i (want|need|wanna)( you)?( to)?|i'd (like|love|prefer|rather)( you)?( to)?"
