@@ -743,7 +743,10 @@ final class CompanionManager: ObservableObject {
     /// Runs a request in one test folder and nowhere else. It has no way to
     /// Codex. A refused check changes nothing, not even a run in progress.
     @discardableResult
-    func runFinderCheck(_ check: FinderCheckRequest) -> Bool {
+    func runFinderCheck(
+        _ check: FinderCheckRequest,
+        sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) -> Bool {
         guard let finderRunner, !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
             LoreleiDiagLog.log("finder-check: refused, the prototype is off or Lorelei is busy")
             return false
@@ -771,7 +774,7 @@ final class CompanionManager: ObservableObject {
         var second: Task<Void, Never>?
         let interruption = check.interruption.map { interruption in
             Task {
-                try? await Task.sleep(for: interruption.delay)
+                await sleep(interruption.delay)
                 guard finderCheckAbort == nil else { return }
                 // Stop, New Session, another request and the end of the run
                 // all leave nothing to interrupt.
@@ -784,12 +787,15 @@ final class CompanionManager: ObservableObject {
                     stopCurrentRun()
                     return
                 }
-                guard finderRunner.frontState(atPath: check.folder)?.place == place else {
-                    LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
+                addToFinderCheck(.corrected)
+                // Holds the old steps, whatever comes of the new ones.
+                finderRunner.beginListening(at: place)
+                guard await isInFinderCheckPlace(place, with: finderRunner) else { return }
+                // The user may have taken over meanwhile.
+                guard !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
+                    endFinderCheck("Lorelei is busy")
                     return
                 }
-                addToFinderCheck(.corrected)
-                finderRunner.beginListening(at: place)
                 startFinderCheckRun(prompt, with: finderRunner)
                 second = finderRun?.task
             }
@@ -803,7 +809,6 @@ final class CompanionManager: ObservableObject {
             let report = finderCheck?.report ?? FinderCheckReport(expected: check.expected, start: state)
             LoreleiDiagLog.log("finder-check: result \(report.summary)")
             if report.place == .lost { endFinderCheck("the test window was lost") }
-            if !report.unwantedAfter.isEmpty { endFinderCheck("something taken back was still sent") }
             return report
         }
         return true
@@ -812,6 +817,27 @@ final class CompanionManager: ObservableObject {
     private func addToFinderCheck(_ event: FinderCheckReport.Event) {
         guard let start = finderCheck?.start else { return }
         finderCheck?.report.add(event, at: start.duration(to: .now))
+        // At once, whoever noticed: the next step or a correction may
+        // already be waiting its turn.
+        if event == .lost { endFinderCheck("the test window was lost") }
+        if finderCheck?.report.unwantedAfter.isEmpty == false { endFinderCheck("something taken back was still sent") }
+    }
+
+    /// Finder may be rebuilding its path bar, so an unknown folder gets a
+    /// second to come back. Ends the whole check otherwise.
+    private func isInFinderCheckPlace(
+        _ place: FinderWindowState.Place, with finderRunner: FinderCommandRunner
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while finderCheckAbort == nil {
+            switch FinderCheckPlace(finderRunner.frontState()?.place, comparedWith: place) {
+            case .same: return true
+            case .lost: addToFinderCheck(.lost)
+            case .unknown where ContinuousClock.now >= deadline: endFinderCheck("the test window could not be read")
+            case .unknown: try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        return false
     }
 
     @discardableResult
@@ -828,10 +854,7 @@ final class CompanionManager: ObservableObject {
         finderCheckPlace = place
         finderCheckWatch = Task { [weak self] in
             while !Task.isCancelled, let self, finderCheckAbort == nil {
-                if finderRunner.standing(of: place) == .lost {
-                    addToFinderCheck(.lost)
-                    endFinderCheck("the test window was lost")
-                }
+                if finderRunner.standing(of: place) == .lost { addToFinderCheck(.lost) }
                 try? await Task.sleep(for: .milliseconds(25))
             }
         }

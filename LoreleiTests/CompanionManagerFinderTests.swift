@@ -258,6 +258,24 @@ struct CompanionManagerFinderTests {
     }
 }
 
+/// Something a test makes happen at one exact point.
+@MainActor
+private final class Moment {
+    private var waiting: CheckedContinuation<Void, Never>?
+    private var hasFired = false
+
+    func wait() async {
+        guard !hasFired else { return }
+        await withCheckedContinuation { waiting = $0 }
+    }
+
+    func fire() {
+        hasFired = true
+        waiting?.resume()
+        waiting = nil
+    }
+}
+
 /// `lorelei://finder-check`, which drives the real Finder. It never reaches
 /// Codex, never leaves its folder, and its second step belongs to its first.
 @MainActor
@@ -500,6 +518,79 @@ struct FinderCheckTests {
         #expect(check())
         #expect(try #require(await manager.finderCheckReportForTesting()).place == .lost)
         #expect(window.pressed == [.view(.list)])
+        #expect(!check())
+    }
+
+    /// Sends the correction when `moment` fires, ahead of anything that is
+    /// queued after it.
+    private func checkCorrected(at moment: Moment) -> Bool {
+        manager.runFinderCheck(FinderCheckRequest(
+            folder: Self.folder,
+            prompt: "Show this folder as a list and sort by size.",
+            expected: Self.corrected,
+            interruption: (.zero, "Actually, sort by name.")
+        ), sleep: { _ in await moment.wait() })
+    }
+
+    @Test func nothingIsSentOnceTheRunNoticedTheLoss() async throws {
+        let moment = Moment()
+        var isGlimpsed = false
+        window.afterPress = { _ in
+            window.glimpse = "file:///Users/other/Example/"
+            isGlimpsed = true
+        }
+        window.afterRead = {
+            guard isGlimpsed, window.glimpse == nil else { return }
+            isGlimpsed = false
+            moment.fire()
+        }
+        #expect(checkCorrected(at: moment))
+        #expect(try #require(await manager.finderCheckReportForTesting()).place == .lost)
+        #expect(window.pressed == [.view(.list)])
+        #expect(!check())
+    }
+
+    @Test func nothingIsSentOnceTheCorrectionNoticedTheLoss() async throws {
+        let moment = Moment()
+        window.afterPress = { _ in
+            window.glimpse = "file:///Users/other/Example/"
+            moment.fire()
+        }
+        #expect(checkCorrected(at: moment))
+        #expect(try #require(await manager.finderCheckReportForTesting()).place == .lost)
+        #expect(window.pressed == [.view(.list)])
+        #expect(!check())
+    }
+
+    /// The old steps are held at once; the new ones wait for the folder.
+    @Test func aCorrectionWaitsForAnUnknownFolder() async throws {
+        let moment = Moment()
+        let home = window.state?.place.folder
+        window.afterPress = { step in
+            guard step == .view(.list) else { return }
+            window.move(to: nil)
+            moment.fire()
+            Task {
+                try? await Task.sleep(for: .milliseconds(50))
+                window.move(to: home)
+            }
+        }
+        #expect(checkCorrected(at: moment))
+        #expect(try #require(await manager.finderCheckReportForTesting()).goal == .reached)
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    @Test func aFolderThatStaysUnknownEndsTheWholeCheck() async throws {
+        let moment = Moment()
+        let home = window.state?.place.folder
+        window.afterPress = { _ in
+            window.move(to: nil)
+            moment.fire()
+        }
+        #expect(checkCorrected(at: moment))
+        #expect(try #require(await manager.finderCheckReportForTesting()).goal == .undecided)
+        #expect(window.pressed == [.view(.list)])
+        window.move(to: home)
         #expect(!check())
     }
 
