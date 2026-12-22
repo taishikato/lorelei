@@ -119,7 +119,7 @@ nonisolated enum FinderPhraseParser {
 
     private static let opener = pattern(
         "(?:ok|okay|hey|lorelei|um|uh|hmm|oh|please|now|actually|go ahead and|(?:can|could|would|will) you"
-            + "|i want to|i'd like to|let's)"
+            + "|i want(?: to)?|i'd like(?: to)?|give me|let's)"
     )
     private static let object = "(?:me )?(?:(?:this|these|it|them|everything)|(?:this|the|my|these) (?:folder|window|files|items))"
     private static let showVerb = "(?:show|switch|change|make|set|put|display|use|turn)"

@@ -24,7 +24,8 @@ struct FinderPhraseParserTests {
         ("Put it in the list view and sort by name.", FinderGoal(view: .list, sort: .name)),
         ("Icons by kind, no wait, by date added.", FinderGoal(view: .icons, sort: .dateAdded)),
         ("Could you put these files in alphabetical order, please?", FinderGoal(sort: .name)),
-        ("Sort by name instead.", FinderGoal(sort: .name))
+        ("Sort by name instead.", FinderGoal(sort: .name)),
+        ("I want gallery view, ordered by date modified.", FinderGoal(view: .gallery, sort: .dateModified))
     ])
     func readsPlainRequests(_ transcript: String, _ goal: FinderGoal) {
         #expect(FinderPhraseParser.parse(transcript) == goal)
