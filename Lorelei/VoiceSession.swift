@@ -50,19 +50,32 @@ final class VoiceSession: ObservableObject {
     private let listener: any SpeechListening
     private let requestAccess: () async -> Bool
     private let absences: [Absence]
-    private let patience: Duration
     private let messageDuration: Duration
     private let doneDuration = Duration.milliseconds(1500)
 
-    private var spoken = SpokenRequest()
+    private struct Voice {
+        let began: ContinuousClock.Instant
+        /// Where the user was looking when they started to speak.
+        let place: FinderWindowState.Place?
+        let isFinderInFront: Bool
+    }
+
+    private var spoken: SpokenRequest
+    /// Where the words in `spoken` were said. They mean nothing elsewhere.
+    private var spokenPlace: FinderWindowState.Place?
     /// Voices whose words have not come yet, oldest first.
-    private var voices: [ContinuousClock.Instant] = []
+    private var voices: [Voice] = []
+    /// Voices from before the last Stop, Mute or start do not count, however
+    /// late they are heard of.
+    private var deafUntil = ContinuousClock.now
+    private var isAsking = false
+    /// False while something else has the microphone.
+    var canListen: () -> Bool = { true }
     /// What the current request changed so far.
     private var taken: [FinderStep] = []
     /// The request that a new voice may hold.
     private var lastRequest = (text: "", isAddressed: false)
-    private var isFinderInFront = false
-    /// Anything started before the last start, stop or end is stale.
+    /// Changes when a session starts or ends.
     private var epoch = UUID()
     private var run = UUID()
     private var waiting: Task<Void, Never>?
@@ -87,7 +100,7 @@ final class VoiceSession: ObservableObject {
         self.listener = listener
         self.requestAccess = requestAccess
         self.absences = absences
-        self.patience = patience
+        spoken = SpokenRequest(patience: patience)
         self.messageDuration = messageDuration
     }
 
@@ -98,8 +111,9 @@ final class VoiceSession: ObservableObject {
     }
 
     func start() {
-        guard !isActive else { return }
+        guard !isActive, canListen() else { return }
         epoch = UUID()
+        deafUntil = .now
         microphone = .starting
         message = nil
         refreshTarget()
@@ -146,9 +160,13 @@ final class VoiceSession: ObservableObject {
         switch microphone {
         case .listening:
             listener.mute()
+            // What was accepted goes on. What was only begun does not.
+            if !voices.isEmpty { runner.dropHeld() }
             forgetSpeech()
             microphone = .muted
         case .muted:
+            guard canListen() else { return show("Finish dictating first.") }
+            deafUntil = .now
             do {
                 try listener.unmute()
                 microphone = .listening
@@ -167,11 +185,11 @@ final class VoiceSession: ObservableObject {
     }
 
     private func endWork() {
-        spoken.forget()
+        forgetWords()
         run = UUID()
         runner.stop()
         work = .none
-        message = nil
+        hideMessage()
     }
 
     func end() {
@@ -192,13 +210,11 @@ final class VoiceSession: ObservableObject {
         guard epoch == self.epoch else { return }
         switch speech {
         case .voiceBegan(let time):
-            voices.append(time)
-            hold()
+            guard time >= deafUntil, microphone == .listening || microphone == .starting else { return }
+            hold(for: time)
         case .words(let words, let began, let ended):
-            // Forgotten voices are from before a mute or a stop.
-            guard let voice = voices.firstIndex(of: began) else { return }
-            voices.remove(at: voice)
-            take(words, began: began, ended: ended)
+            guard let index = voices.firstIndex(where: { $0.began == began }) else { return }
+            take(words, from: voices.remove(at: index), ended: ended)
         case .failed:
             end()
             show("I stopped hearing you. Start again.")
@@ -206,18 +222,26 @@ final class VoiceSession: ObservableObject {
     }
 
     /// Before knowing what is said: it may be 'stop'.
-    private func hold() {
+    private func hold(for began: ContinuousClock.Instant) {
+        note(work == .none ? "held" : "held work")
+        let isFinderInFront = runner.beginListening(keepingHeld: true)
+        voices.append(Voice(began: began, place: runner.listeningPlace, isFinderInFront: isFinderInFront))
         waiting?.cancel()
-        isFinderInFront = runner.beginListening(keepingHeld: true)
         work = .none
         refreshTarget()
-        note("held")
     }
 
-    private func take(_ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant) {
+    private func take(_ words: String?, from voice: Voice, ended: ContinuousClock.Instant) {
+        // A place that cannot be told may be another one.
+        if voice.place?.folder == nil || voice.place != spokenPlace { forgetWords() }
+        spokenPlace = voice.place
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
-        switch spoken.hear(words, began: began, ended: ended, isMoreComing: isMoreComing) {
+        switch spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing) {
+        case .nothing where words.isEmpty && spoken.waitsUntil != nil && !runner.isHolding:
+            // A cough does not end the sentence, nor give it more time.
+            note("ignored")
+            if !isMoreComing { waitForTheRest() }
         case .nothing:
             // Nothing is taken up again by itself. 'Stop' has been heard as
             // no words at all.
@@ -229,28 +253,27 @@ final class VoiceSession: ObservableObject {
             note("stop")
             endWork()
             // They may already be saying what they want instead.
-            if isMoreComing { hold() }
+            if isMoreComing { _ = runner.beginListening(keepingHeld: true) }
         case .endSession:
             note("end")
             end()
         case .request(let text, let isAddressed):
-            carryOut(text, isAddressed: isAddressed)
+            carryOut(text, isAddressed: isAddressed, isFinderInFront: voice.isFinderInFront)
         case .goOn:
             note("go on")
             if !isMoreComing, runner.isHolding {
-                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed)
+                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed, isFinderInFront: voice.isFinderInFront)
             }
         }
     }
 
-    private func carryOut(_ text: String, isAddressed: Bool) {
+    private func carryOut(_ text: String, isAddressed: Bool, isFinderInFront: Bool) {
         guard isFinderInFront else {
             note("no finder")
             if isAddressed { show("Go to a Finder window first.") }
             return
         }
-        hiding?.cancel()
-        message = nil
+        hideMessage()
         note("request")
         let earlier = lastRequest.text
         lastRequest = (text, isAddressed)
@@ -281,10 +304,12 @@ final class VoiceSession: ObservableObject {
     }
 
     private func waitForTheRest() {
+        guard let until = spoken.waitsUntil else { return }
         waiting = Task {
-            try? await Task.sleep(for: patience)
+            try? await Task.sleep(until: until, clock: .continuous)
             guard !Task.isCancelled else { return }
-            if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding) {
+            // Outside Finder there is nothing to ask about.
+            if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding), spokenPlace != nil {
                 runner.keepOnlyHeldView()
                 ask(question)
             } else if runner.isHolding {
@@ -297,25 +322,41 @@ final class VoiceSession: ObservableObject {
     private func misunderstand(_ reason: String) {
         note("misunderstood, \(reason)")
         let wasHolding = runner.isHolding
-        spoken.forget()
+        forgetWords()
         runner.dropHeld()
         if wasHolding, lastRequest.isAddressed { show(SpokenRequest.Question.again.rawValue) }
     }
 
     private func forgetSpeech() {
-        waiting?.cancel()
         voices = []
+        deafUntil = .now
+        forgetWords()
+    }
+
+    /// Nothing said so far counts for what comes next.
+    private func forgetWords() {
+        waiting?.cancel()
+        spoken.forget()
+        if isAsking { hideMessage() }
     }
 
     // MARK: What is shown
 
     private func ask(_ question: SpokenRequest.Question) {
         note("asked")
-        show(question.rawValue, for: messageDuration * 2)
+        show(question.rawValue, for: messageDuration * 2, isQuestion: true)
     }
 
-    private func show(_ text: String, for duration: Duration? = nil) {
+    private func hideMessage() {
         hiding?.cancel()
+        message = nil
+        isAsking = false
+    }
+
+    private func show(_ text: String, for duration: Duration? = nil, isQuestion: Bool = false) {
+        hideMessage()
+        if !isQuestion { spoken.dropQuestion() }
+        isAsking = isQuestion
         message = text
         hiding = Task {
             try? await Task.sleep(for: duration ?? messageDuration)
@@ -323,13 +364,17 @@ final class VoiceSession: ObservableObject {
             while !voices.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
             guard !Task.isCancelled else { return }
             message = nil
+            isAsking = false
             spoken.dropQuestion()
             if work == .none, voices.isEmpty { runner.dropHeld() }
         }
     }
 
     private func refreshTarget() {
-        let folder = runner.frontPlace?.folder.flatMap(URL.init(string:))
+        let front = runner.frontPlace
+        // An answer here would be about another folder.
+        if isAsking, front != spokenPlace { forgetWords() }
+        let folder = front?.folder.flatMap(URL.init(string:))
         let name = folder.map { $0.lastPathComponent.removingPercentEncoding ?? $0.lastPathComponent }
         if name != target { target = name }
     }

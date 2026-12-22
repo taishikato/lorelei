@@ -196,6 +196,9 @@ final class FinderCommandRunner {
         }
     }
 
+    /// Where the next transcript would act.
+    var listeningPlace: FinderWindowState.Place? { listening?.place }
+
     /// Speech stopped a request that has not been replaced.
     var isHolding: Bool { interrupted != nil }
 

@@ -86,8 +86,7 @@ struct VoiceSessionTray: View {
     private var controls: some View {
         HStack(spacing: 6) {
             control(
-                "Stop", symbol: "stop.fill", hint: "Stop what it is doing and keep listening (Esc twice)",
-                isEnabled: session.work != .none
+                "Stop", symbol: "stop.fill", hint: "Stop what it is doing and keep listening (Esc twice)"
             ) { session.stopWork() }
             control(
                 isMuted ? "Unmute" : "Mute", symbol: isMuted ? "mic.slash.fill" : "mic.fill",
@@ -131,8 +130,8 @@ private struct VoiceSessionPlaceStyle: LabelStyle {
     }
 }
 
-/// Moves with the voice and with nothing else, so it shows that the
-/// microphone works.
+/// Moves with any sound, so it shows that the microphone works. Whether a
+/// sound was a voice is decided elsewhere.
 private struct VoiceSessionWave: View {
     @ObservedObject var session: VoiceSession
     private static let heights: [CGFloat] = [0.45, 0.75, 1, 0.75, 0.45]

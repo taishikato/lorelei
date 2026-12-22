@@ -28,70 +28,94 @@ nonisolated struct SpokenRequest: Sendable {
         case again = "Say that again?"
     }
 
-    /// Words that wait for the rest of their sentence.
-    private(set) var unfinished = ""
-    /// The last request, in case the next words turn out to be its end.
+    /// Words that wait for the rest of their sentence, for a while.
+    private var unfinished: (text: String, until: ContinuousClock.Instant)?
+    /// The last request, which short words such as 'by name' can go on from.
+    /// Gone once someone talks about something else.
     private var last: (text: String, ended: ContinuousClock.Instant)?
     private var question: Question?
+    private var stopped: ContinuousClock.Instant?
 
+    /// How long an unfinished sentence waits.
+    private let patience: Duration
     /// Parts closer than this can still be one sentence.
     private static let sameBreath = Duration.milliseconds(1500)
+    /// How long a request can be corrected in a few words.
+    private static let sameTopic = Duration.seconds(30)
+
+    init(patience: Duration = .milliseconds(1500)) {
+        self.patience = patience
+    }
+
+    /// When the rest of an unfinished sentence comes too late.
+    var waitsUntil: ContinuousClock.Instant? { unfinished?.until }
 
     mutating func hear(
         _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false
     ) -> Meaning {
         let spoken = Self.plain(words)
         guard !spoken.isEmpty else { return .nothing }
-        if Self.endings.contains(spoken) {
+        // 'Stop' may have been obeyed already, before 'listening' was said.
+        let isRestOfStop = stopped.map { $0.duration(to: began) < Self.sameBreath } ?? false
+        stopped = nil
+        if Self.endings.contains(spoken) || isRestOfStop && Self.matches("^listen(ing)?( now| please)?$", spoken) {
             forget()
             return .endSession
         }
         // Said right after a request, it is heard as one sentence with it.
         if Self.stops.contains(spoken) || Self.matches("\\b(stop|cancel that|never ?mind|forget it)( please)?$", spoken) {
             forget()
+            stopped = ended
             return .stop
         }
 
-        if unfinished.isEmpty, let last, last.ended.duration(to: began) < Self.sameBreath,
+        if let unfinished, began > unfinished.until { self.unfinished = nil }
+        let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
+        if unfinished == nil, isSameBreath,
            Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) {
             return .goOn
         }
 
-        // 'No' and then a pause is not 'no icons'.
-        let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished)) ? ", " : " "
-        var text = unfinished.isEmpty ? words : unfinished + pause + words
-        if unfinished.isEmpty, let last, last.ended.duration(to: began) < Self.sameBreath,
-           Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)) {
+        var text = words
+        if let unfinished {
+            // 'No' and then a pause is not 'no icons'.
+            let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished.text)) ? ", " : " "
+            text = unfinished.text + pause + words
+        } else if let last, isSameBreath, Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)) {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
             text = last.text + " " + words
         }
         if question == .sortByWhat, Self.matches("^(by |the |file )*(\\w+ )?(\(Self.sortKeys))( \\w+)?$", spoken) {
-            text = "sort by " + Self.stripped("^by ", spoken)
+            text = "sort by " + spoken.replacingOccurrences(of: "^by ", with: "", options: .regularExpression)
         }
         let sentence = Self.plain(text)
-        if isMoreComing || Self.openings.contains(sentence) || Self.matches("\\b(\(Self.openEnds))$", sentence) {
-            unfinished = text
+        if isMoreComing || Self.isOpen(sentence) {
+            unfinished = (text, ended + patience)
             return .unfinished
         }
-        unfinished = ""
+        unfinished = nil
+
+        let hasTopic = question != nil || (last.map { $0.ended.duration(to: began) < Self.sameTopic } ?? false)
         // 'And open the first one', right after a request, is one as well.
-        let goesOn = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
-        guard Self.isRequest(sentence) || goesOn && Self.matches("^(and|then|also|but)\\b", sentence) else {
+        let goesOn = isSameBreath && Self.matches("^(and|then|also|but)\\b", sentence)
+        guard goesOn || Self.isInstruction(sentence) || hasTopic && Self.isShort(sentence) || Self.isQuestion(sentence)
+        else {
             last = nil
             return .nothing
         }
         question = nil
         last = (text, ended)
-        return .request(text, isAddressed: goesOn || Self.isAddressed(sentence))
+        return .request(text, isAddressed: isSameBreath || Self.isAddressed(sentence))
     }
 
     /// The rest of the sentence did not come. What to ask, if it matters.
     /// 'Sword by' over a request can only have been 'sort by'.
     mutating func giveUpWaiting(isCorrecting: Bool) -> Question? {
-        defer { unfinished = "" }
-        let text = Self.plain(unfinished)
+        defer { unfinished = nil }
+        let text = Self.plain(unfinished?.text ?? "")
         guard Self.matches("\\bby( file| date)?$", text),
-              isCorrecting || Self.matches("\\b(sort|order|arrang|organi|actually|wait|instead)", text) else { return nil }
+              isCorrecting || Self.matches("\(Self.lead)(\(Self.wrapper) )?(sort|order|arrange|organize)\\b", text)
+                || Self.matches("\\b(actually|wait|instead)\\b", text) && last != nil else { return nil }
         question = .sortByWhat
         return question
     }
@@ -109,8 +133,11 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
     }
 
+    /// Nothing heard so far counts for what comes next.
     mutating func forget() {
-        self = SpokenRequest()
+        unfinished = nil
+        last = nil
+        question = nil
     }
 
     private static let stops: Set<String> = [
@@ -128,6 +155,12 @@ nonisolated struct SpokenRequest: Sendable {
         "in", "into", "to", "with", "the", "a", "an", "my", "of", "don't", "do not", "not", "without", "you know",
         "by date", "by file", "how", "what", "which", "when", "their", "its", "each", "every"
     ].joined(separator: "|")
+    /// Where talk about other things breaks off before it is whole.
+    private static let talkEnds = [
+        "said", "says", "say", "saying", "told", "tell", "tells", "asked", "ask", "asks", "(?<!for )me", "him", "her", "us", "i",
+        "he", "she", "we", "they", "was", "were", "is", "are", "be", "been", "that", "if", "because", "should", "could",
+        "would", "can", "will", "must", "might", "have", "had", "has", "just", "gonna", "wanna", "always", "usually"
+    ].joined(separator: "|")
     /// Nothing yet on their own, but a fine end to a sentence.
     private static let openings: Set<String> = [
         "hmm", "ok", "okay", "hey", "please", "lorelei", "hey lorelei", "sort", "sort this", "sort these", "order",
@@ -135,17 +168,70 @@ nonisolated struct SpokenRequest: Sendable {
         "make it", "put", "i want", "can you", "could you", "would you", "this", "this folder"
     ]
 
-    /// Shaped like something one asks of Finder. 'Wrong size' and 'the third
-    /// column' are said all day.
-    private static func isRequest(_ text: String) -> Bool {
-        FinderPhraseParser.parse(text) != nil || requestShapes.contains { matches($0, text) }
+    /// More has to come. Talk can stop anywhere: 'she told me to', 'sort by
+    /// size' is no request.
+    private static func isOpen(_ text: String) -> Bool {
+        openings.contains(text) || matches("\\b(\(openEnds))$", text)
+            || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)
     }
+
+    /// Asks for something in Finder from its first word on. 'They lined the
+    /// pumpkins up by size' has the words of a request and tells a story.
+    private static func isInstruction(_ text: String) -> Bool {
+        guard FinderPhraseParser.parse(text) != nil || requestShapes.contains(where: { matches($0, text) }) else {
+            return false
+        }
+        return matches("\(lead)((\(wrapper) )?(\(verbs))|(\(wish)) (\(things)))\\b", text)
+            || matches("\\b(\(finderOnly))\\b", text) && !matches("\(lead)(\(story))\\b", text)
+    }
+
+    /// 'By name', 'as a list'. Anyone in the room says that too, so it needs
+    /// a request or a question to go on from.
+    private static func isShort(_ text: String) -> Bool {
+        (FinderPhraseParser.parse(text) != nil || requestShapes.contains { matches($0, text) })
+            && matches("\(lead)(just |maybe |rather )?(\(things)|name|size|kind|type|date|tags?|alphabet\\w*)\\b", text)
+    }
+
+    private static func isQuestion(_ text: String) -> Bool {
+        matches("\(lead)(is|are|was|how|what|whats|what's|which|where|did|does|do|am)\\b", text)
+            && matches("\\b(sorted|sorting|sort order|view|(sort|order|arrange|organize) (this|these|it|them|by|the|my))\\b", text)
+            && matches("\\b(this|these|it|they|finder|folder|window|files|view|i)\\b", text)
+    }
+
+    /// Said before getting to the point.
+    private static let lead = "^((um|uh|hmm|oh|ok|okay|hey|alright|all right|right|so|well|and|then|also|but|now|please|lorelei|finder"
+        + "|actually|no|nope|wait|hold on|hang on|sorry|i mean|never mind|nevermind|scratch that|forget it|you know|just"
+        + "|maybe|yeah|yes|great|good|perfect|cool|nice|thanks|thank you|on second thought|instead|let's see) )*"
+    private static let wrapper = "(((can|could|would|will) (you|we|i)|do you think you (can|could)|would you mind|do you mind|go ahead and"
+        + "|let's|lets|let me|i (want|need|wanna)( you)?( to)?|i'd (like|love|prefer|rather)( you)?( to)?"
+        + "|i would (like|love|prefer|rather)( you)?( to)?|we need to|try|try to|how about|what about|why don't you|why don't we)"
+        + "( please| just| maybe| also| quickly| go ahead and)*)"
+    /// What one tells Finder to do with a view or an order.
+    private static let verbs = "(sort|sorting|order|ordering|arrange|arranging|organize|organizing|group|grouping|reorder|re-sort|resort)"
+        + "( (it|this|these|them|those|everything|all|all of (it|this|these|them)|by|in|into|as|according|alphabetically"
+        + "|((the|my|all|all the|these|this|those|every) )?(whole |entire |finder |current |open )*(\(content))\\w*)\\b|$)"
+        + "|line (this|these|it|them|everything|the files) up|list (this|these|it|them|everything|(the|my) files)"
+        + "|show|see|view|switch|switching|change|changing|flip|make|put|putting|display|use|using|give me|turn|set|go|keep|leave|stay|pull|pop|bring|have (it|this|these|them|everything)|lay|sorting (just|and|but)|do (it|this|that|them|by|name|size|kind|date|icons|list|columns|gallery)"
+        + "|forget|skip|cancel|drop|lose|scratch|scrap|ignore|stop|don't|do not|open|delete|remove|rename|move|copy|undo"
+    /// What a folder holds. 'Sort the laundry by size' is not for Finder.
+    private static let content = "file|folder|finder|window|item|thing|stuff|document|doc|pdf|photo|picture|image|video|song|download"
+        + "|screenshot|app|content|icon|list|view|project|one|invoice|receipt|note|recording"
+    /// Words nobody needs for anything else, so any verb will do.
+    private static let finderOnly = "(icons?|list|columns?|gallery) view|date (last )?(opened|modified|created|added)|finder"
+    /// How people begin to tell or ask something.
+    private static let story = "(?!i (want|need|would)|i'd)(i|i'm|i've|i'll|he|she|we|they|you|it|its|it's|that's|there|my|our|his|her|their|the|a|an"
+        + "|this (is|was|has)|these (are|were)|did|does|do (you|we|they|i)|has|have (you|we|they)|had|was|were|is|are|who|when|why"
+        + "|if|because|remember|everyone|everybody|somebody|someone|nobody|people|mom|dad)"
+    private static let wish = "\(wrapper)|i (want|need)|i'd (like|love|prefer|rather)|i would (like|love|prefer|rather)|how about|what about"
+    private static let things = "by|as|in|into|to|with|not|icons?|list|columns?|gallery|grid|(an? |the )?(icons?|list|columns?|gallery|grid)"
+        + "|this|these|it|everything|newest|oldest|latest|biggest|largest|smallest|most recent"
 
     private static let requestShapes = [
         "\\b(sort|order|arrang|organi|group|line)\\w* .*\\b(by|according|alphabetical\\w*|when|together|first|last)\\b",
         "\\bby (\\w+ ){0,3}(name|size|kind|type|date|tags?|modified|created|added|opened)\\b",
         "\\b(as|to|into|in|use|show|just|want|make it) ((a|an|the|my|simple|plain) )*(icons?|list|rows?|table|columns|gallery|grid)\\b",
         "\\b(icons?|list|columns?|gallery|grid) (view|instead|please)\\b",
+        "\\b(date (last )?(opened|modified|created|added)|(name|size|kind|type|tags?) instead)\\b",
         "\\b(finder|(this|these|the|my) (folder|files?|window|items))\\b",
         "\\b(the|this) (view|sort|sorting|order)\\b",
         "\\b(newest|oldest|latest|biggest|largest|smallest)\\b.*\\b(first|last|top)\\b",
@@ -161,10 +247,6 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     private static let sortKeys = "name|size|kind|type|date|tags?|modified|created|added|opened"
-
-    private static func stripped(_ pattern: String, _ text: String) -> String {
-        text.replacingOccurrences(of: pattern, with: "", options: .regularExpression)
-    }
 
     private static func plain(_ text: String) -> String {
         text.lowercased().replacingOccurrences(of: "’", with: "'")

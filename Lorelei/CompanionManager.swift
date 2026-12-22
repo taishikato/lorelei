@@ -367,6 +367,8 @@ final class CompanionManager: ObservableObject {
         self.desktopActionExecutorOverride = desktopActionExecutor
         self.finderRunner = finderRunner
         self.voiceSession = voiceSession
+        // Ctrl+Shift dictation has the microphone until it is done.
+        voiceSession?.canListen = { [dictation = self.buddyDictationManager] in !dictation.isDictationInProgress }
         self.presentFinderMessage = presentFinderMessage
     }
 
@@ -598,11 +600,7 @@ final class CompanionManager: ObservableObject {
         switch kind {
         case .command:
             if let voiceSession {
-                // Ctrl+Shift dictation has the microphone until it is done.
-                if tagged.transition == .pressed,
-                   voiceSession.isActive || !buddyDictationManager.isDictationInProgress {
-                    voiceSession.toggle()
-                }
+                if tagged.transition == .pressed { voiceSession.toggle() }
                 return
             }
             handleCommandShortcutTransition(tagged.transition)

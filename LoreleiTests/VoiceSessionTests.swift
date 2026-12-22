@@ -7,6 +7,7 @@
 //
 
 import AppKit
+import AVFoundation
 import Foundation
 import Testing
 @testable import Lorelei
@@ -42,6 +43,15 @@ private final class ScriptedListener: SpeechListening {
     }
 
     func fail() { onHeard?(.failed) }
+
+    /// Spoken now, heard of only when the result is called.
+    func delayed(_ words: String) -> () -> Void {
+        let voice = ContinuousClock.now
+        return { [onHeard] in
+            onHeard?(.voiceBegan(voice))
+            onHeard?(.words(words, began: voice, ended: .now))
+        }
+    }
 }
 
 @MainActor
@@ -160,6 +170,167 @@ struct VoiceSessionTests {
         say("Name")
         try await settle()
         #expect(window.pressed == [.sort(.name)])
+    }
+
+    // MARK: Waiting words belong to one place, for a while
+
+    @Test(arguments: [true, false]) func waitingWordsStayInTheirFolder(_ isAsked: Bool) async throws {
+        try await start()
+        say("Sort by")
+        if isAsked { try await wait("the question") { session.message == "Sort by what?" } }
+        window.move(to: "file:///Users/test/Other/")
+        say("Name")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(session.message == nil)
+    }
+
+    @Test func waitingWordsStayInTheirApp() async throws {
+        try await start()
+        window.isFinderInFront = false
+        say("Sort by")
+        window.isFinderInFront = true
+        say("Name")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// The second half began in another folder before the first was heard.
+    @Test func wordsBelongWhereTheirVoiceBegan() async throws {
+        try await start()
+        let first = listener.begin()
+        window.move(to: "file:///Users/test/Other/")
+        let second = listener.begin()
+        listener.finish(first, "Sort by")
+        listener.finish(second, "Name")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+    }
+
+    @Test func aCorrectionStaysInItsFolder() async throws {
+        try await start()
+        say("Sort by size")
+        try await settle()
+        window.move(to: "file:///Users/test/Other/")
+        say("By name")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    @Test func muteForgetsWhatWasOnlyBegun() async throws {
+        try await start()
+        say("Sort by")
+        session.toggleMute()
+        session.toggleMute()
+        say("Name")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// A cough neither ends the wait nor makes it longer.
+    @Test func aCoughDoesNotLeaveWordsWaiting() async throws {
+        try await start()
+        say("Sort this by")
+        say("")
+        try await wait("the question") { session.message == "Sort by what?" }
+        say("Name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    @Test func unfinishedTalkIsForgottenInTime() async throws {
+        try await start()
+        say("She told me to")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(session.message == nil)
+        say("sort by size")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    // MARK: What was said before Stop or Mute
+
+    @Test func aVoiceFromBeforeAStopIsTooLate() async throws {
+        try await start()
+        let deliver = listener.delayed("Sort by name")
+        session.stopWork()
+        deliver()
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        say("Sort by size")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    @Test(arguments: [true, false]) func aVoiceFromBeforeAMuteIsTooLate(_ isUnmuted: Bool) async throws {
+        try await start()
+        let deliver = listener.delayed("Sort by name")
+        session.toggleMute()
+        if isUnmuted { session.toggleMute() }
+        deliver()
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        if !isUnmuted { session.toggleMute() }
+        say("Sort by size")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    /// The Mac was slow, and everything arrives after the unmute.
+    @Test func aVoiceFromWhileMutedIsTooLate() async throws {
+        try await start()
+        session.toggleMute()
+        let deliver = listener.delayed("Sort by name")
+        session.toggleMute()
+        deliver()
+        try await settle()
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// The work stops at once and the session follows.
+    @Test func stopListeningInTwoPartsEndsTheSession() async throws {
+        try await start()
+        say("Stop")
+        #expect(session.microphone == .listening)
+        try await Task.sleep(for: .milliseconds(20))
+        say("listening")
+        #expect(session.microphone == .off && !listener.isOn)
+    }
+
+    // MARK: Talk
+
+    @Test(arguments: [
+        ["They lined the pumpkins up by size"],
+        ["They lined the pumpkins up", "by size"],
+        ["She said", "sort by size"],
+        ["My grandma kept her buttons separated", "by kind"],
+        ["We should keep the plates", "in a list", "by name"]
+    ]) func storiesChangeNothing(_ parts: [String]) async throws {
+        try await start()
+        parts.forEach { say($0) }
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(session.message == nil)
+    }
+
+    /// After a request too, once the talk turns to something else.
+    @Test func talkEndsTheTopic() async throws {
+        try await start()
+        say("Sort by size")
+        try await settle()
+        say("They lined the pumpkins up")
+        say("by name")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    @Test func aFewWordsCorrectTheLastRequest() async throws {
+        try await start()
+        say("Sort by size")
+        try await settle()
+        say("By name")
+        try await settle()
+        #expect(window.pressed == [.sort(.size), .sort(.name)])
     }
 
     @Test func aBareWordMeansNothingWithoutTheQuestion() async throws {
@@ -363,6 +534,20 @@ struct VoiceSessionShortcutTests {
         try await start()
     }
 
+    /// Muted, the session leaves the microphone to dictation.
+    @Test func doesNotUnmuteWhileDictationRecords() async throws {
+        try await start()
+        session.toggleMute()
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        session.toggleMute()
+        #expect(session.microphone == .muted && !listener.isOn)
+        dictation.cancelCurrentDictation()
+        session.toggleMute()
+        #expect(session.microphone == .listening)
+    }
+
     @Test func escapeTwiceStopsTheWorkOnly() async throws {
         interpreter.slow["list these files somehow"] = SleepGate()
         try await start()
@@ -409,6 +594,7 @@ struct SpokenRequestTests {
     @Test func laterItIsARequestOfItsOwn() {
         #expect(hear([(0, "Don't sort these files"), (4000, "by size")]).last
             == .request("by size", isAddressed: false))
+        #expect(hear([(0, "Don't sort these files"), (40_000, "by size")]).last == .nothing)
     }
 
     @Test func whatFollowsARequestAtOnceBelongsToIt() {
@@ -422,7 +608,7 @@ struct SpokenRequestTests {
         #expect(hear([(0, words)]) == [.unfinished])
     }
 
-    @Test(arguments: ["Sort by name, please.", "Show columns instead.", "Newest first"])
+    @Test(arguments: ["Sort by name, please.", "Show columns instead.", "Pop this into icon view for me"])
     func doesNotWaitWhenItIsWhole(_ words: String) {
         guard case .request? = hear([(0, words)]).first else {
             Issue.record("'\(words)' is a request")
@@ -519,6 +705,15 @@ struct SpeechPartsTests {
         #expect(words(parts.finish(through: 1_000)).isEmpty)
     }
 
+    @Test(arguments: [true, false]) func aLateWordDoesNotJoinTheNextPart(_ isGivenUp: Bool) {
+        var parts = SpeechParts()
+        parts.pause(at: 16_000, began: now, ended: now)
+        _ = isGivenUp ? parts.giveUp(at: 16_000) : parts.finish(through: 16_000)
+        parts.add(word("sort by size", 14_200, 15_990))
+        parts.pause(at: 24_000, newFrom: 14_400, began: now, ended: now)
+        #expect(words(parts.finish(through: 24_000)) == [""])
+    }
+
     @Test func droppedSpeechNeverComesBack() {
         var parts = SpeechParts()
         parts.drop(through: 1_000)
@@ -526,5 +721,71 @@ struct SpeechPartsTests {
         parts.pause(at: 2_000, began: now, ended: now)
         parts.add(word("sort by name", 1_040, 1_900))
         #expect(words(parts.finish(through: 2_000)) == ["sort by name"])
+    }
+}
+
+/// Without `open`, as when the recognizer is not ready yet.
+struct SpeechEngineTests {
+    private let engine: SpeechEngine
+    private let heard: AsyncStream<HeardSpeech>
+    private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
+
+    init() {
+        let (heard, continuation) = AsyncStream<HeardSpeech>.makeStream()
+        self.heard = heard
+        engine = SpeechEngine(heard: continuation)
+    }
+
+    private func play(_ seconds: Double, loud: Bool) {
+        for _ in 0..<Int(seconds / 0.02) {
+            let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 320)!
+            buffer.frameLength = 320
+            for index in 0..<320 { buffer.int16ChannelData![0][index] = loud ? (index % 2 == 0 ? 3_000 : -3_000) : 3 }
+            engine.hear(buffer)
+        }
+    }
+
+    private func kinds() async -> [String] {
+        engine.close()
+        var kinds: [String] = []
+        for await speech in heard {
+            switch speech {
+            case .voiceBegan: kinds.append("began")
+            case .words(let words, _, _): kinds.append(words ?? "not heard")
+            case .failed: kinds.append("failed")
+            }
+        }
+        return kinds
+    }
+
+    @Test func keepsNoMoreSoundThanItSays() async {
+        play(1, loud: false)
+        for _ in 0..<40 {
+            play(1, loud: true)
+            #expect(engine.keptSeconds <= 24.5)
+        }
+        play(1, loud: false)
+        #expect(await kinds() == ["began", "not heard"])
+    }
+
+    /// The rest of a voice whose beginning is lost is no request.
+    @Test func aNewVoiceIsHeardAfterALostOne() async {
+        play(1, loud: false)
+        play(20, loud: true)
+        play(2, loud: false)
+        play(1, loud: true)
+        play(2, loud: false)
+        #expect(await kinds() == ["began", "not heard", "began"])
+    }
+
+    @Test func muteAndTheEndKeepNothing() {
+        play(1, loud: false)
+        play(3, loud: true)
+        #expect(engine.keptSeconds > 3)
+        engine.dropSpeech()
+        #expect(engine.keptSeconds == 0)
+        play(3, loud: true)
+        engine.close()
+        #expect(engine.keptSeconds == 0)
     }
 }
