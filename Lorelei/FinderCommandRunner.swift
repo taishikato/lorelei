@@ -72,6 +72,9 @@ final class FinderCommandRunner {
     private var interrupted: Request?
     private var guess: (words: [String], task: Task<FinderRequest, Error>)?
     private var guessDelay: Task<Void, Never>?
+#if DEBUG
+    var onCheckEvent: ((FinderCheckReport.Event) -> Void)?
+#endif
 
     init(
         window: any FinderWindowControlling,
@@ -219,7 +222,12 @@ final class FinderCommandRunner {
             guard window.isFinderInFront, state == nil || state?.place == place else {
                 return .say(Self.moved)
             }
-            if let step = pending?.step, state?.shows(step) == true { pending = nil }
+            if let step = pending?.step, state?.shows(step) == true {
+                pending = nil
+#if DEBUG
+                onCheckEvent?(.shown(step))
+#endif
+            }
 
             if let pending {
                 guard ContinuousClock.now < pending.deadline else { return .say("Finder didn't change.") }
@@ -234,6 +242,9 @@ final class FinderCommandRunner {
                 guard window.placeNow() == place else { return .say(Self.moved) }
                 // Nothing suspends between the turn check below and here.
                 LoreleiDiagLog.log("finder: press \(step)")
+#if DEBUG
+                onCheckEvent?(.pressed(step))
+#endif
                 guard window.press(step) else { return .say("Finder didn't change.") }
                 pending = (step, .now + changeTimeout)
             }

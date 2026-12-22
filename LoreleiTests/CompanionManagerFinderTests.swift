@@ -411,7 +411,7 @@ struct FinderCheckTests {
         #expect(manager.canStopCurrentRun)
         await gate.release()
         await manager.waitForFinderTaskForTesting()
-        #expect(window.pressed.last == .sort(.name))
+        #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
     /// Too late is not a correction: nothing happens, so a finished run
@@ -421,5 +421,62 @@ struct FinderCheckTests {
         await manager.waitForFinderTaskForTesting()
         await manager.waitForFinderCheckForTesting()
         #expect(window.pressed == [.view(.list), .sort(.size)])
+    }
+
+    /// Both of these end sorted by name, but only one of them is clean.
+    @Test func reportTellsACleanCorrectionFromALateOne() async throws {
+        let gate = holdFirstRequest()
+        #expect(check(then: .correction))
+        await manager.waitForFinderCheckForTesting()
+        await gate.release()
+        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .inTime)
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    @Test func reportSaysWhenTheRunWasAlreadyOver() async throws {
+        #expect(check(then: .correction, after: .seconds(1)))
+        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .tooLate)
+    }
+
+    @Test func reportSaysTheStopHeld() async throws {
+        let gate = holdFirstRequest()
+        #expect(check(then: .stop))
+        await manager.waitForFinderCheckForTesting()
+        await gate.release()
+        #expect(try #require(await manager.finderCheckReportForTesting()).verdict == .inTime)
+    }
+}
+
+struct FinderCheckReportTests {
+    private func verdict(_ events: FinderCheckReport.Event...) -> FinderCheckReport.Verdict {
+        var report = FinderCheckReport()
+        for (index, event) in events.enumerated() { report.add(event, at: .milliseconds(index)) }
+        return report.verdict
+    }
+
+    @Test func correctionBeforeAnythingWasReplaced() {
+        #expect(verdict(.pressed(.view(.list)), .corrected, .pressed(.sort(.name))) == .inTime)
+        #expect(verdict(.corrected, .pressed(.view(.list)), .pressed(.sort(.name))) == .inTime)
+    }
+
+    @Test func correctionAfterTheWrongSortWasSent() {
+        #expect(verdict(
+            .pressed(.view(.list)), .pressed(.sort(.size)), .corrected, .pressed(.sort(.name))
+        ) == .afterAPress)
+    }
+
+    @Test func stepsSentAfterTheyWereTakenBackAreABug() {
+        #expect(verdict(.corrected, .pressed(.sort(.size)), .pressed(.sort(.name))) == .keptGoing)
+        #expect(verdict(.pressed(.view(.list)), .stopped, .pressed(.sort(.size))) == .keptGoing)
+    }
+
+    @Test func stopIsJudgedByWhatFollows() {
+        #expect(verdict(.stopped) == .inTime)
+        #expect(verdict(.pressed(.view(.list)), .stopped) == .afterAPress)
+    }
+
+    @Test func runsWithoutAnInterruptionAreNotCounted() {
+        #expect(verdict(.pressed(.view(.list)), .shown(.view(.list))) == .uninterrupted)
+        #expect(verdict(.pressed(.view(.list)), .tooLate) == .tooLate)
     }
 }

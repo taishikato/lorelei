@@ -166,6 +166,7 @@ final class CompanionManager: ObservableObject {
     private var finderRun: (id: UUID, task: Task<Void, Never>)?
 #if DEBUG
     private var finderCheckInterruption: Task<Void, Never>?
+    private var finderCheckReport: Task<FinderCheckReport, Never>?
 #endif
     private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
@@ -743,30 +744,53 @@ final class CompanionManager: ObservableObject {
             return false
         }
         finderRunner.beginListening(at: place)
+        let start = ContinuousClock.now
+        var report = FinderCheckReport()
+        func add(_ event: FinderCheckReport.Event) { report.add(event, at: start.duration(to: .now)) }
+        finderRunner.onCheckEvent = { add($0) }
         let id = startFinderRun(check.prompt, with: finderRunner)
-        guard let interruption = check.interruption else { return true }
-        finderCheckInterruption = Task {
-            try? await Task.sleep(for: interruption.delay)
-            // Stop, New Session, another request and the end of the run all
-            // leave nothing to interrupt.
-            guard finderRun?.id == id, !isAssistantTurnActive else {
-                LoreleiDiagLog.log("finder-check: too late, the request was over")
-                return
+        let first = finderRun?.task
+        var second: Task<Void, Never>?
+        let interruption = check.interruption.map { interruption in
+            Task {
+                try? await Task.sleep(for: interruption.delay)
+                // Stop, New Session, another request and the end of the run
+                // all leave nothing to interrupt.
+                guard finderRun?.id == id, !isAssistantTurnActive else {
+                    add(.tooLate)
+                    LoreleiDiagLog.log("finder-check: too late, the request was over")
+                    return
+                }
+                guard let prompt = interruption.prompt else {
+                    add(.stopped)
+                    LoreleiDiagLog.log("finder-check: stop")
+                    stopCurrentRun()
+                    return
+                }
+                guard finderRunner.frontPlace(atPath: check.folder) == place else {
+                    LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
+                    return
+                }
+                add(.corrected)
+                LoreleiDiagLog.log("finder-check: correct")
+                finderRunner.beginListening(at: place)
+                startFinderRun(prompt, with: finderRunner)
+                second = finderRun?.task
             }
-            guard let prompt = interruption.prompt else {
-                LoreleiDiagLog.log("finder-check: stop")
-                stopCurrentRun()
-                return
-            }
-            guard finderRunner.frontPlace(atPath: check.folder) == place else {
-                LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
-                return
-            }
-            LoreleiDiagLog.log("finder-check: correct")
-            finderRunner.beginListening(at: place)
-            startFinderRun(prompt, with: finderRunner)
+        }
+        finderCheckInterruption = interruption
+        finderCheckReport = Task {
+            await first?.value
+            await interruption?.value
+            await second?.value
+            LoreleiDiagLog.log("finder-check: \(report.summary)")
+            return report
         }
         return true
+    }
+
+    func finderCheckReportForTesting() async -> FinderCheckReport? {
+        await finderCheckReport?.value
     }
 
     func waitForFinderCheckForTesting() async {
