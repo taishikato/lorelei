@@ -8,28 +8,40 @@
 import AppKit
 import ApplicationServices
 
-/// Finder's View menu items are found by command name, which AppKit exposes
-/// as the accessibility identifier, so this works in any system language.
+/// Finder gives its menu items no stable name for accessibility, only their
+/// titles, so this needs Finder in English. In another language nothing is
+/// found and nothing is pressed.
 /// The checkmarks tell the current view and sort order.
 @MainActor
 final class AXFinderWindow: FinderWindowControlling {
-    static let commands: [String: FinderStep] = [
-        "cmdViewAsIcons:": .view(.icons),
-        "cmdViewAsList:": .view(.list),
-        "cmdViewAsColumns:": .view(.columns),
-        "cmdViewAsGallery:": .view(.gallery),
-        "cmdSortByName:": .sort(.name),
-        "cmdSortByKind:": .sort(.kind),
-        "cmdSortBySize:": .sort(.size),
-        "cmdSortByDateModified:": .sort(.dateModified),
-        "cmdSortByDateCreated:": .sort(.dateCreated),
-        "cmdSortByDateAdded:": .sort(.dateAdded),
-        "cmdSortByDateLastOpened:": .sort(.dateLastOpened),
-        "cmdSortByLabel:": .sort(.tags)
+    private static let views: [String: FinderView] = [
+        "as Icons": .icons,
+        "as List": .list,
+        "as Columns": .columns,
+        "as Gallery": .gallery
     ]
+    private static let sorts: [String: FinderSort] = [
+        "Name": .name,
+        "Kind": .kind,
+        "Size": .size,
+        "Date Modified": .dateModified,
+        "Date Created": .dateCreated,
+        "Date Added": .dateAdded,
+        "Date Last Opened": .dateLastOpened,
+        "Tags": .tags
+    ]
+    private static let sortMenuTitle = "Sort By"
 
-    /// Kept between reads: walking the menu bar is the slow part.
-    private var items: (processID: pid_t, elements: [FinderStep: AXUIElement])?
+    private struct Menu {
+        let processID: pid_t
+        /// The submenu's own item. Clean Up By holds items of the same
+        /// names, and with groups on this one may turn into another command.
+        var sortMenu: AXUIElement?
+        var elements: [FinderStep: AXUIElement] = [:]
+    }
+
+    /// Kept between reads: walking the menu is the slow part.
+    private var menu: Menu?
 
     var isFinderInFront: Bool {
         NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
@@ -46,14 +58,14 @@ final class AXFinderWindow: FinderWindowControlling {
     /// Asks Finder itself whether it is in front: `NSWorkspace` only learns of
     /// a switch when the main run loop turns, which is after the press.
     func placeNow() -> FinderWindowState.Place? {
-        guard let processID = items?.processID else { return nil }
+        guard let processID = menu?.processID else { return nil }
         let finder = AXUIElementCreateApplication(processID)
         guard (try? finder.value(kAXFrontmostAttribute)) == true else { return nil }
         return try? place(in: finder)
     }
 
     func press(_ step: FinderStep) -> Bool {
-        guard let item = items?.elements[step] else { return false }
+        guard let item = menu?.elements[step] else { return false }
         let result = AXUIElementPerformAction(item, kAXPressAction as CFString)
         // No reply in time does not mean it failed; the window tells.
         return result == .success || result == .cannotComplete
@@ -63,7 +75,7 @@ final class AXFinderWindow: FinderWindowControlling {
         guard let place = try place(in: finder) else { return nil }
         if let state = try state(of: finder, processID, place: place) { return state }
         // Finder may have rebuilt its menus since they were last walked.
-        items = nil
+        menu = nil
         return try state(of: finder, processID, place: place)
     }
 
@@ -72,8 +84,28 @@ final class AXFinderWindow: FinderWindowControlling {
               let title: String = try window.value(kAXTitleAttribute) else { return nil }
         return FinderWindowState.Place(
             windowID: id(of: window),
-            folder: try window.value(kAXDocumentAttribute) ?? title
+            folder: try folderURL(in: window, title: title) ?? title
         )
+    }
+
+    /// Only the path bar tells the folder's URL, so without one two folders
+    /// of the same name look alike. It goes on to a selected file, past the
+    /// folder the window is named after.
+    private func folderURL(in window: AXUIElement, title: String) throws -> String? {
+        guard let sides = try child(of: window, role: kAXSplitGroupRole),
+              let content = try child(of: sides, role: kAXSplitGroupRole),
+              let pathBar = try child(of: content, role: kAXListRole) else { return nil }
+        let steps: [AXUIElement] = try pathBar.value(kAXChildrenAttribute) ?? []
+        for step in steps.reversed() where try step.value(kAXValueAttribute) == title {
+            let url: URL? = try step.value(kAXURLAttribute)
+            return url?.absoluteString
+        }
+        return nil
+    }
+
+    private func child(of element: AXUIElement, role: String) throws -> AXUIElement? {
+        let children: [AXUIElement] = try element.value(kAXChildrenAttribute) ?? []
+        return try children.first { try $0.value(kAXRoleAttribute) == role }
     }
 
     private func id(of window: AXUIElement) -> Int {
@@ -86,9 +118,12 @@ final class AXFinderWindow: FinderWindowControlling {
     private func state(
         of finder: AXUIElement, _ processID: pid_t, place: FinderWindowState.Place
     ) throws -> FinderWindowState? {
-        guard let items = try menuItems(of: finder, processID) else { return nil }
+        guard let menu = try viewMenu(of: finder, processID) else { return nil }
+        if let sortMenu = menu.sortMenu {
+            guard try sortMenu.value(kAXTitleAttribute) == Self.sortMenuTitle else { return nil }
+        }
         var state = FinderWindowState(place: place, available: [])
-        for (step, item) in items {
+        for (step, item) in menu.elements {
             if try item.value(kAXEnabledAttribute) == true { state.available.insert(step) }
             guard let mark: String = try item.value(kAXMenuItemMarkCharAttribute), !mark.isEmpty else { continue }
             switch step {
@@ -101,27 +136,37 @@ final class AXFinderWindow: FinderWindowControlling {
         return state.available.contains(where: \.isView) ? state : nil
     }
 
-    private func menuItems(of finder: AXUIElement, _ processID: pid_t) throws -> [FinderStep: AXUIElement]? {
-        if let items, items.processID == processID { return items.elements }
+    private func viewMenu(of finder: AXUIElement, _ processID: pid_t) throws -> Menu? {
+        if let menu, menu.processID == processID { return menu }
         guard let menuBar: AXUIElement = try finder.value(kAXMenuBarAttribute) else { return nil }
-        var found: [FinderStep: AXUIElement] = [:]
-        func collect(_ element: AXUIElement, depth: Int) throws {
-            guard depth < 6 else { return }
-            for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
-                if let command: String = try child.value(kAXIdentifierAttribute), let step = Self.commands[command] {
-                    found[step] = child
+        for item: AXUIElement in try menuBar.value(kAXChildrenAttribute) ?? []
+        where try item.value(kAXTitleAttribute) == "View" {
+            var found = Menu(processID: processID)
+            for (title, item) in try entries(of: item) {
+                if let view = Self.views[title] {
+                    found.elements[.view(view)] = item
+                } else if title == Self.sortMenuTitle {
+                    found.sortMenu = item
+                    for (title, item) in try entries(of: item) {
+                        if let sort = Self.sorts[title] { found.elements[.sort(sort)] = item }
+                    }
                 }
-                try collect(child, depth: depth + 1)
             }
+            guard !found.elements.isEmpty else { return nil }
+            menu = found
+            return found
         }
-        for menu: AXUIElement in try menuBar.value(kAXChildrenAttribute) ?? [] {
-            try collect(menu, depth: 0)
-            // The View menu holds every command, so stop there.
-            if !found.isEmpty { break }
-        }
-        guard !found.isEmpty else { return nil }
-        items = (processID, found)
-        return found
+        return nil
+    }
+
+    /// The items of the menu that opens from this item.
+    private func entries(of item: AXUIElement) throws -> [(title: String, item: AXUIElement)] {
+        let menus: [AXUIElement] = try item.value(kAXChildrenAttribute) ?? []
+        return try menus.flatMap { menu -> [AXUIElement] in try menu.value(kAXChildrenAttribute) ?? [] }
+            .compactMap { child in
+                let title: String? = try child.value(kAXTitleAttribute)
+                return title.map { ($0, child) }
+            }
     }
 }
 
@@ -139,9 +184,9 @@ extension AXFinderWindow {
             let start = ContinuousClock.now
             let state = window.read()
             let took = start.duration(to: .now)
-            let found = window.items?.elements.count ?? 0
+            let found = window.menu?.elements.count ?? 0
             LoreleiDiagLog.log(
-                "finder-probe: \(pass) read \(took), commands \(found)/\(commands.count), "
+                "finder-probe: \(pass) read \(took), commands \(found)/\(views.count + sorts.count), "
                     + "enabled \(state?.available.count ?? 0), view \(state?.view?.rawValue ?? "unknown"), "
                     + "sort \(state?.sort?.rawValue ?? "unknown"), window \(state?.place.windowID ?? 0), "
                     + "folder \(state?.place.folder.hashValue ?? 0), "
