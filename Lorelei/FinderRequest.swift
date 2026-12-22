@@ -208,6 +208,14 @@ nonisolated enum FinderEvidence {
     private static let anyView = "view|" + views.values.joined(separator: "|")
     private static let sorting = "sort|order|arrang|organi"
     private static let anySort = sorting + "|size|name|kind|type|date|tag"
+    /// Whether anything in it says how the window should look.
+    static func namesAnything(in transcript: String) -> Bool {
+        has("\\b(\(views.values.joined(separator: "|"))|\(sorts.values.joined(separator: "|"))|date)", in: normalized(transcript))
+    }
+    /// Whether it asks for something else, or for a direction.
+    static func asksForMore(in transcript: String) -> Bool {
+        has("\\b(\(direction)|\(count)|\(otherAction))", in: normalized(transcript))
+    }
     private static let callingOff = "never mind|nevermind|forget|dont|do not|not|stop|skip|cancel|drop|leave|without"
     /// Finder's own direction is all Lorelei can give.
     private static let direction = [

@@ -29,14 +29,15 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     /// Words that wait for the rest of their sentence, for a while.
-    private var unfinished: (text: String, until: ContinuousClock.Instant)?
+    private var unfinished: (text: String, asks: ContinuousClock.Instant, until: ContinuousClock.Instant)?
     /// The last request, which short words such as 'by name' can go on from.
     /// Gone once someone talks about something else.
     private var last: (text: String, ended: ContinuousClock.Instant)?
     private var question: Question?
     private var stopped: ContinuousClock.Instant?
 
-    /// How long an unfinished sentence waits.
+    /// How long an unfinished sentence waits before it is asked about. A
+    /// request can go on for longer than that, talk cannot.
     private let patience: Duration
     /// Parts closer than this can still be one sentence.
     private static let sameBreath = Duration.milliseconds(1500)
@@ -47,8 +48,8 @@ nonisolated struct SpokenRequest: Sendable {
         self.patience = patience
     }
 
-    /// When the rest of an unfinished sentence comes too late.
-    var waitsUntil: ContinuousClock.Instant? { unfinished?.until }
+    /// When to ask for the rest of an unfinished sentence.
+    var asksAt: ContinuousClock.Instant? { unfinished?.asks }
 
     mutating func hear(
         _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false
@@ -85,12 +86,12 @@ nonisolated struct SpokenRequest: Sendable {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
             text = last.text + " " + words
         }
-        if question == .sortByWhat, Self.matches("^(by |the |file )*(\\w+ )?(\(Self.sortKeys))( \\w+)?$", spoken) {
-            text = "sort by " + spoken.replacingOccurrences(of: "^by ", with: "", options: .regularExpression)
+        if question == .sortByWhat, Self.matches("^(by |my |the |file )*(\\w+ )?(\(Self.sortKeys))( \\w+){0,2}$", spoken) {
+            text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
         let sentence = Self.plain(text)
         if isMoreComing || Self.isOpen(sentence) {
-            unfinished = (text, ended + patience)
+            unfinished = (text, ended + patience, ended + (Self.isBegun(sentence) ? patience * 3 : patience))
             return .unfinished
         }
         unfinished = nil
@@ -111,11 +112,12 @@ nonisolated struct SpokenRequest: Sendable {
     /// The rest of the sentence did not come. What to ask, if it matters.
     /// 'Sword by' over a request can only have been 'sort by'.
     mutating func giveUpWaiting(isCorrecting: Bool) -> Question? {
-        defer { unfinished = nil }
         let text = Self.plain(unfinished?.text ?? "")
-        guard Self.matches("\\bby( file| date)?$", text),
-              isCorrecting || Self.matches("\(Self.lead)(\(Self.wrapper) )?(sort|order|arrange|organize)\\b", text)
+        let isSort = Self.matches("\(Self.lead)(\(Self.wrapper) )?(sort|sorting|order|ordering|arrange|organize)\\b", text)
+        guard isSort || Self.matches("\\bby( file| date)?$", text),
+              isCorrecting || isSort
                 || Self.matches("\\b(actually|wait|instead)\\b", text) && last != nil else { return nil }
+        unfinished = nil
         question = .sortByWhat
         return question
     }
@@ -169,12 +171,19 @@ nonisolated struct SpokenRequest: Sendable {
     ]
 
     /// More has to come. Talk can stop anywhere: 'she told me to', 'sort by
-    /// size' is no request.
+    /// size' is no request. And 'could you sort these' does not say how.
     private static func isOpen(_ text: String) -> Bool {
-        openings.contains(text) || matches("\\b(\(openEnds))$", text)
+        openings.contains(text)
+            || isBegun(text) && !matches("\\b(by|as) \\w+", text) && !FinderEvidence.namesAnything(in: text)
+                && !FinderEvidence.asksForMore(in: text)
+            || matches("\\b(\(openEnds))$", text)
             // Whose words come next. 'To' is easily heard as 'too'.
             || matches("\\b(said|says|told|tells|asked|asks)( \\w+){0,3}$", text)
             || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)
+    }
+
+    private static func isBegun(_ text: String) -> Bool {
+        matches("\(lead)(\(wrapper) )?(\(changing))\\b", text)
     }
 
     /// Asks for something in Finder from its first word on. 'They lined the
@@ -215,6 +224,9 @@ nonisolated struct SpokenRequest: Sendable {
         + "|line (this|these|it|them|everything|the files) up|list (this|these|it|them|everything|(the|my) files)"
         + "|show|see|view|switch|switching|change|changing|flip|make|put|putting|display|use|using|give me|turn|set|go|keep|leave|stay|pull|pop|bring|have (it|this|these|them|everything)|lay|sorting (just|and|but)|do (it|this|that|them|by|name|size|kind|date|icons|list|columns|gallery)"
         + "|forget|skip|cancel|drop|lose|scratch|scrap|ignore|stop|don't|do not|open|delete|remove|rename|move|copy|undo"
+    /// The verbs that say nothing without a view or an order.
+    private static let changing = "sort|sorting|sorted|order|ordering|arrange|arranging|organize|organizing|group|line (this|these|it|them)"
+        + "|show|see|view|switch|switching|change|changing|flip|make|put|putting|pop|display|turn|set|list"
     /// What a folder holds. 'Sort the laundry by size' is not for Finder.
     private static let content = "file|folder|finder|window|item|thing|stuff|document|doc|pdf|photo|picture|image|video|song|download"
         + "|screenshot|app|content|icon|list|view|project|one|invoice|receipt|note|recording"
@@ -242,7 +254,7 @@ nonisolated struct SpokenRequest: Sendable {
 
     private static func isAddressed(_ text: String) -> Bool {
         matches(
-            "\\b(finder|(this|my) (folder|window)|(this|these|my) files?|(list|icons?|columns?|gallery) view"
+            "\\b(finder|the view|(this|my) (folder|window)|(this|these|my) files?|(list|icons?|columns?|gallery) view"
                 + "|as (a list|icons|columns)|(sort|sorted|order|ordered|arrange|arranged) (\\w+ )?by)\\b",
             text
         )

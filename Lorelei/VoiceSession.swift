@@ -238,7 +238,7 @@ final class VoiceSession: ObservableObject {
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
         switch spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing) {
-        case .nothing where words.isEmpty && spoken.waitsUntil != nil && !runner.isHolding:
+        case .nothing where words.isEmpty && spoken.asksAt != nil && !runner.isHolding:
             // A cough does not end the sentence, nor give it more time.
             note("ignored")
             if !isMoreComing { waitForTheRest() }
@@ -304,9 +304,9 @@ final class VoiceSession: ObservableObject {
     }
 
     private func waitForTheRest() {
-        guard let until = spoken.waitsUntil else { return }
+        guard let asksAt = spoken.asksAt else { return }
         waiting = Task {
-            try? await Task.sleep(until: until, clock: .continuous)
+            try? await Task.sleep(until: asksAt, clock: .continuous)
             guard !Task.isCancelled else { return }
             // Outside Finder there is nothing to ask about.
             if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding), spokenPlace != nil {

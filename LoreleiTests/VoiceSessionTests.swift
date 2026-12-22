@@ -128,11 +128,11 @@ struct VoiceSessionTests {
     /// 'Stop' has been heard as nothing at all, so silence is no permission
     /// to go on.
     @Test(arguments: ["", "thought my aim", nil]) func neverResumesWhatWasHeld(_ words: String?) async throws {
-        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        interpreter.answers["show these files in rows of text"] = .change(FinderAsk(FinderGoal(view: .list)))
         let gate = SleepGate()
-        interpreter.slow["list these files somehow"] = gate
+        interpreter.slow["show these files in rows of text"] = gate
         try await start()
-        say("list these files somehow")
+        say("show these files in rows of text")
         say(words)
         await gate.release()
         try await Task.sleep(for: .milliseconds(60))
@@ -355,9 +355,9 @@ struct VoiceSessionTests {
 
     @Test func stopEndsTheWorkAndKeepsListening() async throws {
         let gate = SleepGate()
-        interpreter.slow["list these files somehow"] = gate
+        interpreter.slow["show these files in rows of text"] = gate
         try await start()
-        say("list these files somehow")
+        say("show these files in rows of text")
         #expect(session.work == .understanding)
         say("Stop.")
         #expect(session.work == .none)
@@ -381,11 +381,11 @@ struct VoiceSessionTests {
     }
 
     @Test func muteLeavesTheWorkAlone() async throws {
-        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        interpreter.answers["show these files in rows of text"] = .change(FinderAsk(FinderGoal(view: .list)))
         let gate = SleepGate()
-        interpreter.slow["list these files somehow"] = gate
+        interpreter.slow["show these files in rows of text"] = gate
         try await start()
-        say("list these files somehow")
+        say("show these files in rows of text")
         session.toggleMute()
         #expect(session.microphone == .muted && !listener.isOn)
         #expect(session.work == .understanding)
@@ -397,11 +397,11 @@ struct VoiceSessionTests {
     }
 
     @Test(arguments: [true, false]) func endingTurnsEverythingOff(_ isSpoken: Bool) async throws {
-        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        interpreter.answers["show these files in rows of text"] = .change(FinderAsk(FinderGoal(view: .list)))
         let gate = SleepGate()
-        interpreter.slow["list these files somehow"] = gate
+        interpreter.slow["show these files in rows of text"] = gate
         try await start()
-        say("list these files somehow")
+        say("show these files in rows of text")
         if isSpoken { say("Stop listening") } else { session.toggle() }
         #expect(session.microphone == .off && !listener.isOn)
         await gate.release()
@@ -549,9 +549,9 @@ struct VoiceSessionShortcutTests {
     }
 
     @Test func escapeTwiceStopsTheWorkOnly() async throws {
-        interpreter.slow["list these files somehow"] = SleepGate()
+        interpreter.slow["show these files in rows of text"] = SleepGate()
         try await start()
-        say("list these files somehow")
+        say("show these files in rows of text")
         manager.handleEscape()
         #expect(session.work == .understanding)
         manager.handleEscape()
@@ -601,6 +601,20 @@ struct SpokenRequestTests {
         #expect(hear([(0, "Sort by name"), (400, "and open the first one")]).last
             == .request("and open the first one", isAddressed: true))
         #expect(hear([(0, "Sort by name"), (4000, "and open the first one")]).last == .nothing)
+    }
+
+    /// Said slowly, it is still one request.
+    @Test(arguments: [
+        ("Could you sort these", "by size please", "Could you sort these by size please"),
+        ("Please show these", "files as a list", "Please show these files as a list"),
+        ("Can you please change", "the view to icons", "Can you please change the view to icons")
+    ]) func aRequestWaitsUntilItSaysHow(_ first: String, _ rest: String, _ whole: String) {
+        #expect(hear([(0, first), (2_000, rest)]) == [.unfinished, .request(whole, isAddressed: true)])
+        #expect(hear([(0, first), (9_000, "What a day")]) == [.unfinished, .nothing])
+    }
+
+    @Test func somethingFinderHasNotIsWholeAsWell() {
+        #expect(hear([(0, "Sort these files by color")]) == [.request("Sort these files by color", isAddressed: true)])
     }
 
     @Test(arguments: ["sort by", "Actually,", "Show this as", "No, wait", "Can you", "ordered by file"])
@@ -678,37 +692,8 @@ struct SpeechPartsTests {
         var parts = SpeechParts()
         parts.add(word("sort by", 100, 500))
         parts.pause(at: 1_000, began: now, ended: now)
-        parts.add(word(" name", 600, 900))
+        parts.add(word("name", 600, 900))
         #expect(words(parts.finish(through: 1_000)) == ["sort by name"])
-    }
-
-    /// The first half is played again only to be heard better.
-    @Test func whatWasPlayedAgainIsNotSaidAgain() {
-        var parts = SpeechParts()
-        parts.pause(at: 5_000, newFrom: 3_000, began: now, ended: now)
-        parts.add(word("in a list", 1_000, 2_800))
-        parts.add(word(" by", 2_800, 3_600))
-        parts.add(word(" type", 3_600, 4_800))
-        #expect(words(parts.finish(through: 5_000)) == ["by type"])
-
-        parts.pause(at: 9_000, newFrom: 8_000, began: now, ended: now)
-        parts.add(word("sort by size", 5_000, 7_500))
-        #expect(words(parts.finish(through: 9_000)) == [""])
-    }
-
-    /// Phrases from the vocabulary come as one, over a pause as well.
-    @Test(arguments: [("stop", "stop listening", "listening"), ("Sort by", "sort by size", "size")])
-    func aPhraseOverAPauseIsSplitByWhatWasHeard(_ first: String, _ phrase: String, _ rest: String) {
-        // Wherever its middle happens to be.
-        for newFrom in [Int64(6_000), 9_000] {
-            var parts = SpeechParts()
-            parts.add(word(first, 500, 2_000))
-            parts.pause(at: 3_000, began: now, ended: now)
-            #expect(words(parts.finish(through: 3_000)) == [first])
-            parts.add(word(phrase, 4_000, 11_000))
-            parts.pause(at: 12_000, newFrom: newFrom, began: now, ended: now)
-            #expect(words(parts.finish(through: 12_000)) == [rest])
-        }
     }
 
     @Test func unfinishedWordsAreNotPassedOff() {
@@ -725,7 +710,7 @@ struct SpeechPartsTests {
         parts.pause(at: 16_000, began: now, ended: now)
         _ = isGivenUp ? parts.giveUp(at: 16_000) : parts.finish(through: 16_000)
         parts.add(word("sort by size", 14_200, 15_990))
-        parts.pause(at: 24_000, newFrom: 14_400, began: now, ended: now)
+        parts.pause(at: 24_000, began: now, ended: now)
         #expect(words(parts.finish(through: 24_000)) == [""])
     }
 
@@ -777,7 +762,7 @@ struct SpeechEngineTests {
         play(1, loud: false)
         for _ in 0..<40 {
             play(1, loud: true)
-            #expect(engine.keptSeconds <= 18.5)
+            #expect(engine.keptSeconds <= 12.5)
         }
         play(1, loud: false)
         #expect(await kinds() == ["began", "not heard"])

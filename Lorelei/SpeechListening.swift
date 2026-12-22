@@ -95,8 +95,6 @@ nonisolated struct SpeechParts {
         let end: Int64
         let began: ContinuousClock.Instant
         let ended: ContinuousClock.Instant
-        /// What was said before this was only played again.
-        let newFrom: Int64
         var words: [Word] = []
     }
 
@@ -111,15 +109,13 @@ nonisolated struct SpeechParts {
     /// Words of the speech that goes on.
     private var open: [Word] = []
     private var droppedThrough: Int64 = 0
-    /// The words of the last finished part.
-    private var before: [String] = []
 
     var ends: [Int64] { parts.map(\.end) }
 
     mutating func pause(
-        at end: Int64, newFrom: Int64 = 0, began: ContinuousClock.Instant, ended: ContinuousClock.Instant
+        at end: Int64, began: ContinuousClock.Instant, ended: ContinuousClock.Instant
     ) {
-        parts.append(Part(end: end, began: began, ended: ended, newFrom: newFrom))
+        parts.append(Part(end: end, began: began, ended: ended))
     }
 
     /// Words belong to the part they start in. The recognizer rounds their
@@ -136,23 +132,21 @@ nonisolated struct SpeechParts {
     /// The parts whose words are all there.
     mutating func finish(through end: Int64) -> [HeardSpeech] {
         take(through: end).map { part in
-            let text = part.words.map { newText(of: $0, in: part) }.joined()
-                .trimmingCharacters(in: .whitespacesAndNewlines)
-            before = Self.words(in: text)
-            return .words(text, began: part.began, ended: part.ended)
+            .words(
+                part.words.map(\.text).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines),
+                began: part.began, ended: part.ended
+            )
         }
     }
 
     /// The parts the recognizer should have finished by now.
     mutating func giveUp(at end: Int64) -> [HeardSpeech] {
-        before = []
-        return take(through: end).map { .words(nil, began: $0.began, ended: $0.ended) }
+        take(through: end).map { .words(nil, began: $0.began, ended: $0.ended) }
     }
 
     mutating func drop(through end: Int64) {
         parts = []
         open = []
-        before = []
         droppedThrough = end
     }
 
@@ -167,30 +161,6 @@ nonisolated struct SpeechParts {
             taken.append(part)
         }
         return taken
-    }
-
-    /// What was said after the pause.
-    private func newText(of word: Word, in part: Part) -> String {
-        // A phrase from the vocabulary, such as 'stop listening', comes as
-        // one even with a pause inside. What of it was heard before is old.
-        let words = word.text.split(separator: " ")
-        if words.count > 1, word.start < part.newFrom, word.end > part.newFrom + Self.clearlyAfter {
-            let plain = Self.words(in: word.text)
-            for count in (1..<words.count).reversed() where plain.count == words.count
-                && before.suffix(count) == plain.prefix(count) {
-                return " " + words.dropFirst(count).joined(separator: " ")
-            }
-        }
-        // A word can be reported as long as the silence next to it, so its
-        // middle tells on which side of the pause it is.
-        return (word.start + word.end) / 2 >= part.newFrom ? word.text : ""
-    }
-
-    /// A tenth of a second.
-    private static let clearlyAfter: Int64 = 1_600
-
-    private static func words(in text: String) -> [String] {
-        text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
     }
 }
 
@@ -212,15 +182,9 @@ nonisolated final class SpeechEngine: Sendable {
         var recent: [Slice] = []
         /// Slices still to give to the recognizer after a pause.
         var trailing = 0
-        /// The sound of the current sentence, short pauses included. Empty
-        /// once it got too long to play again.
-        var sentence: [Slice] = []
-        var isTooLong = false
         /// The rest of this voice is not listened to: its beginning is lost.
         var isIgnoring = false
-        var newFrom: Int64 = 0
         var began = ContinuousClock.now
-        var ended = ContinuousClock.now
         var fed: Int64 = 0
         var level: Float = 0
         var parts = SpeechParts()
@@ -237,12 +201,6 @@ nonisolated final class SpeechEngine: Sendable {
     /// Asked to finalize with nothing more coming in, the recognizer often
     /// does not answer until something does.
     private static let trailingSlices = 10
-    /// After a pause shorter than this the sentence goes on. Its second half
-    /// alone is often misheard, so the recognizer gets the first half again
-    /// as well. That happens while the user speaks and delays nothing.
-    private static let sameSentence = Duration.seconds(1)
-    /// Enough to hear the rest well. More of it would come back late.
-    static let longestSentence = Int(6 / VoiceActivityDetector.sliceSeconds)
     /// How much waits for the recognizer to get ready.
     static let longestWait = Int(12 / VoiceActivityDetector.sliceSeconds)
     /// Finalizing takes well under 0.1 s. Much longer means it is stuck.
@@ -263,7 +221,7 @@ nonisolated final class SpeechEngine: Sendable {
     /// Seconds of sound in memory that the recognizer has not taken over.
     var keptSeconds: Double {
         state.withLockUnchecked { state in
-            Double(state.sentence.count + state.waiting.count + state.recent.count) * VoiceActivityDetector.sliceSeconds
+            Double(state.waiting.count + state.recent.count) * VoiceActivityDetector.sliceSeconds
         }
     }
 
@@ -275,7 +233,7 @@ nonisolated final class SpeechEngine: Sendable {
             contentHints: [.shortForm],
             transcriptionOptions: [.punctuation],
             reportingOptions: [.volatileResults, .frequentFinalization],
-            attributeOptions: [.audioTimeRange]
+            attributeOptions: []
         )
         if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
             try await request.downloadAndInstall()
@@ -293,13 +251,10 @@ nonisolated final class SpeechEngine: Sendable {
         Task { [weak self] in
             do {
                 for try await result in transcriber.results where result.isFinal {
-                    let words = result.text.runs.map { run in
-                        let range = run.audioTimeRange ?? result.range
-                        return SpeechParts.Word(
-                            text: String(result.text[run.range].characters),
-                            start: Self.samples(range.start), end: Self.samples(range.end)
-                        )
-                    }
+                    let words = SpeechParts.Word(
+                        text: String(result.text.characters).trimmingCharacters(in: .whitespaces),
+                        start: Self.samples(result.range.start), end: Self.samples(result.range.end)
+                    )
                     self?.take(words, finalizedThrough: Self.samples(result.resultsFinalizationTime))
                 }
             } catch {}
@@ -372,27 +327,16 @@ nonisolated final class SpeechEngine: Sendable {
             state.trailing = 0
             let unnoticed = Double(VoiceActivityDetector.slicesToBegin) * VoiceActivityDetector.sliceSeconds
             state.began = slice.heardAt - .seconds(unnoticed)
-            let sentence = state.sentence
-            state.sentence = []
-            state.isTooLong = false
             heard.yield(.voiceBegan(state.began))
-            for slice in sentence where !state.isIgnoring { feed(slice, &state) }
-            guard !state.isIgnoring else { return nil }
-            // The pause ends here, so half of it back is silence for sure.
-            state.newFrom = state.fed - Int64(Self.sliceSamples * VoiceActivityDetector.slicesToPause / 2)
             state.recent.forEach { feed($0, &state) }
             state.recent = []
             return nil
         case .paused:
             state.trailing = Self.trailingSlices
             let quiet = Double(VoiceActivityDetector.slicesToPause) * VoiceActivityDetector.sliceSeconds
-            state.ended = slice.heardAt - .seconds(quiet)
-            state.parts.pause(at: state.fed, newFrom: state.newFrom, began: state.began, ended: state.ended)
+            state.parts.pause(at: state.fed, began: state.began, ended: slice.heardAt - .seconds(quiet))
             return state.fed
         case nil:
-            if !state.detector.isSpeaking, state.ended.duration(to: slice.heardAt) > Self.sameSentence {
-                state.sentence = []
-            }
             return nil
         }
     }
@@ -404,8 +348,6 @@ nonisolated final class SpeechEngine: Sendable {
             buffer.int16ChannelData![0].update(from: samples.baseAddress!, count: samples.count)
         }
         state.fed += Int64(slice.samples.count)
-        if state.sentence.count >= Self.longestSentence { state.isTooLong = true }
-        if state.isTooLong { state.sentence = [] } else { state.sentence.append(slice) }
         if let input = state.input {
             input.yield(AnalyzerInput(buffer: buffer))
         } else if state.waiting.count < Self.longestWait {
@@ -423,12 +365,9 @@ nonisolated final class SpeechEngine: Sendable {
     private func forgetSound(_ state: inout State) {
         state.recent = []
         state.trailing = 0
-        state.sentence = []
-        state.isTooLong = false
         if state.input == nil {
             state.waiting = []
             state.fed = 0
-            state.newFrom = 0
             state.parts = SpeechParts()
         } else {
             state.parts.drop(through: state.fed)
@@ -454,9 +393,9 @@ nonisolated final class SpeechEngine: Sendable {
         }
     }
 
-    private func take(_ words: [SpeechParts.Word], finalizedThrough: Int64) {
+    private func take(_ words: SpeechParts.Word, finalizedThrough: Int64) {
         state.withLockUnchecked { state in
-            words.forEach { state.parts.add($0) }
+            state.parts.add(words)
             // The last sample is never asked for, so it is not reported either.
             state.parts.finish(through: finalizedThrough + 1).forEach { heard.yield($0) }
         }
