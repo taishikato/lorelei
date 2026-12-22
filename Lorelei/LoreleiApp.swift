@@ -75,6 +75,7 @@ enum LoreleiDebugURLHandler {
         )
     }
 
+#if DEBUG
     /// Parses `lorelei://finder-voice?folder=PATH`, with one `say=...` for
     /// each sentence the user is going to say.
     static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
@@ -85,6 +86,7 @@ enum LoreleiDebugURLHandler {
         let sentences = components.queryItems?.filter { $0.name == "say" }.compactMap(\.value) ?? []
         return FinderVoiceTrialRequest(folder: folder, sentences: sentences)
     }
+#endif
 
     /// Parses `lorelei://finder-trace?folder=PATH`.
     static func finderTraceFolder(url: URL) -> String? {
