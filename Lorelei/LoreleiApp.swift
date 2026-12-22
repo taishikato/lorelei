@@ -75,6 +75,13 @@ enum LoreleiDebugURLHandler {
         )
     }
 
+    /// Parses `lorelei://finder-trace?folder=PATH`.
+    static func finderTraceFolder(url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-trace" else { return nil }
+        return components.queryItems?.first { $0.name == "folder" }?.value
+    }
+
     static func isFinderProbe(url: URL) -> Bool {
         url.scheme == "lorelei" && url.host() == "finder-probe"
     }
@@ -196,6 +203,8 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             AXFocusProbe.runAndLog(wake: request.wake)
         } else if LoreleiDebugURLHandler.isFinderProbe(url: url) {
             AXFinderWindow.probeAndLog()
+        } else if let folder = LoreleiDebugURLHandler.finderTraceFolder(url: url) {
+            Task { await AXFinderWindow.traceAndLog(inFolder: folder) }
         } else if let check = LoreleiDebugURLHandler.finderCheckRequest(url: url) {
             companionManager.runFinderCheck(check)
         } else if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {

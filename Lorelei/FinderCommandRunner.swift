@@ -80,7 +80,7 @@ final class FinderCommandRunner {
         window: any FinderWindowControlling,
         interpreter: any FinderRequestInterpreting,
         pollInterval: Duration = .milliseconds(20),
-        changeTimeout: Duration = .milliseconds(1500),
+        changeTimeout: Duration = .seconds(3),
         partialSettleDelay: Duration = .milliseconds(200)
     ) {
         self.window = window
@@ -248,13 +248,23 @@ final class FinderCommandRunner {
             }
 
             if let pending {
-                guard ContinuousClock.now < pending.deadline else { return .say("Finder didn't change.") }
+                guard ContinuousClock.now < pending.deadline else {
+#if DEBUG
+                    onCheckEvent?(.unchanged(pending.step))
+#endif
+                    return .say("Finder didn't change.")
+                }
             } else {
                 guard let state else { return .say("I can't read this Finder window.") }
                 guard let step = goal.nextStep(from: state) else { return .done }
                 // Needed again after it worked: the user changed it back.
                 guard pressed.insert(step).inserted else { return .stopped }
-                guard state.available.contains(step) else { return .say("Finder can't do that in this window.") }
+                guard state.available.contains(step) else {
+#if DEBUG
+                    onCheckEvent?(.unavailable(step))
+#endif
+                    return .say("Finder can't do that in this window.")
+                }
                 // The menu command acts on whatever is in front by now, and
                 // the read above took a while.
                 guard window.placeNow() == place else { return moved() }

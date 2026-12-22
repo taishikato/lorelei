@@ -36,6 +36,10 @@ nonisolated struct FinderCheckReport: Sendable {
         case pressed(FinderStep)
         /// The window was seen to show it.
         case shown(FinderStep)
+        /// Finder's menu does not offer it in this window.
+        case unavailable(FinderStep)
+        /// It was sent, and the window never showed it.
+        case unchanged(FinderStep)
         case corrected
         case stopped
         /// The request had ended before it could be interrupted.
@@ -107,6 +111,8 @@ nonisolated struct FinderCheckReport: Sendable {
         case .understood(let kind): "understood \(kind.rawValue)"
         case .pressed(let step): "pressed \(name(step))"
         case .shown(let step): "shown \(name(step))"
+        case .unavailable(let step): "unavailable \(name(step))"
+        case .unchanged(let step): "unchanged \(name(step))"
         default: "\(event)"
         }
     }
