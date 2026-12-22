@@ -10,7 +10,8 @@ import Foundation
 
 @MainActor
 protocol FinderWindowControlling: AnyObject {
-    /// Nil unless Finder is frontmost with a folder window.
+    var isFinderInFront: Bool { get }
+    /// Nil when there is no folder window or it cannot be read.
     func read() -> FinderWindowState?
     /// Sends the change. Whether it happened is read back afterwards.
     func press(_ step: FinderStep) -> Bool
@@ -72,19 +73,22 @@ final class FinderCommandRunner {
     }
 
     /// The user began to speak. Holds any run at its current step and
-    /// remembers the window they are looking at. False when that is not a
-    /// Finder folder, and the request belongs elsewhere.
+    /// remembers the window they are looking at. False when another app is in
+    /// front, and the request belongs elsewhere.
     func beginListening() -> Bool {
         interruptedTurn = turn
         turn += 1
         dropGuess()
         unfinished = running
         running = nil
-        target = window.read()?.place
-        guard target != nil else {
+        target = nil
+        guard window.isFinderInFront else {
             unfinished = nil
             return false
         }
+        // Finder that cannot be read still owns the request: `run` says so
+        // rather than letting it reach an outside AI.
+        target = window.read()?.place
         interpreter.prewarm()
         return true
     }
@@ -111,6 +115,10 @@ final class FinderCommandRunner {
     }
 
     func run(_ transcript: String) async -> FinderOutcome {
+        guard target != nil else {
+            unfinished = nil
+            return .say("I can't read this Finder window.")
+        }
         let myTurn = turn
         let request: FinderRequest
         do {

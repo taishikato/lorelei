@@ -31,6 +31,10 @@ final class AXFinderWindow: FinderWindowControlling {
     /// Kept between reads: walking the menu bar is the slow part.
     private var items: (processID: pid_t, elements: [FinderStep: AXUIElement])?
 
+    var isFinderInFront: Bool {
+        NSWorkspace.shared.frontmostApplication?.bundleIdentifier == "com.apple.finder"
+    }
+
     func read() -> FinderWindowState? {
         guard let app = NSWorkspace.shared.frontmostApplication,
               app.bundleIdentifier == "com.apple.finder" else { return nil }
@@ -38,13 +42,22 @@ final class AXFinderWindow: FinderWindowControlling {
         // Finder can hang on a slow volume; never hang with it.
         AXUIElementSetMessagingTimeout(finder, 0.5)
         guard let window: AXUIElement = finder.value(kAXFocusedWindowAttribute),
-              let folder: String = window.value(kAXTitleAttribute),
-              let items = menuItems(of: finder, processID: app.processIdentifier) else { return nil }
-
-        var state = FinderWindowState(
-            place: .init(windowID: Int(bitPattern: CFHash(window)), folder: window.value(kAXDocumentAttribute) ?? folder),
-            available: []
+              let folder: String = window.value(kAXTitleAttribute) else { return nil }
+        let place = FinderWindowState.Place(
+            windowID: Int(bitPattern: CFHash(window)),
+            folder: window.value(kAXDocumentAttribute) ?? folder
         )
+        if let state = state(of: finder, processID: app.processIdentifier, place: place) { return state }
+        // Finder may have rebuilt its menus since they were last walked.
+        items = nil
+        return state(of: finder, processID: app.processIdentifier, place: place)
+    }
+
+    private func state(
+        of finder: AXUIElement, processID: pid_t, place: FinderWindowState.Place
+    ) -> FinderWindowState? {
+        guard let items = menuItems(of: finder, processID: processID) else { return nil }
+        var state = FinderWindowState(place: place, available: [])
         for (step, item) in items {
             if item.value(kAXEnabledAttribute) == true { state.available.insert(step) }
             guard let mark: String = item.value(kAXMenuItemMarkCharAttribute), !mark.isEmpty else { continue }

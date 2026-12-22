@@ -13,6 +13,7 @@ import Testing
 @MainActor
 final class FakeFinderWindow: FinderWindowControlling {
     var state: FinderWindowState?
+    var isFinderInFront = true
     private(set) var pressed: [FinderStep] = []
     /// Runs right after a press, before anything reads the window again.
     var afterPress: ((FinderStep) -> Void)?
@@ -247,7 +248,17 @@ struct FinderCommandRunnerTests {
 
     @Test func otherAppsAreNotListenedTo() {
         let window = FakeFinderWindow()
-        window.state = nil
+        window.isFinderInFront = false
         #expect(!makeFinderRunner(window, FakeFinderInterpreter()).beginListening())
+    }
+
+    /// Finder is in front but cannot be read: still not a request for Codex.
+    @Test func unreadableFinderIsKeptAndChangesNothing() async {
+        let window = FakeFinderWindow()
+        window.state = nil
+        let runner = makeFinderRunner(window, FakeFinderInterpreter())
+        #expect(runner.beginListening())
+        #expect(await runner.run(request) == .say("I can't read this Finder window."))
+        #expect(window.pressed.isEmpty)
     }
 }

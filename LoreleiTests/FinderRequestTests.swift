@@ -17,7 +17,10 @@ struct FinderPhraseParserTests {
         ("Sort by date created.", FinderGoal(sort: .dateCreated)),
         ("Can you switch to gallery view?", FinderGoal(view: .gallery)),
         ("Sort by size, no wait, by kind.", FinderGoal(sort: .kind)),
-        ("Sort this list by size.", FinderGoal(sort: .size))
+        ("Sort this list by size.", FinderGoal(sort: .size)),
+        ("Put it in the list view and sort by name.", FinderGoal(view: .list, sort: .name)),
+        ("Icons by kind, no, by date added.", FinderGoal(view: .icons, sort: .dateAdded)),
+        ("Sort by name instead.", FinderGoal(sort: .name))
     ])
     func readsPlainRequests(_ transcript: String, _ goal: FinderGoal) {
         #expect(FinderPhraseParser.parse(transcript) == goal)
@@ -32,6 +35,9 @@ struct FinderPhraseParserTests {
         "Sort by date taken.",
         "Sort by name by size.",
         "Never mind.",
+        "Sort by size, never mind.",
+        "Show it as a list. Actually, no.",
+        "Sort by size, no wait, show it as a list.",
         ""
     ])
     func leavesTheRestToTheModel(_ transcript: String) {

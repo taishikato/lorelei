@@ -76,8 +76,10 @@ nonisolated enum FinderPhraseParser {
     private enum Meaning {
         case view(FinderView)
         case sort(FinderSort)
-        /// Everything before it may be replaced by what follows.
+        /// Takes back what came before, so something must replace it.
         case correction
+        /// Closes a correction: 'by name instead'.
+        case instead
         case filler
     }
 
@@ -104,7 +106,8 @@ nonisolated enum FinderPhraseParser {
         }
         add(.sort(.dateModified), ["by modification date"])
         add(.sort(.dateCreated), ["by creation date"])
-        add(.correction, ["actually", "no", "wait", "instead", "rather", "never mind", "i mean", "sorry"])
+        add(.correction, ["actually", "no", "wait", "never mind", "i mean", "sorry"])
+        add(.instead, ["instead", "rather"])
         add(.filler, [
             "show", "switch", "change", "make", "set", "put", "use", "display", "view", "see", "sort", "sorted",
             "order", "ordered", "arrange", "arranged", "organize", "organized",
@@ -113,7 +116,7 @@ nonisolated enum FinderPhraseParser {
             "to", "as", "in", "into", "with", "and", "then", "also", "now", "please", "just", "ok", "okay", "hey",
             "lorelei", "um", "uh", "hmm", "oh", "go", "ahead", "sorting",
             // 'Sort this list by size' is about the items, not the view.
-            "this list", "the list",
+            "sort this list", "sort the list",
             "can you", "could you", "would you", "will you", "can we", "could we", "i want", "i'd like", "let's"
         ])
         return table
@@ -136,6 +139,7 @@ nonisolated enum FinderPhraseParser {
         // A second value for the same thing is only clear after a correction.
         var viewIsSettled = false
         var sortIsSettled = false
+        var awaitsReplacement = false
         var index = 0
         while index < words.count {
             let match = (1...longestPhrase).reversed().lazy.compactMap { length -> (Meaning, Int)? in
@@ -147,13 +151,22 @@ nonisolated enum FinderPhraseParser {
             switch meaning {
             case .view(let view):
                 guard !viewIsSettled || goal.view == view else { return nil }
+                // 'By size, no wait, as a list': is the size still wanted?
+                guard !awaitsReplacement || goal.view != nil else { return nil }
                 goal.view = view
                 viewIsSettled = true
+                awaitsReplacement = false
             case .sort(let sort):
                 guard !sortIsSettled || goal.sort == sort else { return nil }
+                guard !awaitsReplacement || goal.sort != nil else { return nil }
                 goal.sort = sort
                 sortIsSettled = true
+                awaitsReplacement = false
             case .correction:
+                viewIsSettled = false
+                sortIsSettled = false
+                awaitsReplacement = !goal.isEmpty
+            case .instead:
                 viewIsSettled = false
                 sortIsSettled = false
             case .filler:
@@ -161,7 +174,8 @@ nonisolated enum FinderPhraseParser {
             }
             index += length
         }
-        return goal.isEmpty ? nil : goal
+        // 'Sort by size, never mind.' takes it back without a replacement.
+        return goal.isEmpty || awaitsReplacement ? nil : goal
     }
 }
 
