@@ -718,6 +718,10 @@ final class CompanionManager: ObservableObject {
         handleFinalTranscriptLocally(transcript)
     }
 
+    func handleSpokenTranscriptForTesting(_ transcript: String) {
+        handleSpokenTranscript(transcript)
+    }
+
     func handleDebugPrompt(_ prompt: String) {
         beginFinderTurnIfNeeded()
         handleSpokenTranscript(prompt)
@@ -1070,6 +1074,7 @@ final class CompanionManager: ObservableObject {
     func simulateShortcutTransitionForTesting(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
         switch transition {
         case .pressed:
+            beginFinderTurnIfNeeded()
             setRunStatusListening()
             if !isOverlayVisible {
                 overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)

@@ -224,18 +224,23 @@ nonisolated enum FinderEvidence {
 
         var ask = FinderAsk()
         if let sort = claimed.sort, let words = sorts[sort] {
-            switch evidence(for: words, topic: sorting, in: text) {
+            let others = sorts.values.filter { $0 != words }.joined(separator: "|")
+            switch evidence(for: words, topic: sorting, others: others, in: text) {
             case .said: ask.sort = .set(sort)
             case .calledOff: ask.sort = .calledOff
             case .kept: break
             case .missing: return .unsupported
             }
-        } else if has("\\b(\(anySort))", in: text) {
+        } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: text) {
             ask.sort = .calledOff
+        } else if has("\\b(\(sorting)|by\\b)", in: text), !has("\\bkeep ([a-z]+ ){0,3}(\(anySort))", in: text) {
+            // An order the model could not name.
+            return .unsupported
         }
         let isAboutView = has("\\b(\(anyView))", in: text)
         if let view = claimed.view, let words = views[view], has("\\b(\(words))", in: text) {
-            switch evidence(for: words, topic: anyView + "|no \(words)", in: text) {
+            let others = views.values.filter { $0 != words }.joined(separator: "|")
+            switch evidence(for: words, topic: "view", others: others, in: text) {
             case .said: ask.view = .set(view)
             case .calledOff: ask.view = .calledOff
             case .kept, .missing: break
@@ -265,13 +270,15 @@ nonisolated enum FinderEvidence {
 
     private enum Evidence { case said, calledOff, kept, missing }
 
-    /// Whether the words still stand after the last time their topic was
-    /// called off: 'by name, no, leave the sorting' does not want a sort.
-    private static func evidence(for words: String, topic: String, in text: String) -> Evidence {
+    /// Whether the words still stand after the last time they or their topic
+    /// were called off: 'by name, no, leave the sorting' does not want a sort.
+    /// Calling off one of the others, 'a list, not icons', leaves them alone.
+    private static func evidence(for words: String, topic: String, others: String, in text: String) -> Evidence {
         guard has("\\b(\(words))", in: text) else { return .missing }
         if has("\\bkeep ([a-z]+ ){0,3}(\(topic)|\(words))", in: text) { return .kept }
-        let calledOff = "\\b(\(callingOff)) ([a-z]+ ){0,2}(\(topic)|\(words))[a-z]*"
-            + "( (it|them|this|these|files))?( by( [a-z]+){1,2})?|\\bno (sorting|(\(words)))[a-z]*( view)?"
+        let object = "(\(topic)|\(words))[a-z]*\\b(?! ((it|them|this|these|files) )?by (?!([a-z]+ ){0,2}(\(words))))"
+        let calledOff = "\\b((\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no )\(object)"
+            + "( (it|them|this|these|files))?( by( [a-z]+){1,2})?"
         var rest = text[...]
         while let match = rest.range(of: calledOff, options: .regularExpression) {
             rest = rest[match.upperBound...]

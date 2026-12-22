@@ -80,6 +80,8 @@ struct FinderEvidenceTests {
         ("Sort by name instead of size.", FinderGoal(sort: .size)),
         // Only half of it.
         ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified)),
+        ("Show this as a list, ordered by popularity.", FinderGoal(view: .list)),
+        ("Show this as a list by popularity.", FinderGoal(view: .list)),
         // Something else as well.
         ("Sort by name and show the path bar.", FinderGoal(sort: .name)),
         ("Sort by name and open the first one.", FinderGoal(sort: .name)),
@@ -127,6 +129,9 @@ struct FinderEvidenceTests {
         ("Sort by name instead of size.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
         ("Why don't you sort by size?", FinderGoal(sort: .size), change(.unmentioned, .set(.size))),
         ("Don't use icons, use a list.", FinderGoal(view: .list), change(.set(.list))),
+        ("Use a list, not icons.", FinderGoal(view: .list), change(.set(.list))),
+        ("Show icons, forget the list view.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Sort by name, don't sort by size.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
         ("No, list view would be better.", FinderGoal(view: .list), change(.set(.list))),
         ("No, sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name)))
     ])
@@ -143,7 +148,11 @@ struct FinderEvidenceTests {
         ("Sort these by name, no wait, leave the sorting alone and just switch to icon view.",
          FinderGoal(view: .icons, sort: .name), change(.set(.icons), .calledOff)),
         ("Forget the list view, just sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
-        ("Keep the list view but sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name)))
+        ("Keep the list view but sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        ("Actually, icons, but keep the sort.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Show the file names as icons.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Icons, no sorting.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Just show icons, not by size.", FinderGoal(view: .icons), change(.set(.icons), .calledOff))
     ])
     func tellsCalledOffFromUnmentioned(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
         #expect(FinderEvidence.request(claimed, from: transcript) == request)

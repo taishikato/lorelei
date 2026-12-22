@@ -18,7 +18,8 @@ struct CompanionManagerFinderTests {
         interpreter: FakeFinderInterpreter? = nil,
         audio: BuddyAudioFeedbackRecorder? = nil,
         messages: StringRecorder = StringRecorder(),
-        launches: LaunchCounter
+        launches: LaunchCounter,
+        transport: BlockingCodexAppServerTransport? = nil
     ) throws -> (CompanionManager, UserDefaults) {
         let defaults = try #require(UserDefaults(suiteName: suite))
         defaults.removePersistentDomain(forName: suite)
@@ -28,7 +29,7 @@ struct CompanionManagerFinderTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: {
                 launches.increment()
-                return BlockingCodexAppServerTransport(lines: [])
+                return transport ?? BlockingCodexAppServerTransport(lines: [])
             },
             computerUseInstallationOverride: .some(nil),
             audioFeedback: audio ?? BuddyAudioFeedbackRecorder(),
@@ -135,6 +136,72 @@ struct CompanionManagerFinderTests {
         #expect(window.pressed == [.sort(.size)])
         #expect(manager.isAssistantTurnActive)
         #expect(manager.runStatus != .idle)
+        manager.stop()
+    }
+
+    enum CodexTurn { case starting, running, ended }
+
+    /// Words spoken over Finder go to a Codex turn only when that turn was
+    /// running at the press and still is. A turn that starts in between
+    /// keeps running next to the Finder request.
+    @Test(arguments: [
+        (CodexTurn.running, CodexTurn.running, true),
+        (.running, .ended, false),
+        (.starting, .running, false),
+        (.starting, .starting, false)
+    ])
+    func whereSpeechOverFinderGoes(atPress: CodexTurn, atTranscript: CodexTurn, steers: Bool) async throws {
+        let suite = "CompanionManagerFinderRoute-\(atPress)-\(atTranscript)"
+        let window = FakeFinderWindow()
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#
+        ])
+        let (manager, defaults) = try makeManager(
+            suite, window: window, launches: LaunchCounter(), transport: transport
+        )
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func requests(_ method: String) async -> Int {
+            await transport.sentLines.filter { $0.contains(method) }.count
+        }
+        func wait(until condition: () async -> Bool) async throws {
+            for _ in 0..<300 {
+                if await condition() { return }
+                try await Task.sleep(for: .milliseconds(10))
+            }
+            Issue.record("timed out")
+        }
+        func startTurn() async throws {
+            await transport.enqueue(
+                #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
+            )
+            await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Working"}}"#)
+            try await wait { manager.streamText == "Working" }
+        }
+
+        manager.submitTypedMessage("Summarize my notes")
+        try await wait { await requests("turn\\/start") + requests("turn/start") == 1 }
+        if atPress == .running { try await startTurn() }
+
+        manager.simulateShortcutTransitionForTesting(.pressed)
+        manager.simulateShortcutTransitionForTesting(.released)
+        if atPress == .starting, atTranscript == .running { try await startTurn() }
+        if atTranscript == .ended {
+            await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
+            try await wait { !manager.isAssistantTurnActive }
+        }
+        manager.handleSpokenTranscriptForTesting("Sort by size.")
+        await manager.waitForFinderTaskForTesting()
+
+        if steers {
+            try await wait { await requests("turn\\/steer") + requests("turn/steer") == 1 }
+            #expect(window.pressed.isEmpty)
+        } else {
+            #expect(window.pressed == [.sort(.size)])
+            #expect(await requests("steer") == 0)
+        }
+        #expect(await requests("turn\\/start") + requests("turn/start") == 1)
+        #expect(manager.isAssistantTurnActive == (atTranscript != .ended))
         manager.stop()
     }
 
