@@ -133,6 +133,15 @@ final class FinderCommandRunner {
         return state
     }
 
+    /// Whatever Finder window is in front.
+    func frontState() -> FinderWindowState? {
+        window.isFinderInFront ? window.read() : nil
+    }
+
+    func standing(of place: FinderWindowState.Place) -> FinderCheckPlace {
+        window.isFinderInFront ? FinderCheckPlace(window.placeNow(), comparedWith: place) : .lost
+    }
+
     /// Listens in a place already checked, with no second look that could
     /// find another window.
     func beginListening(at place: FinderWindowState.Place) {
@@ -195,9 +204,15 @@ final class FinderCommandRunner {
         } catch {
             guard turn == myTurn else { return .interrupted }
             LoreleiDiagLog.log("finder: interpret failed \(type(of: error))")
+#if DEBUG
+            onCheckEvent?(.understood(.failed))
+#endif
             return .say("I didn't get that. Try again.")
         }
         guard turn == myTurn else { return .interrupted }
+#if DEBUG
+        onCheckEvent?(.understood(answer.kind))
+#endif
 
         switch answer {
         case .stop:
@@ -223,7 +238,7 @@ final class FinderCommandRunner {
             // Finder that does not tell the folder is as good as unreadable.
             let state = window.read().flatMap { $0.place.folder == nil ? nil : $0 }
             guard window.isFinderInFront, state == nil || state?.place == place else {
-                return .say(Self.moved)
+                return moved()
             }
             if let step = pending?.step, state?.shows(step) == true {
                 pending = nil
@@ -242,7 +257,7 @@ final class FinderCommandRunner {
                 guard state.available.contains(step) else { return .say("Finder can't do that in this window.") }
                 // The menu command acts on whatever is in front by now, and
                 // the read above took a while.
-                guard window.placeNow() == place else { return .say(Self.moved) }
+                guard window.placeNow() == place else { return moved() }
                 // Nothing suspends between the turn check below and here.
                 LoreleiDiagLog.log("finder: press \(step)")
 #if DEBUG
@@ -258,7 +273,12 @@ final class FinderCommandRunner {
         }
     }
 
-    private static let moved = "Stopped. You moved to another window."
+    private func moved() -> FinderOutcome {
+#if DEBUG
+        onCheckEvent?(.lost)
+#endif
+        return .say("Stopped. You moved to another window.")
+    }
 
     /// The guess belongs to the run from here on, so later speech cannot
     /// cancel it by dropping its own.
@@ -295,6 +315,19 @@ final class FinderCommandRunner {
         return parts.isEmpty ? "I can't tell in this window." : parts.joined(separator: ", ").capitalizedFirst
     }
 }
+
+#if DEBUG
+private extension FinderRequest {
+    var kind: FinderCheckReport.Understood {
+        switch self {
+        case .change: return .change
+        case .question: return .question
+        case .stop: return .stop
+        case .unsupported: return .unsupported
+        }
+    }
+}
+#endif
 
 private extension FinderWindowState {
     func shows(_ step: FinderStep) -> Bool {

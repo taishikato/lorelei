@@ -167,6 +167,12 @@ final class CompanionManager: ObservableObject {
 #if DEBUG
     private var finderCheckInterruption: Task<Void, Never>?
     private var finderCheckReport: Task<FinderCheckReport, Never>?
+    private var finderCheck: (report: FinderCheckReport, start: ContinuousClock.Instant, runs: Set<UUID>)?
+    private var finderCheckWatch: Task<Void, Never>?
+    /// The one window that checks may touch until Lorelei quits.
+    private var finderCheckPlace: FinderWindowState.Place?
+    /// Once set, every later check is refused until Lorelei starts again.
+    private var finderCheckAbort: String?
 #endif
     private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
@@ -392,6 +398,9 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         currentResponseTask = nil
         dropFinderRun()
+#if DEBUG
+        finderCheckWatch?.cancel()
+#endif
         _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
         stoppingTurn?.escalation?.cancel()
@@ -739,32 +748,39 @@ final class CompanionManager: ObservableObject {
             LoreleiDiagLog.log("finder-check: refused, the prototype is off or Lorelei is busy")
             return false
         }
+        guard finderCheckAbort == nil else {
+            LoreleiDiagLog.log("finder-check: refused, the check has ended")
+            return false
+        }
         guard let state = finderRunner.frontState(atPath: check.folder) else {
             LoreleiDiagLog.log("finder-check: refused, the test folder is not in front")
             return false
         }
         let place = state.place
+        guard finderCheckPlace == nil || finderCheckPlace == place else {
+            endFinderCheck("another window is in front")
+            return false
+        }
+        watchFinderCheck(in: place, with: finderRunner)
+
+        finderCheck = (FinderCheckReport(expected: check.expected, start: state), .now, [])
+        finderRunner.onCheckEvent = { [weak self] in self?.addToFinderCheck($0) }
         finderRunner.beginListening(at: place)
-        let start = ContinuousClock.now
-        var report = FinderCheckReport(expected: check.expected, start: state)
-        func add(_ event: FinderCheckReport.Event) { report.add(event, at: start.duration(to: .now)) }
-        finderRunner.onCheckEvent = { add($0) }
-        let id = startFinderRun(check.prompt, with: finderRunner)
+        let id = startFinderCheckRun(check.prompt, with: finderRunner)
         let first = finderRun?.task
         var second: Task<Void, Never>?
         let interruption = check.interruption.map { interruption in
             Task {
                 try? await Task.sleep(for: interruption.delay)
+                guard finderCheckAbort == nil else { return }
                 // Stop, New Session, another request and the end of the run
                 // all leave nothing to interrupt.
                 guard finderRun?.id == id, !isAssistantTurnActive else {
-                    add(.tooLate)
-                    LoreleiDiagLog.log("finder-check: too late, the request was over")
+                    addToFinderCheck(.tooLate)
                     return
                 }
                 guard let prompt = interruption.prompt else {
-                    add(.stopped)
-                    LoreleiDiagLog.log("finder-check: stop")
+                    addToFinderCheck(.stopped)
                     stopCurrentRun()
                     return
                 }
@@ -772,10 +788,9 @@ final class CompanionManager: ObservableObject {
                     LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
                     return
                 }
-                add(.corrected)
-                LoreleiDiagLog.log("finder-check: correct")
+                addToFinderCheck(.corrected)
                 finderRunner.beginListening(at: place)
-                startFinderRun(prompt, with: finderRunner)
+                startFinderCheckRun(prompt, with: finderRunner)
                 second = finderRun?.task
             }
         }
@@ -784,12 +799,52 @@ final class CompanionManager: ObservableObject {
             await first?.value
             await interruption?.value
             await second?.value
-            report.end = finderRunner.frontState(atPath: check.folder)
-            LoreleiDiagLog.log("finder-check: \(report.summary)")
+            finderCheck?.report.end = finderRunner.frontState()
+            let report = finderCheck?.report ?? FinderCheckReport(expected: check.expected, start: state)
+            LoreleiDiagLog.log("finder-check: result \(report.summary)")
+            if report.place == .lost { endFinderCheck("the test window was lost") }
+            if !report.unwantedAfter.isEmpty { endFinderCheck("something taken back was still sent") }
             return report
         }
         return true
     }
+
+    private func addToFinderCheck(_ event: FinderCheckReport.Event) {
+        guard let start = finderCheck?.start else { return }
+        finderCheck?.report.add(event, at: start.duration(to: .now))
+    }
+
+    @discardableResult
+    private func startFinderCheckRun(_ prompt: String, with finderRunner: FinderCommandRunner) -> UUID {
+        let id = startFinderRun(prompt, with: finderRunner)
+        finderCheck?.runs.insert(id)
+        return id
+    }
+
+    /// Looks all the time, between requests too: a window that was left and
+    /// came back is no longer one nobody touched.
+    private func watchFinderCheck(in place: FinderWindowState.Place, with finderRunner: FinderCommandRunner) {
+        guard finderCheckPlace == nil else { return }
+        finderCheckPlace = place
+        finderCheckWatch = Task { [weak self] in
+            while !Task.isCancelled, let self, finderCheckAbort == nil {
+                if finderRunner.standing(of: place) == .lost {
+                    addToFinderCheck(.lost)
+                    endFinderCheck("the test window was lost")
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private func endFinderCheck(_ reason: String) {
+        guard finderCheckAbort == nil else { return }
+        finderCheckAbort = reason
+        LoreleiDiagLog.log("finder-check: ENDED, \(reason)")
+        if let id = finderRun?.id, finderCheck?.runs.contains(id) == true { dropFinderRun() }
+    }
+
+    var finderCheckAbortForTesting: String? { finderCheckAbort }
 
     func finderCheckReportForTesting() async -> FinderCheckReport? {
         await finderCheckReport?.value

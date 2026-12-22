@@ -365,7 +365,7 @@ struct FinderCheckTests {
 
     @Test func correctsTheRunItBelongsTo() async {
         let gate = holdFirstRequest()
-        #expect(check(then: .correction))
+        #expect(check(expecting: Self.corrected, then: .correction))
         await manager.waitForFinderCheckForTesting()
         await gate.release()
         await manager.waitForFinderTaskForTesting()
@@ -384,7 +384,7 @@ struct FinderCheckTests {
 
     @Test func correctionDoesNotFollowToAnotherFolder() async {
         let gate = holdFirstRequest()
-        #expect(check(then: .correction))
+        #expect(check(expecting: Self.corrected, then: .correction))
         window.move(to: "file:///Users/other/Example/")
         await manager.waitForFinderCheckForTesting()
         await gate.release()
@@ -433,7 +433,7 @@ struct FinderCheckTests {
         await manager.waitForFinderCheckForTesting()
         await gate.release()
         let report = try #require(await manager.finderCheckReportForTesting())
-        #expect(report.reachedGoal)
+        #expect(report.goal == .reached)
         #expect(report.unwantedBefore.isEmpty)
         #expect(report.unwantedAfter.isEmpty)
     }
@@ -449,14 +449,14 @@ struct FinderCheckTests {
         )))
         await manager.waitForFinderCheckForTesting()
         await gate.release()
-        #expect(!(try #require(await manager.finderCheckReportForTesting()).reachedGoal))
+        #expect(!(try #require(await manager.finderCheckReportForTesting()).goal == .reached))
     }
 
     @Test func reportsACorrectionThatCameTooLate() async throws {
         #expect(check(expecting: Self.corrected, then: .correction, after: .milliseconds(500)))
         let report = try #require(await manager.finderCheckReportForTesting())
         #expect(report.events.last?.event == .tooLate)
-        #expect(!report.reachedGoal)
+        #expect(report.goal == .missed)
     }
 
     @Test func reportsAStopThatHeld() async throws {
@@ -465,6 +465,69 @@ struct FinderCheckTests {
         await manager.waitForFinderCheckForTesting()
         await gate.release()
         #expect(try #require(await manager.finderCheckReportForTesting()).unwantedAfter.isEmpty)
+    }
+
+    /// Another window on the same folder can already look right.
+    @Test func anotherWindowIsNotTheGoal() async throws {
+        let gate = SleepGate()
+        interpreter.slow = ["Actually, sort by name.": gate]
+        #expect(check(expecting: Self.corrected, then: .correction))
+        await manager.waitForFinderCheckForTesting()
+        window.switchWindow(view: .list, sort: .name)
+        await gate.release()
+        let report = try #require(await manager.finderCheckReportForTesting())
+        #expect(report.place == .lost)
+        #expect(report.goal != .reached)
+    }
+
+    /// Even when the window is back before anyone sends the next request.
+    @Test func losingTheWindowEndsTheWholeCheck() async throws {
+        let gate = holdFirstRequest()
+        #expect(check())
+        let home = window.state
+        window.move(to: "file:///Users/other/Example/")
+        while manager.finderCheckAbortForTesting == nil { try await Task.sleep(for: .milliseconds(5)) }
+        window.state = home
+        await gate.release()
+        #expect(try #require(await manager.finderCheckReportForTesting()).place == .lost)
+        #expect(!check())
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// Too short for the watch, but the run itself noticed.
+    @Test func aGlimpseOfAnotherFolderEndsTheWholeCheck() async throws {
+        window.afterPress = { _ in window.glimpse = "file:///Users/other/Example/" }
+        #expect(check())
+        #expect(try #require(await manager.finderCheckReportForTesting()).place == .lost)
+        #expect(window.pressed == [.view(.list)])
+        #expect(!check())
+    }
+
+    @Test func losingTheWindowBetweenRequestsEndsTheCheckToo() async throws {
+        #expect(check())
+        _ = await manager.finderCheckReportForTesting()
+        window.isFinderInFront = false
+        while manager.finderCheckAbortForTesting == nil { try await Task.sleep(for: .milliseconds(5)) }
+        window.isFinderInFront = true
+        #expect(!check())
+    }
+
+    /// Not being told the folder for a moment is not the same as leaving it.
+    @Test func anUnknownFolderDoesNotEndTheCheck() async throws {
+        #expect(check())
+        _ = await manager.finderCheckReportForTesting()
+        let home = window.state
+        window.move(to: nil)
+        try await Task.sleep(for: .milliseconds(100))
+        window.state = home
+        #expect(manager.finderCheckAbortForTesting == nil)
+        #expect(check())
+    }
+
+    @Test(arguments: [("Sort by name.", FinderCheckReport.Understood.change), ("mumble", .failed)])
+    func reportsWhatWasUnderstood(_ prompt: String, _ understood: FinderCheckReport.Understood) async throws {
+        #expect(check(prompt))
+        #expect(try #require(await manager.finderCheckReportForTesting()).understood == [understood])
     }
 
     @Test(arguments: [
@@ -508,7 +571,7 @@ struct FinderCheckReportTests {
             expecting: .list, .name, endingWith: (.list, .name),
             .pressed(.view(.list)), .pressed(.sort(.size)), .corrected, .pressed(.sort(.name))
         )
-        #expect(clean.reachedGoal && late.reachedGoal)
+        #expect(clean.goal == .reached && late.goal == .reached)
         #expect(clean.unwantedBefore.isEmpty)
         #expect(late.unwantedBefore == [.sort(.size)])
         #expect(late.unwantedAfter.isEmpty)
@@ -519,7 +582,7 @@ struct FinderCheckReportTests {
             expecting: .icons, nil, endingWith: (.icons, .size), .corrected, .pressed(.sort(.size))
         )
         #expect(kept.unwantedAfter == [.sort(.size)])
-        #expect(!kept.reachedGoal)
+        #expect(kept.goal == .missed)
     }
 
     @Test func anyStepAfterStopIsUnwanted() {
@@ -532,7 +595,19 @@ struct FinderCheckReportTests {
 
     /// What the request leaves out has to stay as it was.
     @Test func changingMoreThanWasAskedMissesTheGoal() {
-        #expect(!report(expecting: .list, nil, endingWith: (.list, .size)).reachedGoal)
-        #expect(report(expecting: .list, nil, endingWith: (.list, .kind)).reachedGoal)
+        #expect(report(expecting: .list, nil, endingWith: (.list, .size)).goal == .missed)
+        #expect(report(expecting: .list, nil, endingWith: (.list, .kind)).goal == .reached)
+    }
+
+    /// Two windows that cannot be read are not two equal windows.
+    @Test func whatCannotBeReadIsNotReached() {
+        var unread = FinderWindowState(place: .init(windowID: 1, folder: "a"), available: [])
+        var report = FinderCheckReport(expected: FinderGoal(), start: unread)
+        #expect(report.goal == .undecided)
+        report.end = unread
+        #expect(report.goal == .undecided)
+        unread.place = .init(windowID: 1, folder: nil)
+        report.end = unread
+        #expect(report.place == .unknown)
     }
 }

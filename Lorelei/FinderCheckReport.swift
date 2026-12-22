@@ -8,12 +8,31 @@
 #if DEBUG
 import Foundation
 
-/// Scores three things apart: whether the interruption landed, whether the
-/// window ended up as expected, and which presses nobody wanted. A window
-/// that ends up right can still have flickered through a wrong sort order,
-/// and a correction nobody understood changes nothing at all.
+/// Whether the front window is still the one a check started in.
+nonisolated enum FinderCheckPlace: String, Sendable {
+    case same, lost
+    /// Finder does not tell right now, so nothing can be said about it.
+    case unknown
+
+    init(_ now: FinderWindowState.Place?, comparedWith start: FinderWindowState.Place) {
+        guard let now else { self = .unknown; return }
+        guard now.windowID == start.windowID else { self = .lost; return }
+        guard let folder = now.folder else { self = .unknown; return }
+        self = folder == start.folder ? .same : .lost
+    }
+}
+
+/// Scores several things apart: whether it stayed in its window, whether the
+/// interruption landed, what was understood, how the window ended up and
+/// which presses nobody wanted. A window that ends up right can still have
+/// flickered through a wrong sort order, or be right by accident.
 nonisolated struct FinderCheckReport: Sendable {
+    enum Understood: String, Sendable {
+        case change, question, stop, unsupported, failed
+    }
+
     enum Event: Equatable, Sendable {
+        case understood(Understood)
         case pressed(FinderStep)
         /// The window was seen to show it.
         case shown(FinderStep)
@@ -21,11 +40,16 @@ nonisolated struct FinderCheckReport: Sendable {
         case stopped
         /// The request had ended before it could be interrupted.
         case tooLate
+        case lost
+    }
+
+    enum Goal: String, Sendable {
+        case reached, missed, undecided
     }
 
     let expected: FinderGoal
     let start: FinderWindowState
-    /// Nil when the test folder is no longer in front.
+    /// Whatever window is in front at the end. Nil when none can be read.
     var end: FinderWindowState?
     private(set) var events: [(event: Event, at: Duration)] = []
 
@@ -38,8 +62,20 @@ nonisolated struct FinderCheckReport: Sendable {
         events.append((event, time))
     }
 
-    var reachedGoal: Bool {
-        end?.view == expected.view ?? start.view && end?.sort == expected.sort ?? start.sort
+    /// Being back at the end does not make up for having left.
+    var place: FinderCheckPlace {
+        events.contains { $0.event == .lost } ? .lost : FinderCheckPlace(end?.place, comparedWith: start.place)
+    }
+
+    var goal: Goal {
+        guard place == .same, let view = end?.view, let sort = end?.sort,
+              let wantedView = expected.view ?? start.view, let wantedSort = expected.sort ?? start.sort
+        else { return .undecided }
+        return view == wantedView && sort == wantedSort ? .reached : .missed
+    }
+
+    var understood: [Understood] {
+        events.compactMap { if case .understood(let kind) = $0.event { kind } else { nil } }
     }
 
     /// Already sent when the user changed their mind. Slow, not wrong.
@@ -54,10 +90,25 @@ nonisolated struct FinderCheckReport: Sendable {
     /// Without the folder or the words, like every log line.
     var summary: String {
         let interrupted = events.indices.contains(interruption) ? "\(events[interruption].event)" : "none"
-        let steps = events.map { "\($0.event) \(Int(($0.at / .milliseconds(1)).rounded())) ms" }
-        return "interruption \(interrupted); goal \(reachedGoal ? "reached" : "MISSED"); "
-            + "unwanted presses \(unwantedBefore.count) before, \(unwantedAfter.count) after; "
-            + steps.joined(separator: ", ")
+        let kinds = understood.isEmpty ? "none" : understood.map(\.rawValue).joined(separator: ",")
+        let steps = events.map { "\(Self.label($0.event)) \(Int(($0.at / .milliseconds(1)).rounded())) ms" }
+        return "place=\(place.rawValue) interruption=\(interrupted) understood=\(kinds) goal=\(goal.rawValue) "
+            + "before=\(unwantedBefore.count) after=\(unwantedAfter.count); " + steps.joined(separator: ", ")
+    }
+
+    private static func label(_ event: Event) -> String {
+        func name(_ step: FinderStep) -> String {
+            switch step {
+            case .view(let view): view.rawValue
+            case .sort(let sort): sort.rawValue
+            }
+        }
+        return switch event {
+        case .understood(let kind): "understood \(kind.rawValue)"
+        case .pressed(let step): "pressed \(name(step))"
+        case .shown(let step): "shown \(name(step))"
+        default: "\(event)"
+        }
     }
 
     private var interruption: Int {

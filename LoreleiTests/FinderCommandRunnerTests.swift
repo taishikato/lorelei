@@ -60,6 +60,14 @@ final class FakeFinderWindow: FinderWindowControlling {
         return true
     }
 
+    /// Another window that shows the same folder.
+    func switchWindow(view: FinderView, sort: FinderSort) {
+        let folder = state?.place.folder
+        state?.place = .init(windowID: 2, folder: folder)
+        state?.view = view
+        state?.sort = sort
+    }
+
     func move(to folder: String?) {
         state?.place = .init(windowID: 1, folder: folder)
     }
