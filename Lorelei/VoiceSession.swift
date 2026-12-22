@@ -160,8 +160,8 @@ final class VoiceSession: ObservableObject {
         switch microphone {
         case .listening:
             listener.mute()
-            // What was accepted goes on. What was only begun does not.
-            if !voices.isEmpty { runner.dropHeld() }
+            // What was accepted goes on. What was only begun does not, nor
+            // what a voice held.
             forgetSpeech()
             microphone = .muted
         case .muted:
@@ -254,23 +254,21 @@ final class VoiceSession: ObservableObject {
         case .stop:
             note("stop")
             endWork()
-            // They may already be saying what they want instead.
-            if isMoreComing { _ = runner.beginListening(keepingHeld: true) }
         case .endSession:
             note("end")
             end()
         case .request(let text, let isAddressed):
-            carryOut(text, isAddressed: isAddressed, isFinderInFront: voice.isFinderInFront)
+            carryOut(text, isAddressed: isAddressed, saidBy: voice)
         case .goOn:
             note("go on")
             if !isMoreComing, runner.isHolding {
-                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed, isFinderInFront: voice.isFinderInFront)
+                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed, saidBy: voice)
             }
         }
     }
 
-    private func carryOut(_ text: String, isAddressed: Bool, isFinderInFront: Bool) {
-        guard isFinderInFront else {
+    private func carryOut(_ text: String, isAddressed: Bool, saidBy voice: Voice) {
+        guard voice.isFinderInFront else {
             note("no finder")
             if isAddressed { show("Go to a Finder window first.") }
             return
@@ -283,13 +281,14 @@ final class VoiceSession: ObservableObject {
         run = id
         work = .understanding
         taken = []
-        let outcome = runner.start(text)
+        let outcome = runner.start(text, saidIn: voice.place)
         Task {
             let outcome = await outcome.value
             guard run == id else { return }
             note("ended \(outcome.debugLabel)")
-            guard outcome != .interrupted else { return }
             work = .none
+            guard outcome != .interrupted else { return }
+            spoken.settle(outcome)
             switch outcome {
             case .unclear:
                 ask(spoken.askAgain(after: earlier.isEmpty ? text : earlier))
@@ -325,7 +324,6 @@ final class VoiceSession: ObservableObject {
         note("misunderstood, \(reason)")
         let wasHolding = runner.isHolding
         forgetWords()
-        runner.dropHeld()
         if wasHolding, lastRequest.isAddressed { show(SpokenRequest.Question.again.rawValue) }
     }
 
@@ -335,10 +333,12 @@ final class VoiceSession: ObservableObject {
         forgetWords()
     }
 
-    /// Nothing said so far counts for what comes next.
+    /// Nothing said so far counts for what comes next. What it held goes too:
+    /// nothing else would end it, and the next request would take it over.
     private func forgetWords() {
         waiting?.cancel()
         spoken.forget()
+        runner.dropHeld()
         if isAsking { hideMessage() }
     }
 

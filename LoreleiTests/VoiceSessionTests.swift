@@ -207,6 +207,23 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
+    /// 'Stop' is understood only after the next sentence began.
+    @Test(arguments: [0, 1, 2, 3]) func aLateStopDoesNotMoveTheNextRequest(_ step: Int) async throws {
+        let isMoving = step > 0
+        try await start()
+        let first = listener.begin()
+        if step == 3 { window.move(to: "file:///Users/test/Other/") }
+        let second = listener.begin()
+        if step == 1 { window.move(to: "file:///Users/test/Other/") }
+        if step == 2 { window.isFinderInFront = false }
+        listener.finish(first, "Stop.")
+        listener.finish(second, "Sort by name.")
+        try await settle()
+        // Staying, or starting to speak in the other folder, is fine.
+        #expect(window.pressed == (isMoving && step != 3 ? [] : [.sort(.name)]))
+        #expect(session.work == .none)
+    }
+
     @Test func aCorrectionStaysInItsFolder() async throws {
         try await start()
         say("Sort by size")
@@ -225,6 +242,42 @@ struct VoiceSessionTests {
         say("Name")
         try await settle()
         #expect(window.pressed.isEmpty)
+    }
+
+    /// The words are known, so no voice is left to drop. The list is.
+    @Test(arguments: [true, false]) func muteForgetsWhatAVoiceHeld(_ isMuted: Bool) async throws {
+        try await start()
+        var voice: ContinuousClock.Instant?
+        window.afterPress = { [listener] _ in if voice == nil { voice = listener.begin() } }
+        say("Show this folder as a list and sort by size")
+        try await wait("the first step") { voice != nil }
+        listener.finish(try #require(voice), "Actually.")
+        if isMuted {
+            session.toggleMute()
+            session.toggleMute()
+        }
+        say("Show icons.")
+        try await settle()
+        #expect(window.pressed == [.view(.list), .view(.icons)] + (isMuted ? [] : [.sort(.size)]))
+    }
+
+    /// The question goes away in another folder, and all it was about with it.
+    @Test func aHeldRequestGoesWithItsQuestion() async throws {
+        try await start()
+        let gate = SleepGate()
+        interpreter.slow["show these as a list and sort by size"] = gate
+        interpreter.answers["show these as a list and sort by size"] = .change(FinderAsk(FinderGoal(view: .list, sort: .size)))
+        say("show these as a list and sort by size")
+        say("Actually, sort by")
+        try await wait("the question") { session.message == "Sort by what?" }
+        let place = try #require(window.state?.place)
+        window.move(to: "file:///Users/test/Other/")
+        try await wait("no question") { session.message == nil }
+        window.state?.place = place
+        await gate.release()
+        say("Sort by name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
     }
 
     /// Someone else talks while the question is on screen.
@@ -248,6 +301,28 @@ struct VoiceSessionTests {
         say("here by size")
         try await settle()
         #expect(interpreter.asked == ["Sort everything here by size"])
+    }
+
+    @Test func hesitationIsNoAnswer() async throws {
+        try await start()
+        say("Sort this by")
+        try await wait("the question") { session.message == "Sort by what?" }
+        say("Hmm.")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(session.message == "Sort by what?")
+        say("Name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    /// 'Oh.' alone neither lets the held request go on nor ends it for good.
+    @Test func hesitationResumesNothing() async throws {
+        try await start()
+        say("Sort by size")
+        say("Oh.")
+        #expect(session.message == nil)
+        try await wait("the reply") { session.message == "Say that again?" }
+        #expect(window.pressed.isEmpty)
     }
 
     /// A cough neither ends the wait nor makes it longer.

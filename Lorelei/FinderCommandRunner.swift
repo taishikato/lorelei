@@ -226,6 +226,13 @@ final class FinderCommandRunner {
         listening = nil
     }
 
+    /// Acts where the words were said, whatever was looked at since.
+    func start(_ transcript: String, saidIn place: FinderWindowState.Place?) -> Task<FinderOutcome, Never> {
+        if interrupted?.place != place { dropHeld() }
+        listening = Listening(place: place)
+        return start(transcript)
+    }
+
     /// Takes the request before returning, so that Stop, new speech or
     /// another window right after this call already finds it owned.
     func start(_ transcript: String) -> Task<FinderOutcome, Never> {
