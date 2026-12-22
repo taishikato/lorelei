@@ -237,7 +237,9 @@ final class VoiceSession: ObservableObject {
         spokenPlace = voice.place
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
-        switch spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing) {
+        let meaning = spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing)
+        if isAsking, !spoken.isAsking { hideMessage() }
+        switch meaning {
         case .nothing where words.isEmpty && spoken.asksAt != nil && !runner.isHolding:
             // A cough does not end the sentence, nor give it more time.
             note("ignored")

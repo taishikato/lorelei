@@ -48,6 +48,8 @@ nonisolated struct SpokenRequest: Sendable {
         self.patience = patience
     }
 
+    var isAsking: Bool { question != nil }
+
     /// When to ask for the rest of an unfinished sentence.
     var asksAt: ContinuousClock.Instant? { unfinished?.asks }
 
@@ -71,6 +73,8 @@ nonisolated struct SpokenRequest: Sendable {
         }
 
         if let unfinished, began > unfinished.until { self.unfinished = nil }
+        // Talk is no answer, and its second half could pass for one.
+        if question != nil, !Self.isAnswer(spoken) { dropQuestion() }
         let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
         if unfinished == nil, isSameBreath,
            Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) {
@@ -86,7 +90,7 @@ nonisolated struct SpokenRequest: Sendable {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
             text = last.text + " " + words
         }
-        if question == .sortByWhat, Self.matches("^(by |my |the |file )*(\\w+ )?(\(Self.sortKeys))( \\w+){0,2}$", spoken) {
+        if question == .sortByWhat, Self.matches(Self.sortAnswer, spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
         // 'No, sort by date' and 'no sort' sound the same. Only one says how.
@@ -189,6 +193,10 @@ nonisolated struct SpokenRequest: Sendable {
             || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)
     }
 
+    private static func isAnswer(_ text: String) -> Bool {
+        isOpen(text) || matches(sortAnswer, text) || FinderEvidence.namesAnything(in: text) && !matches("\(lead)(\(story))\\b", text)
+    }
+
     private static func isBegun(_ text: String) -> Bool {
         matches("\(lead)(\(wrapper) )?(\(changing))\\b", text)
     }
@@ -267,6 +275,8 @@ nonisolated struct SpokenRequest: Sendable {
         )
     }
 
+    /// 'By' is easily heard as 'my'.
+    private static let sortAnswer = "^(by |my |the |file )*(\\w+ )?(\(sortKeys))( \\w+){0,2}$"
     private static let sortKeys = "name|size|kind|type|date|tags?|modified|created|added|opened"
 
     private static func plain(_ text: String) -> String {

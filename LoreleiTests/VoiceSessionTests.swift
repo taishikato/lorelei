@@ -162,12 +162,12 @@ struct VoiceSessionTests {
         #expect(session.work == .none)
     }
 
-    @Test func asksForTheMissingWordAndTakesItAlone() async throws {
+    @Test(arguments: ["Name", "By name.", "My name"]) func asksForTheMissingWordAndTakesItAlone(_ answer: String) async throws {
         try await start()
         say("Sort this folder by")
         try await wait("the question") { session.message == "Sort by what?" }
         #expect(window.pressed.isEmpty)
-        say("Name")
+        say(answer)
         try await settle()
         #expect(window.pressed == [.sort(.name)])
     }
@@ -225,6 +225,20 @@ struct VoiceSessionTests {
         say("Name")
         try await settle()
         #expect(window.pressed.isEmpty)
+    }
+
+    /// Someone else talks while the question is on screen.
+    @Test(arguments: ["They lined the pumpkins up", "they lined the pumpkins off", "What a day"])
+    func talkIsNoAnswer(_ talk: String) async throws {
+        try await start()
+        say("Sort by")
+        try await wait("the question") { session.message == "Sort by what?" }
+        say(talk)
+        #expect(session.message == nil)
+        say("by size")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(interpreter.asked.isEmpty)
     }
 
     @Test func theAnswerCanBeTheRestOfTheSentence() async throws {
