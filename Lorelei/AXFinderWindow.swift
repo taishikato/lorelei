@@ -131,7 +131,9 @@ extension AXFinderWindow {
                 "finder-probe: \(pass) read \(took), commands \(found)/\(commands.count), "
                     + "enabled \(state?.available.count ?? 0), view \(state?.view?.rawValue ?? "unknown"), "
                     + "sort \(state?.sort?.rawValue ?? "unknown"), window \(state?.place.windowID ?? 0), "
-                    + "folder \(state?.place.folder.hashValue ?? 0)"
+                    + "folder \(state?.place.folder.hashValue ?? 0), "
+                    // finder-check only works in a window that tells its URL.
+                    + "folder URL \(state?.place.folder.hasPrefix("file://") == true ? "yes" : "no")"
             )
         }
     }

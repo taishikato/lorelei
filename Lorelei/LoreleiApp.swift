@@ -14,6 +14,7 @@ struct AXProbeRequest: Equatable {
 }
 
 struct FinderCheckRequest {
+    /// The full path. A name could also be some other folder.
     let folder: String
     let prompt: String
     let interruption: (delay: Duration, prompt: String?)?
@@ -42,7 +43,7 @@ enum LoreleiDebugURLHandler {
         return AXProbeRequest(wake: wake)
     }
 
-    /// Parses `lorelei://finder-check?folder=NAME&prompt=...`, optionally with
+    /// Parses `lorelei://finder-check?folder=PATH&prompt=...`, optionally with
     /// `after=MS` and `then=...` for a correction, or `after=MS` alone for Stop.
     static func finderCheckRequest(url: URL) -> FinderCheckRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -181,16 +182,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         } else if LoreleiDebugURLHandler.isFinderProbe(url: url) {
             AXFinderWindow.probeAndLog()
         } else if let check = LoreleiDebugURLHandler.finderCheckRequest(url: url) {
-            guard companionManager.runFinderCheck(check.prompt, inFolderNamed: check.folder),
-                  let interruption = check.interruption else { return }
-            Task {
-                try? await Task.sleep(for: interruption.delay)
-                if let prompt = interruption.prompt {
-                    companionManager.runFinderCheck(prompt, inFolderNamed: check.folder)
-                } else {
-                    companionManager.stopCurrentRun()
-                }
-            }
+            companionManager.runFinderCheck(check)
         } else if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
             if enabled {
                 wakeWordProbe.start()

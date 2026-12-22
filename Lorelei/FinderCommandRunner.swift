@@ -95,14 +95,19 @@ final class FinderCommandRunner {
     /// remembers the window they are looking at. False when another app is in
     /// front, and the request belongs elsewhere.
     func beginListening() -> Bool {
-        turn += 1
-        dropGuess()
         let isFinderInFront = window.isFinderInFront
         // Finder that cannot be read still owns the request: `run` says so
         // rather than letting it reach an outside AI.
-        let place = isFinderInFront ? window.read()?.place : nil
-        listening = isFinderInFront ? Listening(place: place) : nil
+        beginListening(isFinderInFront ? Listening(place: window.read()?.place) : nil)
+        return isFinderInFront
+    }
+
+    private func beginListening(_ next: Listening?) {
+        turn += 1
+        dropGuess()
+        listening = next
         interrupted = nil
+        let place = next?.place
         if let current, current.place == place {
             interrupted = current
         } else {
@@ -110,13 +115,23 @@ final class FinderCommandRunner {
         }
         current = nil
         if place != nil { interpreter.prewarm() }
-        return isFinderInFront
     }
 
 #if DEBUG
-    func isListening(inFolderNamed name: String) -> Bool {
-        guard let folder = listening?.place?.folder else { return false }
-        return folder == name || URL(string: folder)?.lastPathComponent == name
+    /// The front window, if it shows the folder at this path. A window that
+    /// only tells its title could be any folder of that name, so it is nil.
+    func frontPlace(atPath path: String) -> FinderWindowState.Place? {
+        guard window.isFinderInFront, let place = window.read()?.place,
+              let front = URL(string: place.folder), front.isFileURL,
+              front.resolvingSymlinksInPath().path == URL(filePath: path).resolvingSymlinksInPath().path
+        else { return nil }
+        return place
+    }
+
+    /// Listens in a place already checked, with no second look that could
+    /// find another window.
+    func beginListening(at place: FinderWindowState.Place) {
+        beginListening(Listening(place: place))
     }
 #endif
 

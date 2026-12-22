@@ -164,6 +164,9 @@ final class CompanionManager: ObservableObject {
     /// The Codex turn that was running at that press, which speech steers.
     private var steeredTurnID: String?
     private var finderRun: (id: UUID, task: Task<Void, Never>)?
+#if DEBUG
+    private var finderCheckInterruption: Task<Void, Never>?
+#endif
     private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
@@ -387,7 +390,7 @@ final class CompanionManager: ObservableObject {
 
         currentResponseTask?.cancel()
         currentResponseTask = nil
-        finderRunner?.stop()
+        dropFinderRun()
         _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
         stoppingTurn?.escalation?.cancel()
@@ -727,23 +730,47 @@ final class CompanionManager: ObservableObject {
         handleSpokenTranscript(prompt)
     }
 
-    /// Runs a request in one named test folder and nowhere else. It has no
-    /// way to Codex: anything unexpected is logged and nothing happens.
+    /// Runs a request in one test folder and nowhere else. It has no way to
+    /// Codex. A refused check changes nothing, not even a run in progress.
     @discardableResult
-    func runFinderCheck(_ prompt: String, inFolderNamed folder: String) -> Bool {
-        guard let finderRunner, !isAssistantTurnActive else {
-            LoreleiDiagLog.log("finder-check: refused, the prototype is off or Codex is busy")
+    func runFinderCheck(_ check: FinderCheckRequest) -> Bool {
+        guard let finderRunner, !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
+            LoreleiDiagLog.log("finder-check: refused, the prototype is off or Lorelei is busy")
             return false
         }
-        beginFinderTurnIfNeeded()
-        isFinderTurn = false
-        guard finderRunner.isListening(inFolderNamed: folder) else {
-            dropFinderRun()
+        guard let place = finderRunner.frontPlace(atPath: check.folder) else {
             LoreleiDiagLog.log("finder-check: refused, the test folder is not in front")
             return false
         }
-        startFinderRun(prompt, with: finderRunner)
+        finderRunner.beginListening(at: place)
+        let id = startFinderRun(check.prompt, with: finderRunner)
+        guard let interruption = check.interruption else { return true }
+        finderCheckInterruption = Task {
+            try? await Task.sleep(for: interruption.delay)
+            // Stop, New Session, another request and the end of the run all
+            // leave nothing to interrupt.
+            guard finderRun?.id == id, !isAssistantTurnActive else {
+                LoreleiDiagLog.log("finder-check: too late, the request was over")
+                return
+            }
+            guard let prompt = interruption.prompt else {
+                LoreleiDiagLog.log("finder-check: stop")
+                stopCurrentRun()
+                return
+            }
+            guard finderRunner.frontPlace(atPath: check.folder) == place else {
+                LoreleiDiagLog.log("finder-check: no correction, the test window is not in front")
+                return
+            }
+            LoreleiDiagLog.log("finder-check: correct")
+            finderRunner.beginListening(at: place)
+            startFinderRun(prompt, with: finderRunner)
+        }
         return true
+    }
+
+    func waitForFinderCheckForTesting() async {
+        await finderCheckInterruption?.value
     }
 
     func waitForFinderTaskForTesting() async {
@@ -773,7 +800,8 @@ final class CompanionManager: ObservableObject {
         startFinderRun(transcript, with: finderRunner)
     }
 
-    private func startFinderRun(_ transcript: String, with finderRunner: FinderCommandRunner) {
+    @discardableResult
+    private func startFinderRun(_ transcript: String, with finderRunner: FinderCommandRunner) -> UUID {
         cancelTranscribingWatchdog()
         // A Codex turn that is starting or winding down keeps its status.
         if !isAssistantTurnActive { runStatus = .working("Finder") }
@@ -789,6 +817,7 @@ final class CompanionManager: ObservableObject {
             if !isAssistantTurnActive { runStatus = .idle }
             if case .say(let message) = outcome { showFinderMessage(message) }
         })
+        return id
     }
 
     private func dropFinderRun() {
