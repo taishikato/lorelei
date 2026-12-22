@@ -357,6 +357,11 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     @Published var lastErrorMessage: String?
     /// Whether the recognizer was done with the transcript handed over last.
     private(set) var wasLastTranscriptFinal = false
+#if DEBUG
+    let voiceMeter = BuddyVoiceMeter()
+    /// Speech that ends without a transcript would otherwise leave no trace.
+    var onNoTranscript: ((String) -> Void)?
+#endif
     @Published private(set) var currentPermissionProblem: BuddyDictationPermissionProblem?
 
     var isDictationInProgress: Bool {
@@ -543,11 +548,13 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         guard await hasAccessToAudio() else {
             print("🎙️ BuddyDictationManager: permissions missing or denied")
+            noteNoTranscript("no microphone access")
             isPreparingToRecord = false
             return
         }
         guard !Task.isCancelled else {
             print("🎙️ BuddyDictationManager: start cancelled (shortcut released during permission check)")
+            noteNoTranscript("released too early")
             isPreparingToRecord = false
             return
         }
@@ -581,6 +588,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
 
         guard !Task.isCancelled else {
             print("🎙️ BuddyDictationManager: start cancelled (shortcut released before recording began)")
+            noteNoTranscript("released too early")
             resetSessionState()
             return
         }
@@ -604,6 +612,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                     activeTranscriptionSession?.requestFinalTranscript()
                 } else {
                     print("🎙️ BuddyDictationManager: start cancelled (shortcut released during session start)")
+                    noteNoTranscript("released too early")
                     audioCapture.stop()
                     activeTranscriptionSession?.cancel()
                     resetSessionState()
@@ -621,6 +630,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
                 from: error,
                 fallback: "couldn't start voice input. try again."
             )
+            noteNoTranscript("could not start")
             print("❌ BuddyDictationManager: failed to start recognition session (\(transcriptionProvider.displayName)): \(error)")
             resetSessionState()
         }
@@ -678,7 +688,14 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         audioPrerollForwarder = prerollForwarder
 
         do {
+#if DEBUG
+            voiceMeter.reset()
+            let voiceMeter = voiceMeter
+#endif
             try audioCapture.start { [weak self] buffer in
+#if DEBUG
+                voiceMeter.add(buffer)
+#endif
                 prerollForwarder.forward(buffer)
                 self?.updateAudioPowerLevel(from: buffer)
             }
@@ -745,6 +762,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         } else {
             print("❌ Buddy dictation error (\(transcriptionProvider.displayName)): \(error)")
             LoreleiDiagLog.log("dictation: error \(error)")
+            noteNoTranscript("recognizer failed")
             lastErrorMessage = userFacingErrorMessage(
                 from: error,
                 fallback: "couldn't transcribe that. try again."
@@ -776,9 +794,18 @@ final class BuddyDictationManager: NSObject, ObservableObject {
         resetSessionState()
 
         guard shouldSubmitFinalDraft else { return }
-        guard !finalTranscriptText.isEmpty else { return }
+        guard !finalTranscriptText.isEmpty else {
+            noteNoTranscript("nothing heard")
+            return
+        }
 
         currentDraftCallbacks?.submitDraftText(finalDraftText)
+    }
+
+    private func noteNoTranscript(_ reason: String) {
+#if DEBUG
+        onNoTranscript?(reason)
+#endif
     }
 
     private func composeDraftText(withTranscribedText transcribedText: String) -> String {

@@ -74,6 +74,8 @@ final class FinderCommandRunner {
     private var guessDelay: Task<Void, Never>?
 #if DEBUG
     var onCheckEvent: ((FinderCheckReport.Event) -> Void)?
+    /// While set, any other window counts as one that cannot be read.
+    var onlyPlace: FinderWindowState.Place?
 #endif
 
     init(
@@ -104,7 +106,11 @@ final class FinderCommandRunner {
         let isFinderInFront = window.isFinderInFront
         // Finder that cannot be read still owns the request: `run` says so
         // rather than letting it reach an outside AI.
-        beginListening(isFinderInFront ? Listening(place: window.read()?.place) : nil)
+        var place = isFinderInFront ? window.read()?.place : nil
+#if DEBUG
+        if let onlyPlace, place != onlyPlace { place = nil }
+#endif
+        beginListening(isFinderInFront ? Listening(place: place) : nil)
         return isFinderInFront
     }
 
@@ -159,6 +165,9 @@ final class FinderCommandRunner {
             try? await Task.sleep(for: partialSettleDelay)
             guard !Task.isCancelled else { return }
             self.guess = (words, Task { try await interpreter.interpret(transcript) })
+#if DEBUG
+            onCheckEvent?(.guessing)
+#endif
         }
     }
 
@@ -180,6 +189,9 @@ final class FinderCommandRunner {
         guard let place = listening.place else {
             return Task { .say("I can't read this Finder window.") }
         }
+#if DEBUG
+        onCheckEvent?(.reading(reading(of: transcript)))
+#endif
         let interpretation = takeGuess(for: transcript)
             ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
         let goal = Task { [interrupted] () -> FinderGoal? in
@@ -301,6 +313,14 @@ final class FinderCommandRunner {
         self.guess = nil
         return guess.task
     }
+
+#if DEBUG
+    private func reading(of transcript: String) -> FinderCheckReport.Reading {
+        if FinderPhraseParser.parse(transcript) != nil { return .phrase }
+        guard let guess else { return .model }
+        return guess.words == Self.spoken(transcript) ? .guess : .wrongGuess
+    }
+#endif
 
     private func dropGuess() {
         guessDelay?.cancel()

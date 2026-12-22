@@ -173,6 +173,7 @@ final class CompanionManager: ObservableObject {
     private var finderCheckPlace: FinderWindowState.Place?
     /// Once set, every later check is refused until Lorelei starts again.
     private var finderCheckAbort: String?
+    private var finderVoice: FinderVoiceTrial?
 #endif
     private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
@@ -564,6 +565,12 @@ final class CompanionManager: ObservableObject {
     private func handleShortcutTransition(
         _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition
     ) {
+#if DEBUG
+        if let finderVoice {
+            handleShortcutTransition(tagged, in: finderVoice)
+            return
+        }
+#endif
         let kind: BuddyPushToTalkShortcut.ShortcutKind = tagged.kind
         switch kind {
         case .command:
@@ -862,7 +869,10 @@ final class CompanionManager: ObservableObject {
         finderCheckPlace = place
         finderCheckWatch = Task { [weak self] in
             while !Task.isCancelled, let self, finderCheckAbort == nil {
-                if finderRunner.standing(of: place) == .lost { addToFinderCheck(.lost) }
+                if finderRunner.standing(of: place) == .lost {
+                    addToFinderCheck(.lost)
+                    endFinderCheck("the test window was lost")
+                }
                 try? await Task.sleep(for: .milliseconds(25))
             }
         }
@@ -872,7 +882,99 @@ final class CompanionManager: ObservableObject {
         guard finderCheckAbort == nil else { return }
         finderCheckAbort = reason
         LoreleiDiagLog.log("finder-check: ENDED, \(reason)")
-        if let id = finderRun?.id, finderCheck?.runs.contains(id) == true { dropFinderRun() }
+        if let id = finderRun?.id, finderVoice != nil || finderCheck?.runs.contains(id) == true { dropFinderRun() }
+        if finderVoice != nil { dropSpeech() }
+    }
+
+    // MARK: Finder by voice
+
+    /// From here until Lorelei quits, speech works in this one window only
+    /// and never reaches Codex.
+    @discardableResult
+    func startFinderVoiceTrial(
+        _ request: FinderVoiceTrialRequest,
+        log: @escaping (String) -> Void = { LoreleiDiagLog.log($0) }
+    ) -> Bool {
+        guard let finderRunner, finderVoice == nil, finderCheckAbort == nil, !isAssistantTurnActive,
+              !buddyDictationManager.isDictationInProgress,
+              // Asking would open a dialog over Finder.
+              !buddyDictationManager.needsInitialPermissionPrompt,
+              let place = finderRunner.frontState(atPath: request.folder)?.place,
+              finderCheckPlace == nil || finderCheckPlace == place else {
+            log("finder-voice: refused")
+            return false
+        }
+        let trial = FinderVoiceTrial(place: place, sentences: request.sentences, log: log)
+        finderVoice = trial
+        finderRunner.onlyPlace = place
+        buddyDictationManager.onNoTranscript = { trial.note("no transcript, \($0)") }
+        watchFinderCheck(in: place, with: finderRunner)
+        trial.note("ready")
+        return true
+    }
+
+    private func handleShortcutTransition(
+        _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition, in trial: FinderVoiceTrial
+    ) {
+        // The other shortcut has its text tidied up by Codex.
+        guard tagged.kind == .command, let finderRunner else { return }
+        let keys = globalPushToTalkShortcutMonitor.commandKeyTimes
+        switch tagged.transition {
+        case .pressed:
+            guard finderCheckAbort == nil else { return }
+            guard !isAssistantTurnActive else { return endFinderCheck("Codex is busy") }
+            guard finderRunner.standing(of: trial.place) != .lost else {
+                return endFinderCheck("the test window was lost")
+            }
+            let moment = finderVoiceMoment
+            let isTaken = !buddyDictationManager.isDictationInProgress
+            if isTaken {
+                trial.beginUtterance()
+                finderRunner.onCheckEvent = { trial.note($0) }
+            }
+            trial.note("key down", at: keys.down)
+            trial.note("press \(isTaken ? "taken" : "ignored") while=\(moment)")
+            handleCommandShortcutTransition(.pressed)
+        case .released:
+            guard isCommandPressTaken else { return trial.note("ignored press released") }
+            trial.note("key up", at: keys.up)
+            // Before the microphone is stopped, which takes a while.
+            trial.note("released")
+            handleCommandShortcutTransition(.released)
+            if let sound = buddyDictationManager.voiceMeter.reading {
+                trial.note("voice end noise=\(Int(sound.noiseDecibels))", at: sound.voiceEnd)
+                trial.note("audio end", at: sound.audioEnd)
+            }
+        case .none:
+            break
+        }
+    }
+
+    /// What a press finds going on.
+    private var finderVoiceMoment: String {
+        if buddyDictationManager.isFinalizingTranscript { return "transcribing" }
+        if buddyDictationManager.isDictationInProgress { return "speaking" }
+        guard finderRun != nil else { return "idle" }
+        return finderVoice?.isUnderstood == true ? "changing" : "interpreting"
+    }
+
+    private func noteEndOfVoiceRun(_ id: UUID, utterance: Int?, outcome: FinderOutcome) {
+        guard let finderVoice, finderCheck?.runs.contains(id) != true else { return }
+        let state = finderRunner?.frontState()
+        let place = FinderCheckPlace(state?.place, comparedWith: finderVoice.place)
+        let view = state?.view?.rawValue ?? "-", sort = state?.sort?.rawValue ?? "-"
+        finderVoice.note("ended \(outcome.debugLabel) place=\(place.rawValue) now=\(view),\(sort)", utterance: utterance)
+    }
+
+    private func dropSpeech() {
+        isCommandPressTaken = false
+        pendingKeyboardShortcutStartTask?.cancel()
+        pendingKeyboardShortcutStartTask = nil
+        buddyDictationManager.cancelCurrentDictation()
+        overlayWindowManager.hideOverlay()
+        isOverlayVisible = false
+        cancelTranscribingWatchdog()
+        if !isAssistantTurnActive { runStatus = .idle }
     }
 
     func handleShortcutTransitionForTesting(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
@@ -909,6 +1011,12 @@ final class CompanionManager: ObservableObject {
         // Only a Codex turn the user already saw running at the press takes
         // words spoken over Finder. One that began or ended since does not.
         let isSteering = steeredTurnID != nil && steeredTurnID == activeTurn?.turnID
+#if DEBUG
+        if let finderVoice {
+            finderVoice.note("transcript final=\(isFinal ? "yes" : "no") sentence=\(finderVoice.number(of: transcript))")
+            guard isFinderTurn, !isSteering else { return endFinderCheck("the words were not for Finder") }
+        }
+#endif
         guard isFinderTurn, !isSteering, let finderRunner else {
             handleFinalTranscriptLocally(transcript)
             return
@@ -920,6 +1028,9 @@ final class CompanionManager: ObservableObject {
             cancelTranscribingWatchdog()
             if !isAssistantTurnActive { runStatus = .idle }
             showFinderMessage("I didn't get that. Try again.")
+#if DEBUG
+            finderVoice?.note("no transcript, cut short")
+#endif
             return
         }
         startFinderRun(transcript, with: finderRunner)
@@ -933,8 +1044,14 @@ final class CompanionManager: ObservableObject {
         let id = UUID()
         let start = ContinuousClock.now
         let run = finderRunner.start(transcript)
+#if DEBUG
+        let utterance = finderVoice?.utterance
+#endif
         finderRun = (id, Task { @MainActor in
             let outcome = await run.value
+#if DEBUG
+            noteEndOfVoiceRun(id, utterance: utterance, outcome: outcome)
+#endif
             LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
             // Whatever replaced this run owns the UI now.
             guard finderRun?.id == id else { return }

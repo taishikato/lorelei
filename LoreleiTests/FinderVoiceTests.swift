@@ -59,6 +59,7 @@ private final class ScriptedSpeech: BuddyTranscriptionProvider, BuddyStreamingTr
 
 @MainActor
 struct FinderVoiceTests {
+    private static let folder = "/Users/test/Example"
     private static let both = "Show this folder as a list and sort by size"
     private static let name = "Actually sort by name"
     private let window = FakeFinderWindow(sort: .kind)
@@ -67,6 +68,7 @@ struct FinderVoiceTests {
     private let audio = SilentAudioCapture()
     private let launches = LaunchCounter()
     private let messages = StringRecorder()
+    private let lines = StringRecorder()
     private let manager: CompanionManager
 
     init() throws {
@@ -163,5 +165,174 @@ struct FinderVoiceTests {
         #expect(window.pressed.isEmpty)
         #expect(manager.runStatus == .idle)
         #expect(launches.value == 0)
+    }
+
+    /// Known limit: the press is lost while the last words are written down.
+    /// Its release must not disturb the request that goes on.
+    @Test func aPressWhileTranscribingIsIgnored() async throws {
+        #expect(startTrial())
+        try await press()
+        release()
+        manager.handleShortcutTransitionForTesting(.pressed)
+        speech.finish(Self.both)
+        try await wait("the transcript") { !manager.buddyDictationManager.isDictationInProgress }
+        await manager.waitForFinderTaskForTesting()
+        #expect(manager.runStatus == .idle)
+        release()
+        #expect(manager.runStatus == .idle)
+        #expect(!audio.isRunning)
+        #expect(window.pressed == [.view(.list), .sort(.size)])
+        #expect(events.contains("#1 press ignored while=transcribing"))
+        #expect(events.last == "#1 ignored press released")
+    }
+
+    // MARK: The trial
+
+    private func startTrial(in folder: String = folder) -> Bool {
+        manager.startFinderVoiceTrial(
+            .init(folder: folder, sentences: [Self.both, "Actually, sort by name."]),
+            log: { [lines] in lines.record($0) }
+        )
+    }
+
+    /// Without the times.
+    private var events: [String] {
+        lines.values.map { $0.replacing(try! Regex("^finder-voice: -?[0-9.]+ "), with: "") }
+    }
+
+    @Test func writesDownWhatHappenedButNoWords() async throws {
+        #expect(startTrial())
+        try await say(Self.both)
+        try await say(Self.name)
+        #expect(events.filter { !$0.contains("key") } == [
+            "#0 ready",
+            "#1 press taken while=idle", "#1 released",
+            "#1 transcript final=yes sentence=1", "#1 reading phrase", "#1 understood change",
+            "#1 pressed list", "#1 shown list", "#1 pressed size", "#1 shown size",
+            "#1 ended done place=same now=list,size",
+            "#2 press taken while=idle", "#2 released",
+            "#2 transcript final=yes sentence=2", "#2 reading phrase", "#2 understood change",
+            "#2 pressed name", "#2 shown name",
+            "#2 ended done place=same now=list,name"
+        ])
+        for word in ["folder", "Actually", "Example"] {
+            #expect(!lines.values.contains { $0.contains(word) })
+        }
+    }
+
+    @Test func tellsAMisheardSentence() async throws {
+        #expect(startTrial())
+        interpreter.answers["Actually sword by name"] = .change(FinderAsk(sort: .set(.name)))
+        try await say("Actually sword by name")
+        #expect(events.contains("#1 transcript final=yes sentence=0"))
+        #expect(events.contains("#1 reading model"))
+    }
+
+    @Test func tellsWhetherTheEarlyGuessWasUsed() async throws {
+        #expect(startTrial())
+        for (heard, said, reading) in [
+            ("rows by type", "rows by type", "guess"), ("rows by", "rows by type", "wrongGuess")
+        ] {
+            interpreter.answers[said] = .change(FinderAsk(sort: .set(.kind)))
+            try await press()
+            speech.hearSoFar(heard)
+            try await wait("the guess") { interpreter.asked.last == heard }
+            release()
+            speech.finish(said)
+            try await wait("the transcript") { !manager.buddyDictationManager.isDictationInProgress }
+            await manager.waitForFinderTaskForTesting()
+            #expect(events.last { $0.contains("reading") }?.hasSuffix("reading \(reading)") == true)
+        }
+    }
+
+    @Test func writesDownSpeechThatCameToNothing() async throws {
+        #expect(startTrial())
+        try await press()
+        release()
+        speech.finish("")
+        try await wait("the end") { events.contains("#1 no transcript, nothing heard") }
+    }
+
+    @Test func writesDownSpeechThatWasCutShort() async throws {
+        speech.finalTranscriptFallbackDelaySeconds = 0.02
+        #expect(startTrial())
+        try await press()
+        speech.hearSoFar(Self.both)
+        release()
+        try await wait("the end") { events.contains("#1 no transcript, cut short") }
+        #expect(events.contains("#1 transcript final=no sentence=1"))
+        #expect(window.pressed.isEmpty)
+    }
+
+    /// Nothing said in a trial goes anywhere else, whatever is in front.
+    @Test(arguments: [
+        { $0.isFinderInFront = false }, { $0.move(to: "file:///Users/test/Other/") },
+        { $0.switchWindow(view: .icons, sort: .kind) }
+    ] as [@MainActor @Sendable (FakeFinderWindow) -> Void])
+    func endsAtAPressSomewhereElse(_ leave: @MainActor @Sendable (FakeFinderWindow) -> Void) async throws {
+        #expect(startTrial())
+        leave(window)
+        manager.handleShortcutTransitionForTesting(.pressed)
+        #expect(!audio.isRunning)
+        #expect(manager.finderCheckAbortForTesting != nil)
+
+        window.isFinderInFront = true
+        window.move(to: "file:///Users/test/Example/")
+        manager.handleShortcutTransitionForTesting(.pressed)
+        release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!audio.isRunning)
+        #expect(!speech.isOpen)
+        #expect(window.pressed.isEmpty)
+        #expect(launches.value == 0)
+    }
+
+    @Test func dropsTheWordsWhenTheWindowIsLeftWhileSpeaking() async throws {
+        #expect(startTrial())
+        try await press()
+        window.isFinderInFront = false
+        try await wait("the end of the trial") { manager.finderCheckAbortForTesting != nil }
+        #expect(!audio.isRunning)
+        window.isFinderInFront = true
+        release()
+        speech.finish(Self.both)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(window.pressed.isEmpty)
+        #expect(manager.runStatus == .idle)
+        #expect(launches.value == 0)
+    }
+
+    @Test func refusesATrialInAnotherFolder() {
+        #expect(!startTrial(in: "/Users/test/Other"))
+        #expect(lines.values == ["finder-voice: refused"])
+    }
+
+    @Test func parsesTheTrialURL() throws {
+        let url = try #require(URL(string: "lorelei://finder-voice?folder=/tmp/Example&say=One%20two&say=Three"))
+        #expect(LoreleiDebugURLHandler.finderVoiceTrialRequest(url: url)
+            == FinderVoiceTrialRequest(folder: "/tmp/Example", sentences: ["One two", "Three"]))
+        let other = try #require(URL(string: "lorelei://finder-voice?say=One"))
+        #expect(LoreleiDebugURLHandler.finderVoiceTrialRequest(url: other) == nil)
+    }
+}
+
+struct BuddyVoiceMeterTests {
+    /// 300 ms of tone, then 200 ms of near silence.
+    @Test func findsWhereTheVoiceEnds() throws {
+        let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
+        let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000))
+        buffer.frameLength = 8_000
+        for index in 0..<8_000 {
+            buffer.floatChannelData![0][index] = (index < 4_800 ? 0.5 : 0.001) * sin(Float(index) * 0.3)
+        }
+        let meter = BuddyVoiceMeter()
+        let now = ContinuousClock.now
+        meter.add(buffer, at: now)
+        let reading = try #require(meter.reading)
+        #expect(reading.audioEnd == now)
+        #expect(abs((reading.voiceEnd.duration(to: now) - .milliseconds(200)) / .milliseconds(1)) < 1)
+        #expect(reading.noiseDecibels < -40)
+        meter.reset()
+        #expect(meter.reading == nil)
     }
 }

@@ -31,7 +31,20 @@ nonisolated struct FinderCheckReport: Sendable {
         case change, question, stop, unsupported, failed
     }
 
+    /// How the words were turned into a request.
+    enum Reading: String, Sendable {
+        /// A set phrase, read without the model.
+        case phrase
+        /// The model had begun while the user was still speaking.
+        case guess
+        /// It had, but the words then came out different.
+        case wrongGuess
+        case model
+    }
+
     enum Event: Equatable, Sendable {
+        case guessing
+        case reading(Reading)
         case understood(Understood)
         case pressed(FinderStep)
         /// The window was seen to show it.
@@ -100,7 +113,7 @@ nonisolated struct FinderCheckReport: Sendable {
             + "before=\(unwantedBefore.count) after=\(unwantedAfter.count); " + steps.joined(separator: ", ")
     }
 
-    private static func label(_ event: Event) -> String {
+    static func label(_ event: Event) -> String {
         func name(_ step: FinderStep) -> String {
             switch step {
             case .view(let view): view.rawValue
@@ -108,6 +121,7 @@ nonisolated struct FinderCheckReport: Sendable {
             }
         }
         return switch event {
+        case .reading(let reading): "reading \(reading.rawValue)"
         case .understood(let kind): "understood \(kind.rawValue)"
         case .pressed(let step): "pressed \(name(step))"
         case .shown(let step): "shown \(name(step))"

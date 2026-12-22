@@ -18,6 +18,12 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         Never
     >()
 
+#if DEBUG
+    /// When the keys moved, which is before anything here ran if the main
+    /// thread was busy.
+    private(set) var commandKeyTimes: (down: ContinuousClock.Instant, up: ContinuousClock.Instant) = (.now, .now)
+#endif
+
     private var globalEventTap: CFMachPort?
     private var globalEventTapRunLoopSource: CFRunLoopSource?
     private var releaseWatchdogTimer: Timer?
@@ -130,6 +136,11 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
             wasDictationShortcutPressed: isDictationShortcutPressed
         )
 
+#if DEBUG
+        for tagged in taggedTransitions where tagged.kind == .command {
+            noteCommandKey(tagged.transition, eventTimestamp: event.timestamp)
+        }
+#endif
         for tagged in taggedTransitions {
             let kind: BuddyPushToTalkShortcut.ShortcutKind = tagged.kind
             apply(kind: kind, transition: tagged.transition)
@@ -180,6 +191,17 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         }
     }
 
+#if DEBUG
+    private func noteCommandKey(_ transition: BuddyPushToTalkShortcut.ShortcutTransition, eventTimestamp: UInt64) {
+        // Both count nanoseconds of uptime. An event from the future, or an
+        // old one, means they do not after all.
+        let uptime = DispatchTime.now().uptimeNanoseconds
+        let age = uptime >= eventTimestamp ? uptime - eventTimestamp : .max
+        let time = ContinuousClock.now - (age < 2_000_000_000 ? .nanoseconds(Int64(age)) : .zero)
+        if transition == .pressed { commandKeyTimes.down = time } else { commandKeyTimes.up = time }
+    }
+#endif
+
     private func refreshCombinedPressedState() {
         isShortcutCurrentlyPressed = isCommandShortcutPressed || isDictationShortcutPressed
     }
@@ -220,6 +242,9 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
            ) {
             print("⚠️ Global push-to-talk: synthesizing missed command release (event tap dropped the key-up)")
             LoreleiDiagLog.log("shortcut: synthesizing missed command release")
+#if DEBUG
+            commandKeyTimes.up = .now
+#endif
             isCommandShortcutPressed = false
             taggedShortcutTransitionPublisher.send(
                 BuddyPushToTalkShortcut.TaggedShortcutTransition(kind: .command, transition: .released)

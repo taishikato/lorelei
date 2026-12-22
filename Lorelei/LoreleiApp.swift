@@ -75,6 +75,17 @@ enum LoreleiDebugURLHandler {
         )
     }
 
+    /// Parses `lorelei://finder-voice?folder=PATH`, with one `say=...` for
+    /// each sentence the user is going to say.
+    static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-voice",
+              let folder = components.queryItems?.first(where: { $0.name == "folder" })?.value, !folder.isEmpty
+        else { return nil }
+        let sentences = components.queryItems?.filter { $0.name == "say" }.compactMap(\.value) ?? []
+        return FinderVoiceTrialRequest(folder: folder, sentences: sentences)
+    }
+
     /// Parses `lorelei://finder-trace?folder=PATH`.
     static func finderTraceFolder(url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -207,6 +218,8 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             Task { await AXFinderWindow.traceAndLog(inFolder: folder) }
         } else if let check = LoreleiDebugURLHandler.finderCheckRequest(url: url) {
             companionManager.runFinderCheck(check)
+        } else if let trial = LoreleiDebugURLHandler.finderVoiceTrialRequest(url: url) {
+            companionManager.startFinderVoiceTrial(trial)
         } else if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
             if enabled {
                 wakeWordProbe.start()
