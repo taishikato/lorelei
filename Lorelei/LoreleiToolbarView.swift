@@ -124,6 +124,9 @@ struct LoreleiToolbarView: View {
                                 removal: .scale(scale: 0.02, anchor: .top)
                                     .combined(with: .opacity)
                             ))
+                    } else if expansionState.showsVoiceSession, let session = companionManager.voiceSession {
+                        VoiceSessionTray(session: session)
+                            .transition(.move(edge: .top).combined(with: .opacity))
                     } else if activity.showsTray {
                         // The tray is a button too: tapping the activity
                         // readout opens the panel (owner report: the tray
@@ -146,6 +149,7 @@ struct LoreleiToolbarView: View {
         }
         .animation(.snappy(duration: 0.25), value: expansionState.isExpanded)
         .animation(.snappy(duration: 0.22), value: activity)
+        .animation(.snappy(duration: 0.22), value: expansionState.showsVoiceSession)
         .onChange(of: companionManager.runStatus) { oldStatus, newStatus in
             let wasIdle = IslandActivity.activity(for: oldStatus) == .idlePeek
             let isIdle = IslandActivity.activity(for: newStatus) == .idlePeek
@@ -202,7 +206,7 @@ struct LoreleiToolbarView: View {
     }
 
     private var showsIdleHead: Bool {
-        !expansionState.isExpanded && activity.showsHead
+        !expansionState.isExpanded && !expansionState.showsVoiceSession && activity.showsHead
     }
 
     private func islandBody(width: CGFloat, height: CGFloat) -> some View {

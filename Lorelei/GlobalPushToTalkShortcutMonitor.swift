@@ -24,6 +24,8 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
     private(set) var commandKeyTimes: (down: ContinuousClock.Instant, up: ContinuousClock.Instant) = (.now, .now)
 #endif
 
+    let escapePublisher = PassthroughSubject<Void, Never>()
+
     private var globalEventTap: CFMachPort?
     private var globalEventTapRunLoopSource: CFRunLoopSource?
     private var releaseWatchdogTimer: Timer?
@@ -128,6 +130,9 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         }
 
         let eventKeyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        if eventType == .keyDown, eventKeyCode == 53, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            escapePublisher.send()
+        }
         let taggedTransitions = BuddyPushToTalkShortcut.taggedShortcutTransitions(
             for: eventType,
             keyCode: eventKeyCode,

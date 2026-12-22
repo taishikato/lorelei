@@ -1,0 +1,325 @@
+//
+//  VoiceSession.swift
+//  Lorelei
+//
+//  Talk to Finder without touching the keyboard again. Speech is heard until
+//  the session ends, and every voice first holds whatever is being done.
+//
+
+import AppKit
+import Combine
+import Foundation
+
+@MainActor
+final class VoiceSession: ObservableObject {
+    enum Microphone: Equatable {
+        case off, starting, listening, muted
+    }
+
+    enum Work: Equatable {
+        case none
+        case understanding
+        case changing(FinderStep)
+    }
+
+    /// The microphone and the work are separate: Mute leaves the work alone,
+    /// and Stop leaves the microphone on.
+    @Published private(set) var microphone = Microphone.off
+    @Published private(set) var work = Work.none
+    /// The folder a request would act on. Nil when Finder is not in front.
+    @Published private(set) var target: String?
+    @Published private(set) var message: String?
+
+    var isActive: Bool { microphone != .off }
+    var level: Float { microphone == .listening ? listener.level : 0 }
+
+    private let runner: FinderCommandRunner
+    private let listener: any SpeechListening
+    private let requestAccess: () async -> Bool
+    private let patience: Duration
+    private let messageDuration: Duration
+    private let doneDuration = Duration.milliseconds(1500)
+
+    private var spoken = SpokenRequest()
+    /// Voices whose words have not come yet, oldest first.
+    private var voices: [ContinuousClock.Instant] = []
+    /// What the current request changed so far.
+    private var taken: [FinderStep] = []
+    /// The words of the request that a new voice held.
+    private var lastRequest = ""
+    private var isFinderInFront = false
+    /// Anything started before the last start, stop or end is stale.
+    private var epoch = UUID()
+    private var run = UUID()
+    private var waiting: Task<Void, Never>?
+    private var hiding: Task<Void, Never>?
+    private var watching: Task<Void, Never>?
+    private var endings: [NSObjectProtocol] = []
+#if DEBUG
+    /// Kinds and times, never words.
+    var onEvent: ((String) -> Void)?
+#endif
+
+    init(
+        runner: FinderCommandRunner,
+        listener: any SpeechListening,
+        requestAccess: @escaping () async -> Bool = { true },
+        patience: Duration = .milliseconds(1500),
+        messageDuration: Duration = .seconds(4)
+    ) {
+        self.runner = runner
+        self.listener = listener
+        self.requestAccess = requestAccess
+        self.patience = patience
+        self.messageDuration = messageDuration
+    }
+
+    // MARK: What the user can do
+
+    func toggle() {
+        if isActive { end() } else { start() }
+    }
+
+    func start() {
+        guard !isActive else { return }
+        epoch = UUID()
+        microphone = .starting
+        message = nil
+        refreshTarget()
+        runner.onStep = { [weak self] in
+            self?.work = .changing($0)
+            self?.taken.append($0)
+        }
+        let epoch = epoch
+        Task {
+            guard await requestAccess() else {
+                guard self.epoch == epoch else { return }
+                end()
+                show("Allow the microphone in System Settings to talk to Lorelei.")
+                return
+            }
+            guard self.epoch == epoch else { return }
+            do {
+                try await listener.start(vocabulary: Self.vocabulary) { [weak self] in self?.hear($0, in: epoch) }
+                guard self.epoch == epoch else { return }
+                if microphone == .starting { microphone = .listening }
+            } catch {
+                guard self.epoch == epoch else { return }
+                LoreleiDiagLog.log("voice session: could not start \(type(of: error))")
+                end()
+                show("I can't listen right now. Try again.")
+            }
+        }
+        watching = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1))
+                self?.refreshTarget()
+            }
+        }
+        // Nobody is there to talk to it.
+        for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
+            endings.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+                [weak self] _ in MainActor.assumeIsolated { self?.end() }
+            })
+        }
+    }
+
+    func toggleMute() {
+        switch microphone {
+        case .listening:
+            listener.mute()
+            forgetSpeech()
+            microphone = .muted
+        case .muted:
+            do {
+                try listener.unmute()
+                microphone = .listening
+            } catch {
+                show("I can't listen right now. Try again.")
+            }
+        case .off, .starting:
+            break
+        }
+    }
+
+    /// Ends the work, not the listening.
+    func stopWork() {
+        forgetSpeech()
+        endWork()
+    }
+
+    private func endWork() {
+        spoken.forget()
+        run = UUID()
+        runner.stop()
+        work = .none
+        message = nil
+    }
+
+    func end() {
+        guard isActive else { return }
+        epoch = UUID()
+        listener.stop()
+        stopWork()
+        microphone = .off
+        target = nil
+        watching?.cancel()
+        endings.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        endings = []
+    }
+
+    // MARK: What is heard
+
+    private func hear(_ speech: HeardSpeech, in epoch: UUID) {
+        guard epoch == self.epoch else { return }
+        switch speech {
+        case .voiceBegan(let time):
+            voices.append(time)
+            hold()
+        case .words(let words, let began, let ended):
+            // Forgotten voices are from before a mute or a stop.
+            guard let voice = voices.firstIndex(of: began) else { return }
+            voices.remove(at: voice)
+            take(words, began: began, ended: ended)
+        case .failed:
+            end()
+            show("I stopped hearing you. Start again.")
+        }
+    }
+
+    /// Before knowing what is said: it may be 'stop'.
+    private func hold() {
+        waiting?.cancel()
+        isFinderInFront = runner.beginListening(keepingHeld: true)
+        work = .none
+        refreshTarget()
+        note("held")
+    }
+
+    private func take(_ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant) {
+        guard let words else { return misunderstand("cut short") }
+        let isMoreComing = !voices.isEmpty
+        switch spoken.hear(words, began: began, ended: ended, isMoreComing: isMoreComing) {
+        case .nothing:
+            // Nothing is taken up again by itself. 'Stop' has been heard as
+            // no words at all.
+            if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words") } else { note("ignored") }
+        case .unfinished:
+            note("unfinished")
+            if !isMoreComing { waitForTheRest() }
+        case .stop:
+            note("stop")
+            endWork()
+            // They may already be saying what they want instead.
+            if isMoreComing { hold() }
+        case .endSession:
+            note("end")
+            end()
+        case .request(let text, let isAddressed):
+            carryOut(text, isAddressed: isAddressed)
+        }
+    }
+
+    private func carryOut(_ text: String, isAddressed: Bool) {
+        guard isFinderInFront else {
+            note("no finder")
+            if isAddressed { show("Go to a Finder window first.") }
+            return
+        }
+        hiding?.cancel()
+        message = nil
+        note("request")
+        let earlier = lastRequest
+        lastRequest = text
+        let id = UUID()
+        run = id
+        work = .understanding
+        taken = []
+        let outcome = runner.start(text)
+        Task {
+            let outcome = await outcome.value
+            guard run == id else { return }
+            note("ended \(outcome.debugLabel)")
+            guard outcome != .interrupted else { return }
+            work = .none
+            switch outcome {
+            case .unclear:
+                ask(spoken.askAgain(after: earlier.isEmpty ? text : earlier))
+            case .unsupported, .answer:
+                if isAddressed, let message = outcome.message { show(message) }
+            case .done:
+                // The change itself takes a blink. This says what was
+                // understood, also when the window was like that already.
+                show(taken.isEmpty ? "Already like that" : taken.map(Self.label).joined(separator: ", "), for: doneDuration)
+            default:
+                if let message = outcome.message { show(message) }
+            }
+        }
+    }
+
+    private func waitForTheRest() {
+        waiting = Task {
+            try? await Task.sleep(for: patience)
+            guard !Task.isCancelled else { return }
+            if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding) {
+                runner.keepOnlyHeldView()
+                ask(question)
+            } else if runner.isHolding {
+                misunderstand("no rest")
+            }
+        }
+    }
+
+    /// Something was said over a request and it is not known what.
+    private func misunderstand(_ reason: String) {
+        note("misunderstood, \(reason)")
+        let wasHolding = runner.isHolding
+        spoken.forget()
+        runner.dropHeld()
+        if wasHolding { show(SpokenRequest.Question.again.rawValue) }
+    }
+
+    private func forgetSpeech() {
+        waiting?.cancel()
+        voices = []
+    }
+
+    // MARK: What is shown
+
+    private func ask(_ question: SpokenRequest.Question) {
+        note("asked")
+        show(question.rawValue, for: messageDuration * 2)
+    }
+
+    private func show(_ text: String, for duration: Duration? = nil) {
+        hiding?.cancel()
+        message = text
+        hiding = Task {
+            try? await Task.sleep(for: duration ?? messageDuration)
+            // Someone may be answering it.
+            while !voices.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+            guard !Task.isCancelled else { return }
+            message = nil
+            spoken.dropQuestion()
+            if work == .none, voices.isEmpty { runner.dropHeld() }
+        }
+    }
+
+    private func refreshTarget() {
+        let folder = runner.frontPlace?.folder.flatMap(URL.init(string:))
+        let name = folder.map { $0.lastPathComponent.removingPercentEncoding ?? $0.lastPathComponent }
+        if name != target { target = name }
+    }
+
+    private func note(_ event: @autoclosure () -> String) {
+#if DEBUG
+        onEvent?(event())
+#endif
+    }
+
+    /// The recognizer otherwise hears 'sword by name'.
+    static let vocabulary = [
+        "sort by name", "sort by size", "sort by kind", "sort by date", "as a list", "as icons", "in columns",
+        "gallery view", "stop listening"
+    ]
+}

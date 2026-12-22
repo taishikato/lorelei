@@ -164,6 +164,10 @@ final class CompanionManager: ObservableObject {
     /// The Codex turn that was running at that press, which speech steers.
     private var steeredTurnID: String?
     private var finderRun: (id: UUID, task: Task<Void, Never>)?
+    /// Takes over the shortcut: one press starts it and the next ends it.
+    let voiceSession: VoiceSession?
+    private var escapeCancellable: AnyCancellable?
+    private var lastEscape: ContinuousClock.Instant?
 #if DEBUG
     private var finderCheckInterruption: Task<Void, Never>?
     private var finderCheckReport: Task<FinderCheckReport, Never>?
@@ -309,6 +313,7 @@ final class CompanionManager: ObservableObject {
         audioFeedback: BuddyAudioFeedbacking? = nil,
         desktopActionExecutor: (any DesktopActionExecuting)? = nil,
         finderRunner: FinderCommandRunner? = nil,
+        voiceSession: VoiceSession? = nil,
         presentFinderMessage: ((String) -> Void)? = nil
     ) {
         self.buddyDictationManager = buddyDictationManager ?? BuddyDictationManager()
@@ -361,6 +366,7 @@ final class CompanionManager: ObservableObject {
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
         self.desktopActionExecutorOverride = desktopActionExecutor
         self.finderRunner = finderRunner
+        self.voiceSession = voiceSession
         self.presentFinderMessage = presentFinderMessage
     }
 
@@ -416,6 +422,8 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask = nil
         transcribingWatchdogTask?.cancel()
         transcribingWatchdogTask = nil
+        voiceSession?.end()
+        escapeCancellable?.cancel()
         shortcutTransitionCancellable?.cancel()
         voiceStateCancellable?.cancel()
         audioPowerCancellable?.cancel()
@@ -560,6 +568,21 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] tagged in
                 self?.handleShortcutTransition(tagged)
             }
+        escapeCancellable = globalPushToTalkShortcutMonitor.escapePublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.handleEscape() }
+    }
+
+    /// Twice within a second stops the work. Once belongs to the app in front.
+    func handleEscape() {
+        guard let voiceSession, voiceSession.isActive else { return }
+        let now = ContinuousClock.now
+        if let lastEscape, lastEscape.duration(to: now) < .seconds(1) {
+            self.lastEscape = nil
+            voiceSession.stopWork()
+        } else {
+            lastEscape = now
+        }
     }
 
     private func handleShortcutTransition(
@@ -574,6 +597,10 @@ final class CompanionManager: ObservableObject {
         let kind: BuddyPushToTalkShortcut.ShortcutKind = tagged.kind
         switch kind {
         case .command:
+            if let voiceSession {
+                if tagged.transition == .pressed { voiceSession.toggle() }
+                return
+            }
             handleCommandShortcutTransition(tagged.transition)
         case .dictation:
             sharedSystemDictationController().handleShortcutTransition(tagged.transition)
@@ -732,6 +759,8 @@ final class CompanionManager: ObservableObject {
                 // Keep command-turn UI (.working / .needsApproval) intact.
                 return self.currentResponseTask == nil
                     && self.finderRun == nil
+                    // One of them would take the other's words.
+                    && ![.starting, .listening].contains(self.voiceSession?.microphone)
                     && self.pendingCodexAppServerApproval == nil
             }
         )
@@ -1080,6 +1109,7 @@ final class CompanionManager: ObservableObject {
     func stopCurrentRun() {
         speechOutput.stopSpeaking()
         dropFinderRun()
+        voiceSession?.stopWork()
 
         guard currentResponseTask != nil
             || pendingCodexAppServerApproval != nil

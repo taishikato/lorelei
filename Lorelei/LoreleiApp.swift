@@ -140,12 +140,27 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
-    private let companionManager = CompanionManager(
-        finderRunner: FinderCommandRunner.prototypeIfEnabled()
-    )
+    private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
 #endif
+
+    private static func makeCompanionManager() -> CompanionManager {
+        guard let runner = FinderCommandRunner.prototypeIfEnabled() else { return CompanionManager() }
+        guard !UserDefaults.standard.bool(forKey: "LoreleiFinderHoldToTalk") else {
+            return CompanionManager(finderRunner: runner)
+        }
+        let devices = AudioInputDeviceStore()
+        return CompanionManager(
+            buddyDictationManager: BuddyDictationManager(audioInputDeviceStore: devices),
+            finderRunner: runner,
+            voiceSession: VoiceSession(
+                runner: runner,
+                listener: AppleSpeechListener(capture: BuddyLiveMicrophoneCapture(audioInputDeviceStore: devices)),
+                requestAccess: BuddyLiveMicrophoneCapture.requestAccess
+            )
+        )
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
 #if DEBUG

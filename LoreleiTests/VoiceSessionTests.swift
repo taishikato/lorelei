@@ -1,0 +1,447 @@
+//
+//  VoiceSessionTests.swift
+//  LoreleiTests
+//
+//  A whole conversation with one press of the shortcut, with a scripted
+//  listener in place of the microphone and the recognizer.
+//
+
+import Foundation
+import Testing
+@testable import Lorelei
+
+@MainActor
+private final class ScriptedListener: SpeechListening {
+    struct Broken: Error {}
+    var level: Float = 0
+    var isBroken = false
+    private(set) var isOn = false
+    private(set) var starts = 0
+    private var onHeard: ((HeardSpeech) -> Void)?
+
+    func start(vocabulary: [String], onHeard: @escaping @MainActor (HeardSpeech) -> Void) async throws {
+        if isBroken { throw Broken() }
+        starts += 1
+        isOn = true
+        self.onHeard = onHeard
+    }
+
+    func mute() { isOn = false }
+    func unmute() throws { isOn = true }
+    func stop() { isOn = false }
+
+    func begin() -> ContinuousClock.Instant {
+        let voice = ContinuousClock.now
+        onHeard?(.voiceBegan(voice))
+        return voice
+    }
+
+    func finish(_ voice: ContinuousClock.Instant, _ words: String?) {
+        onHeard?(.words(words, began: voice, ended: .now))
+    }
+
+    func fail() { onHeard?(.failed) }
+}
+
+@MainActor
+struct VoiceSessionTests {
+    private let window = FakeFinderWindow(sort: .kind)
+    private let interpreter = FakeFinderInterpreter()
+    private let listener = ScriptedListener()
+    private let session: VoiceSession
+
+    init() {
+        window.move(to: "file:///Users/test/Quarterly%20Reports/")
+        session = VoiceSession(
+            runner: makeFinderRunner(window, interpreter),
+            listener: listener,
+            patience: .milliseconds(30),
+            messageDuration: .seconds(30)
+        )
+    }
+
+    private func wait(_ what: Comment, until condition: () -> Bool) async throws {
+        for _ in 0..<500 {
+            if condition() { return }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        Issue.record("timed out waiting for: \(what)")
+    }
+
+    private func start() async throws {
+        session.start()
+        try await wait("listening") { session.microphone == .listening }
+    }
+
+    private func say(_ words: String?) { listener.finish(listener.begin(), words) }
+
+    private func settle() async throws { try await wait("the work") { session.work == .none } }
+
+    @Test func keepsListeningAfterOnePress() async throws {
+        try await start()
+        say("Show this folder as a list and sort by size")
+        try await settle()
+        #expect(window.pressed == [.view(.list), .sort(.size)])
+        say("Actually, sort by name")
+        try await settle()
+        #expect(window.pressed == [.view(.list), .sort(.size), .sort(.name)])
+        #expect(listener.starts == 1 && listener.isOn)
+    }
+
+    @Test func aPauseAfterActuallyIsNotTheEnd() async throws {
+        try await start()
+        say("Actually")
+        say("sort by name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+        #expect(interpreter.asked == ["Actually, sort by name"])
+    }
+
+    /// Nothing may be sent once someone speaks, long before the words come.
+    @Test func aVoiceHoldsTheRestBeforeItsWordsAreKnown() async throws {
+        try await start()
+        var voice: ContinuousClock.Instant?
+        window.afterPress = { [listener] _ in if voice == nil { voice = listener.begin() } }
+        say("Show this folder as a list and sort by size")
+        try await wait("the first step") { voice != nil }
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(window.pressed == [.view(.list)])
+
+        listener.finish(try #require(voice), "sort by name")
+        try await settle()
+        #expect(window.pressed == [.view(.list), .sort(.name)])
+    }
+
+    /// 'Stop' has been heard as nothing at all, so silence is no permission
+    /// to go on.
+    @Test(arguments: ["", "thought my aim", nil]) func neverResumesWhatWasHeld(_ words: String?) async throws {
+        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        let gate = SleepGate()
+        interpreter.slow["list these files somehow"] = gate
+        try await start()
+        say("list these files somehow")
+        say(words)
+        await gate.release()
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(window.pressed.isEmpty)
+        #expect(session.message == "Say that again?")
+        #expect(session.microphone == .listening)
+    }
+
+    @Test func asksForTheMissingWordAndTakesItAlone() async throws {
+        try await start()
+        say("Sort this folder by")
+        try await wait("the question") { session.message == "Sort by what?" }
+        #expect(window.pressed.isEmpty)
+        say("Name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    @Test func aBareWordMeansNothingWithoutTheQuestion() async throws {
+        try await start()
+        say("Name")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(interpreter.asked.isEmpty)
+    }
+
+    @Test func roomTalkReachesNothing() async throws {
+        try await start()
+        for words in [
+            "Wrong size, figures.", "Put the framed photo on the top shelf instead.",
+            "That third column on the whiteboard is hard to read.", "Wait, did I turn the stove off?"
+        ] { say(words) }
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(interpreter.asked.isEmpty)
+        #expect(session.message == nil)
+    }
+
+    @Test func stopEndsTheWorkAndKeepsListening() async throws {
+        let gate = SleepGate()
+        interpreter.slow["list these files somehow"] = gate
+        try await start()
+        say("list these files somehow")
+        #expect(session.work == .understanding)
+        say("Stop.")
+        #expect(session.work == .none)
+        await gate.release()
+        say("sort by size")
+        try await settle()
+        #expect(window.pressed == [.sort(.size)])
+        #expect(session.microphone == .listening)
+    }
+
+    /// The Stop button, in the middle of a sentence.
+    @Test func whatWasBeingSaidWhenStoppedDoesNotCount() async throws {
+        try await start()
+        let voice = listener.begin()
+        session.stopWork()
+        let next = listener.begin()
+        listener.finish(voice, "sort by size")
+        listener.finish(next, "sort by name")
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    @Test func muteLeavesTheWorkAlone() async throws {
+        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        let gate = SleepGate()
+        interpreter.slow["list these files somehow"] = gate
+        try await start()
+        say("list these files somehow")
+        session.toggleMute()
+        #expect(session.microphone == .muted && !listener.isOn)
+        #expect(session.work == .understanding)
+        await gate.release()
+        try await settle()
+        #expect(window.pressed == [.view(.list)])
+        session.toggleMute()
+        #expect(session.microphone == .listening && listener.isOn)
+    }
+
+    @Test(arguments: [true, false]) func endingTurnsEverythingOff(_ isSpoken: Bool) async throws {
+        interpreter.answers["list these files somehow"] = .change(FinderAsk(FinderGoal(view: .list)))
+        let gate = SleepGate()
+        interpreter.slow["list these files somehow"] = gate
+        try await start()
+        say("list these files somehow")
+        if isSpoken { say("Stop listening") } else { session.toggle() }
+        #expect(session.microphone == .off && !listener.isOn)
+        await gate.release()
+        say("sort by size")
+        try await Task.sleep(for: .milliseconds(60))
+        #expect(window.pressed.isEmpty)
+    }
+
+    @Test func doesNothingWhenFinderIsNotInFront() async throws {
+        window.isFinderInFront = false
+        try await start()
+        #expect(session.target == nil)
+        say("What a day")
+        #expect(session.message == nil)
+        say("Sort this folder by name")
+        #expect(session.message == "Go to a Finder window first.")
+        #expect(window.pressed.isEmpty && interpreter.asked.isEmpty)
+    }
+
+    @Test func namesTheFolderItWouldChange() async throws {
+        try await start()
+        #expect(session.place == "Quarterly Reports")
+        #expect(session.title == "Listening")
+    }
+
+    @Test func saysWhyItIsNotListening() async throws {
+        listener.isBroken = true
+        session.start()
+        try await wait("the reason") { session.message != nil }
+        #expect(session.microphone == .off)
+
+        listener.isBroken = false
+        try await start()
+        listener.fail()
+        #expect(session.microphone == .off)
+        #expect(session.message == "I stopped hearing you. Start again.")
+    }
+}
+
+/// The session behind the real shortcut handling.
+@MainActor
+struct VoiceSessionShortcutTests {
+    private let window = FakeFinderWindow(sort: .kind)
+    private let interpreter = FakeFinderInterpreter()
+    private let listener = ScriptedListener()
+    private let launches = LaunchCounter()
+    private let session: VoiceSession
+    private let manager: CompanionManager
+
+    init() throws {
+        let suite = "VoiceSession-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defaults.removePersistentDomain(forName: suite)
+        let runner = makeFinderRunner(window, interpreter)
+        session = VoiceSession(runner: runner, listener: listener)
+        manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            codexAppServerTransportFactory: { [launches] in
+                launches.increment()
+                return BlockingCodexAppServerTransport(lines: [])
+            },
+            computerUseInstallationOverride: .some(nil),
+            overlayWindowManager: OverlayWindowManagerRecorder(),
+            audioFeedback: BuddyAudioFeedbackRecorder(),
+            finderRunner: runner,
+            voiceSession: session
+        )
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func press() {
+        manager.handleShortcutTransitionForTesting(.pressed)
+        manager.handleShortcutTransitionForTesting(.released)
+    }
+
+    private func start() async throws {
+        press()
+        for _ in 0..<500 where session.microphone != .listening { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(session.microphone == .listening)
+    }
+
+    private func say(_ words: String) { listener.finish(listener.begin(), words) }
+
+    @Test func onePressStartsAndTheNextEnds() async throws {
+        #expect(!listener.isOn && listener.starts == 0)
+        try await start()
+        press()
+        #expect(session.microphone == .off && !listener.isOn)
+        #expect(launches.value == 0)
+    }
+
+    @Test func escapeTwiceStopsTheWorkOnly() async throws {
+        interpreter.slow["list these files somehow"] = SleepGate()
+        try await start()
+        say("list these files somehow")
+        manager.handleEscape()
+        #expect(session.work == .understanding)
+        manager.handleEscape()
+        #expect(session.work == .none)
+        #expect(session.microphone == .listening)
+    }
+
+    /// Whatever Finder cannot do stays on this Mac.
+    @Test func nothingIsHandedToCodex() async throws {
+        try await start()
+        interpreter.answers["Open the finder folder with my taxes and email it"] = .unsupported
+        say("What is the weather like?")
+        say("Open the finder folder with my taxes and email it")
+        for _ in 0..<500 where session.work != .none { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(interpreter.asked.count == 1)
+        #expect(launches.value == 0)
+    }
+}
+
+struct SpokenRequestTests {
+    private let start = ContinuousClock.now
+
+    /// Parts of speech with these pauses, in milliseconds, before them.
+    private func hear(_ parts: [(pause: Int, words: String)]) -> [SpokenRequest.Meaning] {
+        var spoken = SpokenRequest()
+        var time = start
+        return parts.map { part in
+            let began = time + .milliseconds(part.pause)
+            time = began + .seconds(1)
+            return spoken.hear(part.words, began: began, ended: time)
+        }
+    }
+
+    /// Alone, 'by size' would do what was just ruled out.
+    @Test func aNegationReachesOverAPause() {
+        #expect(hear([(0, "Don't sort these files"), (400, "by size")]).last
+            == .request("Don't sort these files by size", isAddressed: true))
+    }
+
+    @Test func laterItIsARequestOfItsOwn() {
+        #expect(hear([(0, "Don't sort these files"), (4000, "by size")]).last
+            == .request("by size", isAddressed: false))
+    }
+
+    @Test func whatFollowsARequestAtOnceBelongsToIt() {
+        #expect(hear([(0, "Sort by name"), (400, "and open the first one")]).last
+            == .request("and open the first one", isAddressed: true))
+        #expect(hear([(0, "Sort by name"), (4000, "and open the first one")]).last == .nothing)
+    }
+
+    @Test(arguments: ["sort by", "Actually,", "Show this as", "No, wait", "Can you", "ordered by file"])
+    func waitsForTheRest(_ words: String) {
+        #expect(hear([(0, words)]) == [.unfinished])
+    }
+
+    @Test(arguments: ["Sort by name, please.", "Show columns instead.", "Newest first"])
+    func doesNotWaitWhenItIsWhole(_ words: String) {
+        guard case .request? = hear([(0, words)]).first else {
+            Issue.record("'\(words)' is a request")
+            return
+        }
+    }
+
+    @Test func stopAndStopListeningDiffer() {
+        #expect(hear([(0, "Stop.")]) == [.stop])
+        #expect(hear([(0, "Never mind")]) == [.stop])
+        #expect(hear([(0, "Stop listening.")]) == [.endSession])
+        #expect(hear([(0, "Hey, stop clicking your pen")]) == [.nothing])
+    }
+}
+
+struct VoiceActivityDetectorTests {
+    private func events(_ levels: [(level: Float, slices: Int)]) -> [(VoiceActivityDetector.Event, slice: Int)] {
+        var detector = VoiceActivityDetector()
+        return levels.flatMap { Array(repeating: $0.level, count: $0.slices) }.enumerated()
+            .compactMap { index, level in detector.hear(level).map { ($0, index + 1) } }
+    }
+
+    @Test func noticesAVoiceIn60msAndAPauseIn200ms() {
+        let events = events([(0.0005, 50), (0.05, 25), (0.0005, 50)])
+        #expect(events.map(\.0) == [.began, .paused])
+        #expect(events.map(\.slice) == [53, 85])
+    }
+
+    @Test func ignoresAClickAndTheGapInsideAWord() {
+        #expect(events([(0.0005, 50), (0.2, 2), (0.0005, 50)]).isEmpty)
+        #expect(events([(0.0005, 50), (0.05, 10), (0.0005, 6), (0.05, 10)]).map(\.0) == [.began])
+    }
+
+    /// A fan is not a voice for long, and a voice still stands out from it.
+    @Test func getsUsedToNoise() {
+        #expect(events([(0.0005, 50), (0.008, 1000), (0.06, 25), (0.008, 50)]).map(\.0)
+            == [.began, .paused, .began, .paused])
+    }
+}
+
+struct SpeechPartsTests {
+    private let now = ContinuousClock.now
+
+    private func words(_ heard: [HeardSpeech]) -> [String?] {
+        heard.map { if case .words(let words, _, _) = $0 { words } else { "?" } }
+    }
+
+    /// The recognizer works in steps of 960 samples, so it reports an end of
+    /// 87040 for speech that ended at 86720.
+    @Test func wordsStayWithTheirSpeechWhenTheirEndIsRoundedUp() {
+        var parts = SpeechParts()
+        parts.pause(at: 86_720, began: now, ended: now)
+        parts.add("in a list", start: 52_640)
+        #expect(words(parts.finish(through: 87_040)) == ["in a list"])
+        parts.add("by file type", start: 87_040)
+        parts.pause(at: 111_040, began: now, ended: now)
+        #expect(words(parts.finish(through: 111_360)) == ["by file type"])
+    }
+
+    @Test func joinsWordsThatCameBeforeThePause() {
+        var parts = SpeechParts()
+        parts.add("sort by", start: 100)
+        parts.pause(at: 1_000, began: now, ended: now)
+        parts.add("name", start: 600)
+        #expect(words(parts.finish(through: 1_000)) == ["sort by name"])
+    }
+
+    @Test func unfinishedWordsAreNotPassedOff() {
+        var parts = SpeechParts()
+        parts.add("sort by", start: 100)
+        parts.pause(at: 1_000, began: now, ended: now)
+        #expect(words(parts.finish(through: 500)).isEmpty)
+        #expect(words(parts.giveUp(at: 1_000)) == [nil])
+        #expect(words(parts.finish(through: 1_000)).isEmpty)
+    }
+
+    @Test func droppedSpeechNeverComesBack() {
+        var parts = SpeechParts()
+        parts.drop(through: 1_000)
+        parts.add("sort by size", start: 100)
+        parts.pause(at: 2_000, began: now, ended: now)
+        parts.add("sort by name", start: 1_040)
+        #expect(words(parts.finish(through: 2_000)) == ["sort by name"])
+    }
+}
