@@ -205,12 +205,6 @@ final class FinderCommandRunner {
         interrupted = nil
     }
 
-    /// The sentence goes on and will be read as a whole. Reading its first
-    /// half to the end would only make that wait. What was read stays.
-    func stopReadingHeld() {
-        interrupted?.interpretation.cancel()
-    }
-
     func keepOnlyHeldView() {
         guard let held = interrupted else { return }
         interrupted?.goal = Task { await held.goal.value.map { FinderGoal(view: $0.view) } }

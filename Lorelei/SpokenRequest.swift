@@ -38,11 +38,6 @@ nonisolated struct SpokenRequest: Sendable {
     mutating func hear(
         _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false
     ) -> Meaning {
-        // 'Stop', and after a short pause what they want instead.
-        let words = words.replacingOccurrences(
-            of: "^(stop|cancel that|never ?mind|forget it)[.,!]? +(?=(show|sort|make|put|switch|use|as)\\b)", with: "",
-            options: [.regularExpression, .caseInsensitive]
-        )
         let spoken = Self.plain(words)
         guard !spoken.isEmpty else { return .nothing }
         if Self.endings.contains(spoken) {
@@ -81,12 +76,6 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
         last = (text, ended)
         return .request(text, isAddressed: goesOn || Self.isAddressed(sentence))
-    }
-
-    /// The next words repeat what was heard so far, before a short pause.
-    mutating func hearAgain() {
-        unfinished = ""
-        last = nil
     }
 
     /// The rest of the sentence did not come. What to ask, if it matters.
@@ -130,7 +119,7 @@ nonisolated struct SpokenRequest: Sendable {
     private static let openEnds = [
         "actually", "wait", "no", "hold on", "sorry", "i mean", "um", "uh", "and", "then", "or", "but", "by", "as",
         "in", "into", "to", "with", "the", "a", "an", "my", "of", "don't", "do not", "not", "without", "you know",
-        "by date", "by file"
+        "by date", "by file", "how", "what", "which", "when", "their", "its", "each", "every"
     ].joined(separator: "|")
     /// Nothing yet on their own, but a fine end to a sentence.
     private static let openings: Set<String> = [

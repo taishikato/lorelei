@@ -6,6 +6,7 @@
 //  listener in place of the microphone and the recognizer.
 //
 
+import AppKit
 import Foundation
 import Testing
 @testable import Lorelei
@@ -30,14 +31,14 @@ private final class ScriptedListener: SpeechListening {
     func unmute() throws { isOn = true }
     func stop() { isOn = false }
 
-    func begin(goesOn: Bool = false) -> ContinuousClock.Instant {
+    func begin() -> ContinuousClock.Instant {
         let voice = ContinuousClock.now
-        onHeard?(.voiceBegan(voice, goesOn: goesOn))
+        onHeard?(.voiceBegan(voice))
         return voice
     }
 
-    func finish(_ voice: ContinuousClock.Instant, _ words: String?, isWhole: Bool = false) {
-        onHeard?(.words(words, began: voice, ended: .now, isWhole: isWhole))
+    func finish(_ voice: ContinuousClock.Instant, _ words: String?) {
+        onHeard?(.words(words, began: voice, ended: .now))
     }
 
     func fail() { onHeard?(.failed) }
@@ -48,6 +49,7 @@ struct VoiceSessionTests {
     private let window = FakeFinderWindow(sort: .kind)
     private let interpreter = FakeFinderInterpreter()
     private let listener = ScriptedListener()
+    private let workspace = NotificationCenter()
     private let session: VoiceSession
 
     init() {
@@ -55,6 +57,7 @@ struct VoiceSessionTests {
         session = VoiceSession(
             runner: makeFinderRunner(window, interpreter),
             listener: listener,
+            workspace: workspace,
             patience: .milliseconds(30),
             messageDuration: .seconds(30)
         )
@@ -95,24 +98,6 @@ struct VoiceSessionTests {
         try await settle()
         #expect(window.pressed == [.sort(.name)])
         #expect(interpreter.asked == ["Actually, sort by name"])
-    }
-
-    /// The whole sentence replaces its first half instead of adding to it.
-    @Test func aSentenceHeardAgainIsNotSaidTwice() async throws {
-        try await start()
-        say("Sort these files by")
-        listener.finish(listener.begin(goesOn: true), "Sort these files by name", isWhole: true)
-        try await settle()
-        #expect(interpreter.asked == ["Sort these files by name"])
-        #expect(window.pressed == [.sort(.name)])
-    }
-
-    @Test func stopAndThenSomethingElse() async throws {
-        try await start()
-        say("Stop.")
-        listener.finish(listener.begin(goesOn: true), "Stop. Sort by name.", isWhole: true)
-        try await settle()
-        #expect(window.pressed == [.sort(.name)])
     }
 
     /// Nothing may be sent once someone speaks, long before the words come.
@@ -231,6 +216,15 @@ struct VoiceSessionTests {
         say("sort by size")
         try await Task.sleep(for: .milliseconds(60))
         #expect(window.pressed.isEmpty)
+    }
+
+    /// A locked or sleeping Mac must not go on listening to the room.
+    @Test(arguments: [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification])
+    func endsWhenNobodyIsThere(_ name: Notification.Name) async throws {
+        try await start()
+        workspace.post(name: name, object: nil)
+        try await wait("the end") { session.microphone == .off }
+        #expect(!listener.isOn)
     }
 
     @Test func doesNothingWhenFinderIsNotInFront() async throws {
@@ -424,7 +418,11 @@ struct SpeechPartsTests {
     private let now = ContinuousClock.now
 
     private func words(_ heard: [HeardSpeech]) -> [String?] {
-        heard.map { if case .words(let words, _, _, _) = $0 { words } else { "?" } }
+        heard.map { if case .words(let words, _, _) = $0 { words } else { "?" } }
+    }
+
+    private func word(_ text: String, _ start: Int64, _ end: Int64) -> SpeechParts.Word {
+        SpeechParts.Word(text: text, start: start, end: end)
     }
 
     /// The recognizer works in steps of 960 samples, so it reports an end of
@@ -432,24 +430,38 @@ struct SpeechPartsTests {
     @Test func wordsStayWithTheirSpeechWhenTheirEndIsRoundedUp() {
         var parts = SpeechParts()
         parts.pause(at: 86_720, began: now, ended: now)
-        parts.add("in a list", start: 52_640)
+        parts.add(word("in a list", 52_640, 87_040))
         #expect(words(parts.finish(through: 87_040)) == ["in a list"])
-        parts.add("by file type", start: 87_040)
+        parts.add(word(" by file type", 87_040, 111_360))
         parts.pause(at: 111_040, began: now, ended: now)
         #expect(words(parts.finish(through: 111_360)) == ["by file type"])
     }
 
     @Test func joinsWordsThatCameBeforeThePause() {
         var parts = SpeechParts()
-        parts.add("sort by", start: 100)
+        parts.add(word("sort by", 100, 500))
         parts.pause(at: 1_000, began: now, ended: now)
-        parts.add("name", start: 600)
+        parts.add(word(" name", 600, 900))
         #expect(words(parts.finish(through: 1_000)) == ["sort by name"])
+    }
+
+    /// The first half is played again only to be heard better.
+    @Test func whatWasPlayedAgainIsNotSaidAgain() {
+        var parts = SpeechParts()
+        parts.pause(at: 5_000, newFrom: 3_000, began: now, ended: now)
+        parts.add(word("in a list", 1_000, 2_800))
+        parts.add(word(" by", 2_800, 3_600))
+        parts.add(word(" type", 3_600, 4_800))
+        #expect(words(parts.finish(through: 5_000)) == ["by type"])
+
+        parts.pause(at: 9_000, newFrom: 8_000, began: now, ended: now)
+        parts.add(word("sort by size", 5_000, 7_500))
+        #expect(words(parts.finish(through: 9_000)) == [""])
     }
 
     @Test func unfinishedWordsAreNotPassedOff() {
         var parts = SpeechParts()
-        parts.add("sort by", start: 100)
+        parts.add(word("sort by", 100, 500))
         parts.pause(at: 1_000, began: now, ended: now)
         #expect(words(parts.finish(through: 500)).isEmpty)
         #expect(words(parts.giveUp(at: 1_000)) == [nil])
@@ -459,9 +471,9 @@ struct SpeechPartsTests {
     @Test func droppedSpeechNeverComesBack() {
         var parts = SpeechParts()
         parts.drop(through: 1_000)
-        parts.add("sort by size", start: 100)
+        parts.add(word("sort by size", 100, 900))
         parts.pause(at: 2_000, began: now, ended: now)
-        parts.add("sort by name", start: 1_040)
+        parts.add(word("sort by name", 1_040, 1_900))
         #expect(words(parts.finish(through: 2_000)) == ["sort by name"])
     }
 }

@@ -36,6 +36,7 @@ final class VoiceSession: ObservableObject {
     private let runner: FinderCommandRunner
     private let listener: any SpeechListening
     private let requestAccess: () async -> Bool
+    private let workspace: NotificationCenter
     private let patience: Duration
     private let messageDuration: Duration
     private let doneDuration = Duration.milliseconds(1500)
@@ -64,12 +65,14 @@ final class VoiceSession: ObservableObject {
         runner: FinderCommandRunner,
         listener: any SpeechListening,
         requestAccess: @escaping () async -> Bool = { true },
+        workspace: NotificationCenter = NSWorkspace.shared.notificationCenter,
         patience: Duration = .milliseconds(1500),
         messageDuration: Duration = .seconds(4)
     ) {
         self.runner = runner
         self.listener = listener
         self.requestAccess = requestAccess
+        self.workspace = workspace
         self.patience = patience
         self.messageDuration = messageDuration
     }
@@ -118,7 +121,7 @@ final class VoiceSession: ObservableObject {
         }
         // Nobody is there to talk to it.
         for name in [NSWorkspace.willSleepNotification, NSWorkspace.sessionDidResignActiveNotification] {
-            endings.append(NSWorkspace.shared.notificationCenter.addObserver(forName: name, object: nil, queue: .main) {
+            endings.append(workspace.addObserver(forName: name, object: nil, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.end() }
             })
         }
@@ -164,7 +167,7 @@ final class VoiceSession: ObservableObject {
         microphone = .off
         target = nil
         watching?.cancel()
-        endings.forEach(NSWorkspace.shared.notificationCenter.removeObserver)
+        endings.forEach(workspace.removeObserver)
         endings = []
     }
 
@@ -173,15 +176,14 @@ final class VoiceSession: ObservableObject {
     private func hear(_ speech: HeardSpeech, in epoch: UUID) {
         guard epoch == self.epoch else { return }
         switch speech {
-        case .voiceBegan(let time, let goesOn):
+        case .voiceBegan(let time):
             voices.append(time)
             hold()
-            if goesOn { runner.stopReadingHeld() }
-        case .words(let words, let began, let ended, let isWhole):
+        case .words(let words, let began, let ended):
             // Forgotten voices are from before a mute or a stop.
             guard let voice = voices.firstIndex(of: began) else { return }
             voices.remove(at: voice)
-            take(words, began: began, ended: ended, isWhole: isWhole)
+            take(words, began: began, ended: ended)
         case .failed:
             end()
             show("I stopped hearing you. Start again.")
@@ -197,12 +199,9 @@ final class VoiceSession: ObservableObject {
         note("held")
     }
 
-    private func take(
-        _ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isWhole: Bool
-    ) {
+    private func take(_ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant) {
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
-        if isWhole { spoken.hearAgain() }
         switch spoken.hear(words, began: began, ended: ended, isMoreComing: isMoreComing) {
         case .nothing:
             // Nothing is taken up again by itself. 'Stop' has been heard as
