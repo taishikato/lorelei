@@ -78,10 +78,13 @@ struct FinderEvidenceTests {
         ("Change the sort to date created.", FinderGoal(sort: .dateModified)),
         ("Put them in order by date.", FinderGoal(sort: .dateAdded)),
         ("Sort by name instead of size.", FinderGoal(sort: .size)),
+        ("Sort everything here by how many times I've opened it.", FinderGoal(sort: .dateLastOpened)),
+        ("Sort by most used.", FinderGoal(sort: .dateLastOpened)),
         // Only half of it.
         ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified)),
         ("Show this as a list, ordered by popularity.", FinderGoal(view: .list)),
         ("Show this as a list by popularity.", FinderGoal(view: .list)),
+        ("Keep the list and order by popularity.", FinderGoal(view: .list, sort: .name)),
         // Something else as well.
         ("Sort by name and show the path bar.", FinderGoal(sort: .name)),
         ("Sort by name and open the first one.", FinderGoal(sort: .name)),
@@ -94,7 +97,12 @@ struct FinderEvidenceTests {
         ("Sort by size in reverse.", FinderGoal(sort: .size)),
         ("Sort by size, descending.", FinderGoal(sort: .size)),
         ("Sort by size from small to large.", FinderGoal(sort: .size)),
-        ("Sort by size, larger items first.", FinderGoal(sort: .size))
+        ("Sort by size, larger items first.", FinderGoal(sort: .size)),
+        // Another part of the window.
+        ("Show the sidebar in list view.", FinderGoal(view: .list)),
+        // Taken back, then something Lorelei cannot name.
+        ("Sort by name, forget that, sort by popularity.", FinderGoal(sort: .name)),
+        ("Undo that and sort by name.", FinderGoal(sort: .name))
     ])
     func refuses(_ transcript: String, _ claimed: FinderGoal) {
         #expect(FinderEvidence.request(claimed, from: transcript) == .unsupported)
@@ -107,7 +115,9 @@ struct FinderEvidenceTests {
         ("Show icons, no icons please.", FinderGoal(view: .icons)),
         ("I'd rather not sort by date modified.", FinderGoal(sort: .dateModified)),
         ("Don't sort by size.", FinderGoal(sort: .size)),
-        ("Keep it in list view.", FinderGoal(view: .list))
+        ("Keep it in list view.", FinderGoal(view: .list)),
+        ("Sort by size, never mind.", FinderGoal(sort: .size)),
+        ("Show icons and sort by name, no, forget all of that.", FinderGoal(view: .icons, sort: .name))
     ])
     func takingItBackIsNotAChange(_ transcript: String, _ claimed: FinderGoal) {
         #expect(FinderEvidence.request(claimed, from: transcript) == .stop)
@@ -127,6 +137,7 @@ struct FinderEvidenceTests {
         ("Sort the columns by size.", FinderGoal(view: .columns, sort: .size), change(.unmentioned, .set(.size))),
         ("Go ahead and put the biggest files in order.", FinderGoal(sort: .size), change(.unmentioned, .set(.size))),
         ("Sort by name instead of size.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        ("Sort by most recently opened.", FinderGoal(sort: .dateLastOpened), change(.unmentioned, .set(.dateLastOpened))),
         ("Why don't you sort by size?", FinderGoal(sort: .size), change(.unmentioned, .set(.size))),
         ("Don't use icons, use a list.", FinderGoal(view: .list), change(.set(.list))),
         ("Use a list, not icons.", FinderGoal(view: .list), change(.set(.list))),
@@ -150,11 +161,54 @@ struct FinderEvidenceTests {
         ("Forget the list view, just sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
         ("Keep the list view but sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
         ("Actually, icons, but keep the sort.", FinderGoal(view: .icons), change(.set(.icons))),
+        // The model makes up a sort here.
+        ("Actually, icons, but keep the sort.", FinderGoal(view: .icons, sort: .name), change(.set(.icons))),
+        ("Actually, just switch to gallery view without sorting.",
+         FinderGoal(view: .gallery), change(.set(.gallery), .calledOff)),
         ("Show the file names as icons.", FinderGoal(view: .icons), change(.set(.icons))),
         ("Icons, no sorting.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
         ("Just show icons, not by size.", FinderGoal(view: .icons), change(.set(.icons), .calledOff))
     ])
     func tellsCalledOffFromUnmentioned(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == request)
+    }
+
+    /// Taking the whole request back leaves nothing of it to carry over,
+    /// except what the same words ask to keep.
+    @Test(arguments: [
+        ("Forget all of that, show icons instead.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Forget all that, sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
+        ("Never mind, just show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Cancel that whole thing and just use gallery view.", FinderGoal(view: .gallery), change(.set(.gallery), .calledOff)),
+        ("Wait, scratch that. Sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
+        ("Forget what I said, show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Actually forget it just sort by name", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
+        ("Forget I said anything, I want icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Leave everything alone, just sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
+        ("Start over, show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Stop. Just show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Don't do that, show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
+        ("Forget all that, show icons but keep the sort.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Forget all that, sort by name but keep the view.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        // The model may still report what was taken back.
+        ("Show icons and sort by name, forget all that, just a list.",
+         FinderGoal(view: .list, sort: .name), change(.set(.list), .calledOff))
+    ])
+    func takingAllOfItBackKeepsNothing(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
+        #expect(FinderEvidence.request(claimed, from: transcript) == request)
+    }
+
+    /// 'That' right after a wish means the wish, not the request before it.
+    @Test(arguments: [
+        ("Sort by size, scratch that, by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        ("Gallery, never mind, icons.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Show icons and sort by name. Scratch that, show columns.",
+         FinderGoal(view: .columns), change(.set(.columns), .calledOff)),
+        ("Make it icons instead.", FinderGoal(view: .icons), change(.set(.icons))),
+        ("Wait, no, sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
+        ("Don't cancel that, show icons too.", FinderGoal(view: .icons), change(.set(.icons)))
+    ])
+    func takingPartOfItBackKeepsTheRest(_ transcript: String, _ claimed: FinderGoal, _ request: FinderRequest) {
         #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 

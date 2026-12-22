@@ -203,15 +203,28 @@ nonisolated enum FinderEvidence {
     private static let anyView = "view|" + views.values.joined(separator: "|")
     private static let sorting = "sort|order|arrang|organi"
     private static let anySort = sorting + "|size|name|kind|type|date|tag"
-    private static let callingOff = "never mind|nevermind|forget|dont|do not|not|stop|skip|cancel|drop|leave"
+    private static let callingOff = "never mind|nevermind|forget|dont|do not|not|stop|skip|cancel|drop|leave|without"
     /// Finder's own direction is all Lorelei can give.
     private static let direction = [
         "reverse", "backwards", "ascending", "descending", "z to a", "on top", "at the top",
         "smallest", "oldest", "newest", "latest",
         "(small|larg|big|heav|old|new|recent|earl)\\w* (\\w+ )?(first|last|to)\\b"
     ].joined(separator: "|")
+    /// Finder has no order by count. 'Opened' alone would pass for a date.
+    private static let count = "how many|how often|number of|count|frequent|(most|least) (?!recent)"
     private static let otherAction = "delete|remove|rename|copy|duplicate|trash|close|hide|email|send|share|zip"
-        + "|compress|eject|print|move|open (the|it|this|that)\\b|new folder"
+        + "|compress|eject|print|move|undo|open (the|it|this|that)\\b|new folder|(side|tool|path|status|tab) ?bar"
+    /// Words that take back everything, wherever they stand.
+    private static let all = "(all|everything|(the|that) whole (thing|lot)|both)( (of )?(it|that|this|those|them))?( stuff)?"
+    /// Words that take back what was said just before.
+    private static let that = "(it|that|this|those|them|what i (just )?(said|asked)( for)?|i (said|asked)( anything| that)?|(the|my) (last|previous|earlier) (one|request))"
+    /// The words allowed next keep out 'forget that list view', which takes
+    /// back one thing.
+    private static let takingBack = "(?<!dont )\\b("
+        + "(never ?mind|forget|scratch|scrap|cancel|stop|drop|skip|ignore|leave|dont do)( about)? (\(all)|\(that))( alone)?"
+        + "|never ?mind|start (over|again)|dont bother|(stop|cancel)(?= ?(,|$)))"
+        + "(?= ?(,|$)| (and|then|but|just|instead|please|actually|now|show|switch|make|change|give|use|go|i|id|lets|can|could"
+        + "|(sort|order|arrange|put) (it|them|this|these|by|everything))\\b)"
     private static let filler = "um|uh|hey|ok|okay|please|now|just|go|ahead|lorelei|can|could|would|you|so"
     private static let question = "^((um|uh|hey|so|ok|okay|,) )*(did|is|are|was|were|does|do you|which|when|where"
         + "|what is|whats|what view|how do|how can|how is|how are|can you see|do i|am i)\\b"
@@ -220,36 +233,63 @@ nonisolated enum FinderEvidence {
     static func request(_ claimed: FinderGoal, from transcript: String) -> FinderRequest {
         let text = normalized(transcript)
         if has(question, in: text) { return .question }
-        guard !has("\\b(\(direction))", in: text), !has("\\b(\(otherAction))", in: text) else { return .unsupported }
+        guard !has("\\b(\(direction)|\(count)|\(otherAction))", in: text) else { return .unsupported }
 
-        var ask = FinderAsk()
-        if let sort = claimed.sort, let words = sorts[sort] {
+        // Only what follows 'forget all that' counts. What went before is
+        // called off: these words if they name something, else the request
+        // being corrected.
+        var takenBack = "", rest = text
+        while let match = rest.range(of: takingBack, options: .regularExpression) {
+            takenBack += rest[..<match.upperBound] + " , "
+            rest = String(rest[match.upperBound...])
+        }
+        func isTakenBack(_ topic: String) -> Bool {
+            guard !takenBack.isEmpty else { return false }
+            return has("\\b(\(topic))", in: takenBack) || has("\\b\(all)( alone)? ,", in: takenBack)
+                || !has("\\b(\(anyView)|\(anySort))", in: takenBack)
+        }
+
+        var ask = FinderAsk(
+            view: isTakenBack(anyView) ? .calledOff : .unmentioned,
+            sort: isTakenBack(anySort) ? .calledOff : .unmentioned
+        )
+        let keepsSort = has("\\bkeep ((?!(and|then|but) )[a-z]+ ){0,3}(\(anySort))", in: rest)
+        // The model can still report a sort that was taken back, and makes
+        // one up for 'keep the sort'.
+        if let sort = claimed.sort, let words = sorts[sort],
+           has("\\b(\(words))", in: rest) || !(keepsSort || has("\\b(\(words))", in: takenBack)) {
             let others = sorts.values.filter { $0 != words }.joined(separator: "|")
-            switch evidence(for: words, topic: sorting, others: others, in: text) {
+            switch evidence(for: words, topic: sorting, others: others, in: rest) {
             case .said: ask.sort = .set(sort)
             case .calledOff: ask.sort = .calledOff
-            case .kept: break
+            case .kept: ask.sort = .unmentioned
             case .missing: return .unsupported
             }
-        } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: text) {
+        } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: rest) {
             ask.sort = .calledOff
-        } else if has("\\b(\(sorting)|by\\b)", in: text), !has("\\bkeep ([a-z]+ ){0,3}(\(anySort))", in: text) {
+        } else if keepsSort {
+            ask.sort = .unmentioned
+        } else if has("\\b(\(sorting)|by\\b)", in: rest) {
             // An order the model could not name.
             return .unsupported
         }
-        let isAboutView = has("\\b(\(anyView))", in: text)
-        if let view = claimed.view, let words = views[view], has("\\b(\(words))", in: text) {
+        if let view = claimed.view, let words = views[view], has("\\b(\(words))", in: rest) {
             let others = views.values.filter { $0 != words }.joined(separator: "|")
-            switch evidence(for: words, topic: "view", others: others, in: text) {
+            switch evidence(for: words, topic: "view", others: others, in: rest) {
             case .said: ask.view = .set(view)
             case .calledOff: ask.view = .calledOff
-            case .kept, .missing: break
+            case .kept, .missing: ask.view = .unmentioned
             }
-        } else if isAboutView, !has("\\bkeep\\b", in: text) {
-            // They spoke of a view and the model missed it: half a change is
-            // wrong, unless they were calling the view off.
-            guard has("\\b(\(callingOff)|no) ([a-z]+ ){0,2}(\(anyView))", in: text) else { return .unsupported }
-            ask.view = .calledOff
+        } else if has("\\b(\(anyView))", in: rest) {
+            if has("\\bkeep\\b", in: rest) {
+                ask.view = .unmentioned
+            } else if has("\\b(\(callingOff)|no) ([a-z]+ ){0,2}(\(anyView))", in: rest) {
+                ask.view = .calledOff
+            } else {
+                // They spoke of a view and the model missed it: half a
+                // change is wrong.
+                return .unsupported
+            }
         }
 
         let goal = ask.goal()
@@ -258,7 +298,7 @@ nonisolated enum FinderEvidence {
         // the goal asks for something else.
         let wanted = [goal.view.flatMap { views[$0] }, goal.sort.flatMap { sorts[$0] }].compactMap { $0 }
             .joined(separator: "|")
-        let parts = text.replacingOccurrences(of: "\\b(and|then|also|plus)\\b", with: "&", options: .regularExpression)
+        let parts = rest.replacingOccurrences(of: "\\b(and|then|also|plus)\\b", with: "&", options: .regularExpression)
             .split(separator: "&")
         guard parts.allSatisfy({
             has("\\b(\(wanted))", in: $0)
