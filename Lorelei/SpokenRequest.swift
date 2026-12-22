@@ -38,13 +38,19 @@ nonisolated struct SpokenRequest: Sendable {
     mutating func hear(
         _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false
     ) -> Meaning {
+        // 'Stop', and after a short pause what they want instead.
+        let words = words.replacingOccurrences(
+            of: "^(stop|cancel that|never ?mind|forget it)[.,!]? +(?=(show|sort|make|put|switch|use|as)\\b)", with: "",
+            options: [.regularExpression, .caseInsensitive]
+        )
         let spoken = Self.plain(words)
         guard !spoken.isEmpty else { return .nothing }
         if Self.endings.contains(spoken) {
             forget()
             return .endSession
         }
-        if Self.stops.contains(spoken) {
+        // Said right after a request, it is heard as one sentence with it.
+        if Self.stops.contains(spoken) || Self.matches("\\b(stop|cancel that|never ?mind|forget it)( please)?$", spoken) {
             forget()
             return .stop
         }
@@ -75,6 +81,12 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
         last = (text, ended)
         return .request(text, isAddressed: goesOn || Self.isAddressed(sentence))
+    }
+
+    /// The next words repeat what was heard so far, before a short pause.
+    mutating func hearAgain() {
+        unfinished = ""
+        last = nil
     }
 
     /// The rest of the sentence did not come. What to ask, if it matters.

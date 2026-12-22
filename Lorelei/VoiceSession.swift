@@ -173,14 +173,15 @@ final class VoiceSession: ObservableObject {
     private func hear(_ speech: HeardSpeech, in epoch: UUID) {
         guard epoch == self.epoch else { return }
         switch speech {
-        case .voiceBegan(let time):
+        case .voiceBegan(let time, let goesOn):
             voices.append(time)
             hold()
-        case .words(let words, let began, let ended):
+            if goesOn { runner.stopReadingHeld() }
+        case .words(let words, let began, let ended, let isWhole):
             // Forgotten voices are from before a mute or a stop.
             guard let voice = voices.firstIndex(of: began) else { return }
             voices.remove(at: voice)
-            take(words, began: began, ended: ended)
+            take(words, began: began, ended: ended, isWhole: isWhole)
         case .failed:
             end()
             show("I stopped hearing you. Start again.")
@@ -196,9 +197,12 @@ final class VoiceSession: ObservableObject {
         note("held")
     }
 
-    private func take(_ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant) {
+    private func take(
+        _ words: String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isWhole: Bool
+    ) {
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
+        if isWhole { spoken.hearAgain() }
         switch spoken.hear(words, began: began, ended: ended, isMoreComing: isMoreComing) {
         case .nothing:
             // Nothing is taken up again by itself. 'Stop' has been heard as

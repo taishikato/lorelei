@@ -30,14 +30,14 @@ private final class ScriptedListener: SpeechListening {
     func unmute() throws { isOn = true }
     func stop() { isOn = false }
 
-    func begin() -> ContinuousClock.Instant {
+    func begin(goesOn: Bool = false) -> ContinuousClock.Instant {
         let voice = ContinuousClock.now
-        onHeard?(.voiceBegan(voice))
+        onHeard?(.voiceBegan(voice, goesOn: goesOn))
         return voice
     }
 
-    func finish(_ voice: ContinuousClock.Instant, _ words: String?) {
-        onHeard?(.words(words, began: voice, ended: .now))
+    func finish(_ voice: ContinuousClock.Instant, _ words: String?, isWhole: Bool = false) {
+        onHeard?(.words(words, began: voice, ended: .now, isWhole: isWhole))
     }
 
     func fail() { onHeard?(.failed) }
@@ -95,6 +95,24 @@ struct VoiceSessionTests {
         try await settle()
         #expect(window.pressed == [.sort(.name)])
         #expect(interpreter.asked == ["Actually, sort by name"])
+    }
+
+    /// The whole sentence replaces its first half instead of adding to it.
+    @Test func aSentenceHeardAgainIsNotSaidTwice() async throws {
+        try await start()
+        say("Sort these files by")
+        listener.finish(listener.begin(goesOn: true), "Sort these files by name", isWhole: true)
+        try await settle()
+        #expect(interpreter.asked == ["Sort these files by name"])
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    @Test func stopAndThenSomethingElse() async throws {
+        try await start()
+        say("Stop.")
+        listener.finish(listener.begin(goesOn: true), "Stop. Sort by name.", isWhole: true)
+        try await settle()
+        #expect(window.pressed == [.sort(.name)])
     }
 
     /// Nothing may be sent once someone speaks, long before the words come.
@@ -370,6 +388,8 @@ struct SpokenRequestTests {
     @Test func stopAndStopListeningDiffer() {
         #expect(hear([(0, "Stop.")]) == [.stop])
         #expect(hear([(0, "Never mind")]) == [.stop])
+        #expect(hear([(0, "Sort by size, stop.")]) == [.stop])
+        #expect(hear([(0, "Sort by size, actually never mind")]) == [.stop])
         #expect(hear([(0, "Stop listening.")]) == [.endSession])
         #expect(hear([(0, "Hey, stop clicking your pen")]) == [.nothing])
     }
@@ -404,7 +424,7 @@ struct SpeechPartsTests {
     private let now = ContinuousClock.now
 
     private func words(_ heard: [HeardSpeech]) -> [String?] {
-        heard.map { if case .words(let words, _, _) = $0 { words } else { "?" } }
+        heard.map { if case .words(let words, _, _, _) = $0 { words } else { "?" } }
     }
 
     /// The recognizer works in steps of 960 samples, so it reports an end of
