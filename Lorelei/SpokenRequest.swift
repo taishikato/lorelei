@@ -20,6 +20,8 @@ nonisolated struct SpokenRequest: Sendable {
         /// 'Please' or 'so I can see them', right after a request. It takes
         /// nothing back.
         case goOn
+        /// It takes something back, and what it wants instead is not clear.
+        case unclear
         case stop
         case endSession
     }
@@ -34,6 +36,8 @@ nonisolated struct SpokenRequest: Sendable {
     /// The last request, which short words such as 'by name' can go on from.
     /// Gone once someone talks about something else.
     private var last: (text: String, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
+    /// What was said to someone else, which 'and ...' goes on with.
+    private var talk: (text: String, ended: ContinuousClock.Instant)?
     private var question: Question?
     private var stopped: ContinuousClock.Instant?
 
@@ -44,6 +48,8 @@ nonisolated struct SpokenRequest: Sendable {
     private static let sameBreath = Duration.milliseconds(1500)
     /// How long a request can be corrected in a few words.
     private static let sameTopic = Duration.seconds(30)
+    /// How long 'sorry, I meant' is surely about the last request.
+    private static let correcting = Duration.seconds(4)
 
     init(patience: Duration = .milliseconds(1500)) {
         self.patience = patience
@@ -104,6 +110,10 @@ nonisolated struct SpokenRequest: Sendable {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
             text = Self.open(last.text) + " " + words
         }
+        if let talk, talk.ended.duration(to: began) < Self.sameBreath, Self.matches("^(and|or|but|then|so)\\b", Self.plain(text)) {
+            text = Self.open(talk.text) + " " + text
+        }
+        talk = nil
         if question == .sortByWhat, Self.matches(Self.sortAnswer, spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
@@ -126,7 +136,9 @@ nonisolated struct SpokenRequest: Sendable {
         guard goesOn || Self.isInstruction(sentence)
                 || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
+            if isCorrecting, let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting { return .unclear }
             last = nil
+            talk = (text, ended)
             return .nothing
         }
         question = nil
@@ -180,6 +192,7 @@ nonisolated struct SpokenRequest: Sendable {
     mutating func forget() {
         unfinished = nil
         last = nil
+        talk = nil
         question = nil
     }
 
@@ -217,7 +230,7 @@ nonisolated struct SpokenRequest: Sendable {
         openings.contains(text)
             || matches("\(lead)(\(wrapper) )?(\(changing))( (\(objects)))*$", text)
                 && !FinderEvidence.namesAnything(in: text) && !FinderEvidence.asksForMore(in: text)
-            || matches("\\b(\(openEnds))$", text)
+            || matches("\\b(\(openEnds)|\\w+n't)$", text)
             // Whose words come next. 'To' is easily heard as 'too'.
             || matches("\\b(said|says|told|tells|asked|asks)( \\w+){0,3}$", text)
             || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)

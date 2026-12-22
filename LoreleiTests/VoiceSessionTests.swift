@@ -303,6 +303,16 @@ struct VoiceSessionTests {
         #expect(interpreter.asked == ["Sort everything here by size"])
     }
 
+    @Test func aLostCorrectionIsAnswered() async throws {
+        try await start()
+        say("Sort by size")
+        try await settle()
+        say("Sorry.")
+        say("I meant dig modified")
+        #expect(session.message == "Say that again?")
+        #expect(window.pressed == [.sort(.size)])
+    }
+
     @Test func hesitationIsNoAnswer() async throws {
         try await start()
         say("Sort this by")
@@ -799,6 +809,28 @@ struct SpokenRequestTests {
             #expect(hear([(0, "Switch to gallery view"), (400, other)]).last != .goOn)
         }
         #expect(hear([(0, "so I can see the pictures")]) == [.nothing])
+    }
+
+    /// The second half has the shape of a request, the whole does not.
+    @Test(arguments: [
+        ["Could you boil the patient charts", "and arrange them by name before noon"],
+        ["Whoever wrote the lunch orders didn't", "line them up in columns at all"],
+        ["He took the boxes", "and then sort them by size"]
+    ]) func talkGoesOnOverAPause(_ parts: [String]) {
+        #expect(!hear(parts.map { (400, $0) }).contains { if case .request = $0 { true } else { false } })
+    }
+
+    @Test func aRequestAfterTalkIsStillOne() {
+        #expect(hear([(0, "What a day"), (400, "Sort by name")]).last == .request("Sort by name", isAddressed: true))
+        #expect(hear([(0, "What a day"), (3_000, "and sort by name")]).last
+            == .request("and sort by name", isAddressed: true))
+    }
+
+    /// Saying nothing would leave the wrong order without a word.
+    @Test func aLostCorrectionIsAskedFor() {
+        #expect(hear([(0, "Sort by date created"), (400, "sorry"), (400, "I meant dig modified")]).last == .unclear)
+        #expect(hear([(0, "What a day"), (400, "sorry"), (400, "I meant dig modified")]).last == .nothing)
+        #expect(hear([(0, "Sort by date created"), (6_000, "wait"), (400, "the dog is out")]).last == .nothing)
     }
 
     @Test func umInsideARequestIsNothing() {

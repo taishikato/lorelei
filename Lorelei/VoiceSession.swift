@@ -252,6 +252,10 @@ final class VoiceSession: ObservableObject {
             // Nothing is taken up again by itself. 'Stop' has been heard as
             // no words at all.
             if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words") } else { note("ignored") }
+        case .unclear:
+            note("misunderstood, a correction")
+            forgetWords()
+            show(SpokenRequest.Question.again.rawValue)
         case .unfinished:
             note("unfinished")
             if !isMoreComing { waitForTheRest() }
