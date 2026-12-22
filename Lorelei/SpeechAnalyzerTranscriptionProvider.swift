@@ -226,6 +226,7 @@ private final class SpeechAnalyzerTranscriptionSession: BuddyStreamingTranscript
     private var reducer = SpeechAnalyzerTranscriptReducer()
     private var hasRequestedFinalTranscript = false
     private var hasDeliveredFinalTranscript = false
+    private(set) var hasFinalTranscript = false
     private var isCancelled = false
 
     init(
@@ -271,6 +272,7 @@ private final class SpeechAnalyzerTranscriptionSession: BuddyStreamingTranscript
                 for try await result in transcriber.results {
                     self?.handleTranscriptionResult(result)
                 }
+                self?.handleEndOfResults()
             } catch {
                 self?.handleTranscriptionError(error)
             }
@@ -299,7 +301,6 @@ private final class SpeechAnalyzerTranscriptionSession: BuddyStreamingTranscript
         Task { [weak self, analyzer] in
             do {
                 try await analyzer.finalizeAndFinishThroughEndOfInput()
-                self?.deliverFinalTranscriptIfNeeded()
             } catch {
                 self?.handleTranscriptionError(error)
             }
@@ -327,14 +328,18 @@ private final class SpeechAnalyzerTranscriptionSession: BuddyStreamingTranscript
         if result.isFinal {
             reducer.applyFinalized(text)
             onTranscriptUpdate(reducer.currentTranscript)
-
-            if hasRequestedFinalTranscript {
-                deliverFinalTranscriptIfNeeded()
-            }
         } else {
             reducer.applyVolatile(text)
             onTranscriptUpdate(reducer.currentTranscript)
         }
+    }
+
+    /// Only now is the transcript whole: a long utterance is finalized in
+    /// parts, and the first one after the release need not be the last.
+    private func handleEndOfResults() {
+        guard hasRequestedFinalTranscript, !isCancelled else { return }
+        hasFinalTranscript = true
+        deliverFinalTranscriptIfNeeded()
     }
 
     private func handleTranscriptionError(_ error: Error) {

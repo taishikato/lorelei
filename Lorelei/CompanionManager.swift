@@ -215,6 +215,9 @@ final class CompanionManager: ObservableObject {
     private var audioPowerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
+    /// The press being held was taken. The release of one that was not must
+    /// leave whatever is going on alone.
+    private var isCommandPressTaken = false
     private var runStatusIdleReturnTask: Task<Void, Never>?
     private var transcribingWatchdogTask: Task<Void, Never>?
     private var systemDictationController: SystemDictationController?
@@ -575,7 +578,8 @@ final class CompanionManager: ObservableObject {
     ) {
         switch transition {
         case .pressed:
-            guard !buddyDictationManager.isDictationInProgress else { return }
+            isCommandPressTaken = !buddyDictationManager.isDictationInProgress
+            guard isCommandPressTaken else { return }
             beginFinderTurnIfNeeded()
             let hearPartialTranscript: ((String) -> Void)? = isFinderTurn
                 ? { [weak self] in self?.finderRunner?.hearPartial($0) }
@@ -603,14 +607,16 @@ final class CompanionManager: ObservableObject {
                         // Partial transcripts are hidden (waveform-only UI)
                     },
                     submitDraftText: { [weak self] finalTranscript in
-                        self?.lastTranscript = finalTranscript
-                        print("🗣️ Companion received transcript: \(finalTranscript)")
-                        self?.handleSpokenTranscript(finalTranscript)
+                        guard let self else { return }
+                        lastTranscript = finalTranscript
+                        handleSpokenTranscript(finalTranscript, isFinal: buddyDictationManager.wasLastTranscriptFinal)
                     },
                     hearPartialTranscript: hearPartialTranscript
                 )
             }
         case .released:
+            guard isCommandPressTaken else { return }
+            isCommandPressTaken = false
             setRunStatusTranscribing()
             // Cancel the pending start task in case the user released the shortcut
             // before the async startPushToTalk had a chance to begin recording.
@@ -869,6 +875,10 @@ final class CompanionManager: ObservableObject {
         if let id = finderRun?.id, finderCheck?.runs.contains(id) == true { dropFinderRun() }
     }
 
+    func handleShortcutTransitionForTesting(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
+        handleShortcutTransition(.init(kind: .command, transition: transition))
+    }
+
     var finderCheckAbortForTesting: String? { finderCheckAbort }
 
     func finderCheckReportForTesting() async -> FinderCheckReport? {
@@ -894,13 +904,22 @@ final class CompanionManager: ObservableObject {
         finderRun = nil
     }
 
-    private func handleSpokenTranscript(_ transcript: String) {
+    private func handleSpokenTranscript(_ transcript: String, isFinal: Bool = true) {
         defer { isFinderTurn = false }
         // Only a Codex turn the user already saw running at the press takes
         // words spoken over Finder. One that began or ended since does not.
         let isSteering = steeredTurnID != nil && steeredTurnID == activeTurn?.turnID
         guard isFinderTurn, !isSteering, let finderRunner else {
             handleFinalTranscriptLocally(transcript)
+            return
+        }
+        guard isFinal else {
+            // Its end may be missing, and that is where people correct
+            // themselves.
+            dropFinderRun()
+            cancelTranscribingWatchdog()
+            if !isAssistantTurnActive { runStatus = .idle }
+            showFinderMessage("I didn't get that. Try again.")
             return
         }
         startFinderRun(transcript, with: finderRunner)

@@ -355,6 +355,8 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     @Published private(set) var microphoneButtonRecordingStartedAt: Date?
     @Published private(set) var transcriptionProviderDisplayName = ""
     @Published var lastErrorMessage: String?
+    /// Whether the recognizer was done with the transcript handed over last.
+    private(set) var wasLastTranscriptFinal = false
     @Published private(set) var currentPermissionProblem: BuddyDictationPermissionProblem?
 
     var isDictationInProgress: Bool {
@@ -767,6 +769,7 @@ final class BuddyDictationManager: NSObject, ObservableObject {
             currentDraftCallbacks?.updateDraftText(finalDraftText)
         }
 
+        wasLastTranscriptFinal = activeTranscriptionSession?.hasFinalTranscript ?? false
         audioCapture.stop()
         activeTranscriptionSession?.cancel()
 

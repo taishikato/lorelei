@@ -9,6 +9,7 @@ import Testing
 
 private final class RecordingTranscriptionSession: BuddyStreamingTranscriptionSession {
     let finalTranscriptFallbackDelaySeconds: TimeInterval = 1.0
+    let hasFinalTranscript = false
     private(set) var appendedFrameLengths: [AVAudioFrameCount] = []
 
     func appendAudioBuffer(_ audioBuffer: AVAudioPCMBuffer) {
