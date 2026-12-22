@@ -172,6 +172,8 @@ nonisolated struct SpokenRequest: Sendable {
     /// size' is no request.
     private static func isOpen(_ text: String) -> Bool {
         openings.contains(text) || matches("\\b(\(openEnds))$", text)
+            // Whose words come next. 'To' is easily heard as 'too'.
+            || matches("\\b(said|says|told|tells|asked|asks)( \\w+){0,3}$", text)
             || matches("\\b(\(talkEnds))$", text) && !matches("\(lead)(\(wrapper) )?(\(verbs))\\b", text)
     }
 
@@ -223,7 +225,7 @@ nonisolated struct SpokenRequest: Sendable {
         + "|this (is|was|has)|these (are|were)|did|does|do (you|we|they|i)|has|have (you|we|they)|had|was|were|is|are|who|when|why"
         + "|if|because|remember|everyone|everybody|somebody|someone|nobody|people|mom|dad)"
     private static let wish = "\(wrapper)|i (want|need)|i'd (like|love|prefer|rather)|i would (like|love|prefer|rather)|how about|what about"
-    private static let things = "by|as|in|into|to|with|not|icons?|list|columns?|gallery|grid|(an? |the )?(icons?|list|columns?|gallery|grid)"
+    private static let things = "(sorted|ordered|arranged|organized) by|by|as|in|into|to|with|not|icons?|list|columns?|gallery|grid|(an? |the )?(icons?|list|columns?|gallery|grid)"
         + "|this|these|it|everything|newest|oldest|latest|biggest|largest|smallest|most recent"
 
     private static let requestShapes = [

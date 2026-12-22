@@ -111,6 +111,8 @@ nonisolated struct SpeechParts {
     /// Words of the speech that goes on.
     private var open: [Word] = []
     private var droppedThrough: Int64 = 0
+    /// The words of the last finished part.
+    private var before: [String] = []
 
     var ends: [Int64] { parts.map(\.end) }
 
@@ -133,36 +135,62 @@ nonisolated struct SpeechParts {
 
     /// The parts whose words are all there.
     mutating func finish(through end: Int64) -> [HeardSpeech] {
-        take(through: end) { part, early in
-            // A word can be reported as long as the silence next to it, so
-            // its middle tells on which side of the pause it is.
-            (early + part.words).filter { ($0.start + $0.end) / 2 >= part.newFrom }
-                .map(\.text).joined().trimmingCharacters(in: .whitespacesAndNewlines)
+        take(through: end).map { part in
+            let text = part.words.map { newText(of: $0, in: part) }.joined()
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            before = Self.words(in: text)
+            return .words(text, began: part.began, ended: part.ended)
         }
     }
 
     /// The parts the recognizer should have finished by now.
     mutating func giveUp(at end: Int64) -> [HeardSpeech] {
-        take(through: end) { _, _ in nil }
+        before = []
+        return take(through: end).map { .words(nil, began: $0.began, ended: $0.ended) }
     }
 
     mutating func drop(through end: Int64) {
         parts = []
         open = []
+        before = []
         droppedThrough = end
     }
 
-    private mutating func take(through end: Int64, words: (Part, [Word]) -> String?) -> [HeardSpeech] {
-        var taken: [HeardSpeech] = []
-        while let part = parts.first, part.end <= end {
+    private mutating func take(through end: Int64) -> [Part] {
+        var taken: [Part] = []
+        while var part = parts.first, part.end <= end {
             parts.removeFirst()
             // A word that comes later still belongs here, not to what follows.
             droppedThrough = part.end
-            let early = open.filter { $0.start < part.end }
+            part.words = open.filter { $0.start < part.end } + part.words
             open.removeAll { $0.start < part.end }
-            taken.append(.words(words(part, early), began: part.began, ended: part.ended))
+            taken.append(part)
         }
         return taken
+    }
+
+    /// What was said after the pause.
+    private func newText(of word: Word, in part: Part) -> String {
+        // A phrase from the vocabulary, such as 'stop listening', comes as
+        // one even with a pause inside. What of it was heard before is old.
+        let words = word.text.split(separator: " ")
+        if words.count > 1, word.start < part.newFrom, word.end > part.newFrom + Self.clearlyAfter {
+            let plain = Self.words(in: word.text)
+            for count in (1..<words.count).reversed() where plain.count == words.count
+                && before.suffix(count) == plain.prefix(count) {
+                return " " + words.dropFirst(count).joined(separator: " ")
+            }
+        }
+        // A word can be reported as long as the silence next to it, so its
+        // middle tells on which side of the pause it is.
+        return (word.start + word.end) / 2 >= part.newFrom ? word.text : ""
+    }
+
+    /// A tenth of a second.
+    private static let clearlyAfter: Int64 = 1_600
+
+    private static func words(in text: String) -> [String] {
+        text.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init)
     }
 }
 
@@ -213,8 +241,10 @@ nonisolated final class SpeechEngine: Sendable {
     /// alone is often misheard, so the recognizer gets the first half again
     /// as well. That happens while the user speaks and delays nothing.
     private static let sameSentence = Duration.seconds(1)
-    /// How much sound is ever kept, for either purpose.
-    static let longestKept = Int(12 / VoiceActivityDetector.sliceSeconds)
+    /// Enough to hear the rest well. More of it would come back late.
+    static let longestSentence = Int(6 / VoiceActivityDetector.sliceSeconds)
+    /// How much waits for the recognizer to get ready.
+    static let longestWait = Int(12 / VoiceActivityDetector.sliceSeconds)
     /// Finalizing takes well under 0.1 s. Much longer means it is stuck.
     private static let patience = Duration.seconds(1)
     /// Results can arrive just after the call that asked for them returns.
@@ -374,11 +404,11 @@ nonisolated final class SpeechEngine: Sendable {
             buffer.int16ChannelData![0].update(from: samples.baseAddress!, count: samples.count)
         }
         state.fed += Int64(slice.samples.count)
-        if state.sentence.count >= Self.longestKept { state.isTooLong = true }
+        if state.sentence.count >= Self.longestSentence { state.isTooLong = true }
         if state.isTooLong { state.sentence = [] } else { state.sentence.append(slice) }
         if let input = state.input {
             input.yield(AnalyzerInput(buffer: buffer))
-        } else if state.waiting.count < Self.longestKept {
+        } else if state.waiting.count < Self.longestWait {
             state.waiting.append(buffer)
         } else {
             // The recognizer is not coming. Without its beginning the rest

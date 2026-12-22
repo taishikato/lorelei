@@ -696,6 +696,21 @@ struct SpeechPartsTests {
         #expect(words(parts.finish(through: 9_000)) == [""])
     }
 
+    /// Phrases from the vocabulary come as one, over a pause as well.
+    @Test(arguments: [("stop", "stop listening", "listening"), ("Sort by", "sort by size", "size")])
+    func aPhraseOverAPauseIsSplitByWhatWasHeard(_ first: String, _ phrase: String, _ rest: String) {
+        // Wherever its middle happens to be.
+        for newFrom in [Int64(6_000), 9_000] {
+            var parts = SpeechParts()
+            parts.add(word(first, 500, 2_000))
+            parts.pause(at: 3_000, began: now, ended: now)
+            #expect(words(parts.finish(through: 3_000)) == [first])
+            parts.add(word(phrase, 4_000, 11_000))
+            parts.pause(at: 12_000, newFrom: newFrom, began: now, ended: now)
+            #expect(words(parts.finish(through: 12_000)) == [rest])
+        }
+    }
+
     @Test func unfinishedWordsAreNotPassedOff() {
         var parts = SpeechParts()
         parts.add(word("sort by", 100, 500))
@@ -762,7 +777,7 @@ struct SpeechEngineTests {
         play(1, loud: false)
         for _ in 0..<40 {
             play(1, loud: true)
-            #expect(engine.keptSeconds <= 24.5)
+            #expect(engine.keptSeconds <= 18.5)
         }
         play(1, loud: false)
         #expect(await kinds() == ["began", "not heard"])
