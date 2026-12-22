@@ -32,8 +32,8 @@ protocol SpeechListening: AnyObject {
     func stop()
 }
 
-/// Apple's recognizer kept open for a whole session. Silence never reaches
-/// it: it costs power, and the recognizer can make words out of it.
+/// Apple's recognizer kept open for a whole session. Long silence is kept
+/// from it: that costs power, and it can make words out of silence.
 @MainActor
 final class AppleSpeechListener: SpeechListening {
     private let capture: any BuddyAudioCapturing
@@ -123,7 +123,7 @@ nonisolated struct SpeechParts {
     /// Words belong to the part they start in. The recognizer rounds their
     /// end up, past the end of the part.
     mutating func add(_ word: Word) {
-        guard word.start >= droppedThrough else { return }
+        guard (word.start + word.end) / 2 >= droppedThrough else { return }
         if let part = parts.firstIndex(where: { word.start < $0.end }) {
             parts[part].words.append(word)
         } else {
@@ -156,6 +156,8 @@ nonisolated struct SpeechParts {
         var taken: [HeardSpeech] = []
         while let part = parts.first, part.end <= end {
             parts.removeFirst()
+            // A word that comes later still belongs here, not to what follows.
+            droppedThrough = part.end
             let early = open.filter { $0.start < part.end }
             open.removeAll { $0.start < part.end }
             taken.append(.words(words(part, early), began: part.began, ended: part.ended))
@@ -165,8 +167,9 @@ nonisolated struct SpeechParts {
 }
 
 /// Everything between the microphone and the words. Runs off the main
-/// thread, so a busy app neither misses a voice nor hears it late.
-private nonisolated final class SpeechEngine: Sendable {
+/// thread, so a busy app does not miss a voice. It hears of it only once the
+/// main thread is free.
+nonisolated final class SpeechEngine: Sendable {
     private struct Slice: Sendable {
         let samples: [Int16]
         let level: Float
@@ -181,8 +184,12 @@ private nonisolated final class SpeechEngine: Sendable {
         var recent: [Slice] = []
         /// Slices still to give to the recognizer after a pause.
         var trailing = 0
-        /// The sound of the current sentence, short pauses included.
+        /// The sound of the current sentence, short pauses included. Empty
+        /// once it got too long to play again.
         var sentence: [Slice] = []
+        var isTooLong = false
+        /// The rest of this voice is not listened to: its beginning is lost.
+        var isIgnoring = false
         var newFrom: Int64 = 0
         var began = ContinuousClock.now
         var ended = ContinuousClock.now
@@ -206,7 +213,8 @@ private nonisolated final class SpeechEngine: Sendable {
     /// alone is often misheard, so the recognizer gets the first half again
     /// as well. That happens while the user speaks and delays nothing.
     private static let sameSentence = Duration.seconds(1)
-    private static let longestSentence = Int(12 / VoiceActivityDetector.sliceSeconds)
+    /// How much sound is ever kept, for either purpose.
+    static let longestKept = Int(12 / VoiceActivityDetector.sliceSeconds)
     /// Finalizing takes well under 0.1 s. Much longer means it is stuck.
     private static let patience = Duration.seconds(1)
     /// Results can arrive just after the call that asked for them returns.
@@ -221,6 +229,13 @@ private nonisolated final class SpeechEngine: Sendable {
     }
 
     var level: Float { state.withLockUnchecked { $0.level } }
+
+    /// Seconds of sound in memory that the recognizer has not taken over.
+    var keptSeconds: Double {
+        state.withLockUnchecked { state in
+            Double(state.sentence.count + state.waiting.count + state.recent.count) * VoiceActivityDetector.sliceSeconds
+        }
+    }
 
     func open(vocabulary: [String]) async throws {
         let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US"))
@@ -306,10 +321,18 @@ private nonisolated final class SpeechEngine: Sendable {
         let wasSpeaking = state.detector.isSpeaking
         let event = state.detector.hear(slice.level)
         if wasSpeaking {
-            feed(slice, &state)
+            if !state.isIgnoring { feed(slice, &state) }
+            if state.isIgnoring {
+                guard event == .paused else { return nil }
+                state.isIgnoring = false
+                heard.yield(.words(nil, began: state.began, ended: slice.heardAt))
+                return nil
+            }
         } else if state.trailing > 0 {
             state.trailing -= 1
             feed(slice, &state)
+            // Nobody was speaking.
+            state.isIgnoring = false
         } else {
             state.recent.append(slice)
             if state.recent.count > Self.recentSlices { state.recent.removeFirst() }
@@ -321,8 +344,10 @@ private nonisolated final class SpeechEngine: Sendable {
             state.began = slice.heardAt - .seconds(unnoticed)
             let sentence = state.sentence
             state.sentence = []
+            state.isTooLong = false
             heard.yield(.voiceBegan(state.began))
-            if sentence.count < Self.longestSentence { sentence.forEach { feed($0, &state) } }
+            for slice in sentence where !state.isIgnoring { feed(slice, &state) }
+            guard !state.isIgnoring else { return nil }
             // The pause ends here, so half of it back is silence for sure.
             state.newFrom = state.fed - Int64(Self.sliceSamples * VoiceActivityDetector.slicesToPause / 2)
             state.recent.forEach { feed($0, &state) }
@@ -349,17 +374,49 @@ private nonisolated final class SpeechEngine: Sendable {
             buffer.int16ChannelData![0].update(from: samples.baseAddress!, count: samples.count)
         }
         state.fed += Int64(slice.samples.count)
-        state.sentence.append(slice)
-        if let input = state.input { input.yield(AnalyzerInput(buffer: buffer)) } else { state.waiting.append(buffer) }
+        if state.sentence.count >= Self.longestKept { state.isTooLong = true }
+        if state.isTooLong { state.sentence = [] } else { state.sentence.append(slice) }
+        if let input = state.input {
+            input.yield(AnalyzerInput(buffer: buffer))
+        } else if state.waiting.count < Self.longestKept {
+            state.waiting.append(buffer)
+        } else {
+            // The recognizer is not coming. Without its beginning the rest
+            // could pass for a request of its own.
+            state.parts.giveUp(at: state.fed).forEach { heard.yield($0) }
+            forgetSound(&state)
+            state.isIgnoring = true
+        }
+    }
+
+    /// Before the recognizer is there, its time starts over as well.
+    private func forgetSound(_ state: inout State) {
+        state.recent = []
+        state.trailing = 0
+        state.sentence = []
+        state.isTooLong = false
+        if state.input == nil {
+            state.waiting = []
+            state.fed = 0
+            state.newFrom = 0
+            state.parts = SpeechParts()
+        } else {
+            state.parts.drop(through: state.fed)
+        }
     }
 
     private func finalize(through end: Int64) {
         guard let analyzer = state.withLockUnchecked({ $0.analyzer }) else { return }
         Task {
-            // At the very end it would wait for sound that comes after.
-            try? await analyzer.finalize(through: CMTime(value: end - 1, timescale: CMTimeScale(Self.rate)))
-            try? await Task.sleep(for: Self.grace)
-            complete(through: end)
+            do {
+                // At the very end it would wait for sound that comes after.
+                try await analyzer.finalize(through: CMTime(value: end - 1, timescale: CMTimeScale(Self.rate)))
+                try await Task.sleep(for: Self.grace)
+                complete(through: end)
+            } catch {
+                // Some words may be missing.
+                giveUp(at: end)
+            }
         }
         Task {
             try? await Task.sleep(for: Self.patience)
@@ -387,10 +444,8 @@ private nonisolated final class SpeechEngine: Sendable {
         let end = state.withLockUnchecked { state in
             state.detector = VoiceActivityDetector()
             state.leftover = []
-            state.recent = []
-            state.trailing = 0
-            state.sentence = []
-            state.parts.drop(through: state.fed)
+            state.isIgnoring = false
+            forgetSound(&state)
             state.level = 0
             return state.fed
         }
@@ -409,8 +464,8 @@ private nonisolated final class SpeechEngine: Sendable {
     func close() {
         let analyzer = state.withLockUnchecked { state in
             state.isClosed = true
-            state.sentence = []
             state.input?.finish()
+            forgetSound(&state)
             defer { state.analyzer = nil }
             return state.analyzer
         }
