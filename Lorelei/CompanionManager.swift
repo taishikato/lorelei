@@ -367,9 +367,15 @@ final class CompanionManager: ObservableObject {
         self.desktopActionExecutorOverride = desktopActionExecutor
         self.finderRunner = finderRunner
         self.voiceSession = voiceSession
-        // Ctrl+Shift dictation has the microphone until it is done.
-        voiceSession?.canListen = { [dictation = self.buddyDictationManager] in !dictation.isDictationInProgress }
         self.presentFinderMessage = presentFinderMessage
+        // Ctrl+Shift dictation has the microphone until it is done.
+        voiceSession?.canListen = { [weak self] in
+#if DEBUG
+            // A trial is over for good once its window was lost.
+            if self?.finderCheckAbort != nil { return false }
+#endif
+            return self?.buddyDictationManager.isDictationInProgress == false
+        }
     }
 
     func start() {
@@ -914,7 +920,11 @@ final class CompanionManager: ObservableObject {
         finderCheckAbort = reason
         LoreleiDiagLog.log("finder-check: ENDED, \(reason)")
         if let id = finderRun?.id, finderVoice != nil || finderCheck?.runs.contains(id) == true { dropFinderRun() }
-        if finderVoice != nil { dropSpeech() }
+        if let finderVoice {
+            dropSpeech()
+            if voiceSession?.isActive == true { finderVoice.note("session ended, \(reason)") }
+            voiceSession?.end()
+        }
     }
 
     // MARK: Finder by voice
@@ -927,6 +937,7 @@ final class CompanionManager: ObservableObject {
         log: @escaping (String) -> Void = { LoreleiDiagLog.log($0) }
     ) -> Bool {
         guard let finderRunner, finderVoice == nil, finderCheckAbort == nil, !isAssistantTurnActive,
+              voiceSession?.isActive != true,
               !buddyDictationManager.isDictationInProgress,
               // Asking would open a dialog over Finder.
               !buddyDictationManager.needsInitialPermissionPrompt,
@@ -939,6 +950,10 @@ final class CompanionManager: ObservableObject {
         finderVoice = trial
         finderRunner.onlyPlace = place
         buddyDictationManager.onNoTranscript = { trial.note("no transcript, \($0)") }
+        voiceSession?.onSpeech = { trial.hear($0) }
+        voiceSession?.onEvent = { [weak self] in
+            trial.noteSession($0, window: self?.windowNow(comparedWith: place) ?? "-")
+        }
         watchFinderCheck(in: place, with: finderRunner)
         trial.note("ready")
         return true
@@ -957,6 +972,11 @@ final class CompanionManager: ObservableObject {
             guard finderRunner.standing(of: trial.place) != .lost else {
                 return endFinderCheck("the test window was lost")
             }
+            if let voiceSession {
+                trial.note("press \(voiceSession.isActive ? "ends" : "starts") the session")
+                finderRunner.onCheckEvent = { trial.note($0) }
+                return voiceSession.toggle()
+            }
             let moment = finderVoiceMoment
             let isTaken = !buddyDictationManager.isDictationInProgress
             if isTaken {
@@ -967,6 +987,7 @@ final class CompanionManager: ObservableObject {
             trial.note("press \(isTaken ? "taken" : "ignored") while=\(moment)")
             handleCommandShortcutTransition(.pressed)
         case .released:
+            guard voiceSession == nil else { return }
             guard isCommandPressTaken else { return trial.note("ignored press released") }
             trial.note("key up", at: keys.up)
             // Before the microphone is stopped, which takes a while.
@@ -991,10 +1012,13 @@ final class CompanionManager: ObservableObject {
 
     private func noteEndOfVoiceRun(_ id: UUID, utterance: Int?, outcome: FinderOutcome) {
         guard let finderVoice, finderCheck?.runs.contains(id) != true else { return }
+        finderVoice.note("ended \(outcome.debugLabel) \(windowNow(comparedWith: finderVoice.place))", utterance: utterance)
+    }
+
+    private func windowNow(comparedWith start: FinderWindowState.Place) -> String {
         let state = finderRunner?.frontState()
-        let place = FinderCheckPlace(state?.place, comparedWith: finderVoice.place)
-        let view = state?.view?.rawValue ?? "-", sort = state?.sort?.rawValue ?? "-"
-        finderVoice.note("ended \(outcome.debugLabel) place=\(place.rawValue) now=\(view),\(sort)", utterance: utterance)
+        let place = FinderCheckPlace(state?.place, comparedWith: start)
+        return "place=\(place.rawValue) now=\(state?.view?.rawValue ?? "-"),\(state?.sort?.rawValue ?? "-")"
     }
 
     private func dropSpeech() {

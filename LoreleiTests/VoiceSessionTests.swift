@@ -657,6 +657,55 @@ struct VoiceSessionShortcutTests {
         #expect(session.microphone == .listening)
     }
 
+    // MARK: The trial, in one window only
+
+    private func startTrial(_ lines: StringRecorder) {
+        window.move(to: "file:///Users/test/Example/")
+        #expect(manager.startFinderVoiceTrial(
+            .init(folder: "/Users/test/Example", sentences: ["Sort by size"]), log: { lines.record($0) }
+        ))
+    }
+
+    @Test func aTrialRunsTheSessionAndWritesDownNoWords() async throws {
+        let lines = StringRecorder()
+        startTrial(lines)
+        try await start()
+        let first = listener.begin()
+        let second = listener.begin()
+        listener.finish(first, "Hmm.")
+        listener.finish(second, "Sort by size.")
+        for _ in 0..<500 where session.work != .none { try await Task.sleep(for: .milliseconds(10)) }
+        press()
+        #expect(session.microphone == .off)
+        #expect(lines.values.map { $0.replacing(try! Regex("^finder-voice: -?[0-9.]+ "), with: "") } == [
+            "#0 ready", "#0 press starts the session",
+            "#1 voice began", "#1 held", "#2 voice began", "#2 held",
+            "#1 voice ended", "#1 words sentence=0", "#1 unfinished",
+            "#2 voice ended", "#2 words sentence=1", "#2 request", "#2 reading phrase", "#2 understood change",
+            "#2 pressed size", "#2 shown size", "#2 ended done place=same now=icons,size",
+            "#2 press ends the session"
+        ])
+        #expect(launches.value == 0)
+    }
+
+    /// Coming back does not start it again.
+    @Test(arguments: [true, false]) func aTrialEndsWithItsWindow(_ isOtherApp: Bool) async throws {
+        startTrial(StringRecorder())
+        try await start()
+        let voice = listener.begin()
+        if isOtherApp { window.isFinderInFront = false } else { window.move(to: "file:///Users/test/Other/") }
+        for _ in 0..<500 where session.isActive { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!session.isActive && !listener.isOn)
+
+        window.isFinderInFront = true
+        window.move(to: "file:///Users/test/Example/")
+        listener.finish(voice, "Sort by size")
+        press()
+        session.toggle()
+        #expect(!session.isActive && listener.starts == 1)
+        #expect(window.pressed.isEmpty)
+    }
+
     /// Whatever Finder cannot do stays on this Mac.
     @Test func nothingIsHandedToCodex() async throws {
         try await start()

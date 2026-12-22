@@ -22,8 +22,11 @@ struct FinderVoiceTrialRequest: Equatable {
 @MainActor
 final class FinderVoiceTrial {
     let place: FinderWindowState.Place
-    /// Counts the presses that were taken.
+    /// Counts the presses that were taken, or in a session the voices.
     private(set) var utterance = 0
+    private var voices: [ContinuousClock.Instant] = []
+    /// The voice whose request is being carried out.
+    private var requested = 0
     private(set) var isUnderstood = false
     private let sentences: [[String]]
     private let start = ContinuousClock.now
@@ -47,7 +50,32 @@ final class FinderVoiceTrial {
 
     func note(_ event: FinderCheckReport.Event) {
         if case .understood = event { isUnderstood = true }
-        note(FinderCheckReport.label(event))
+        note(FinderCheckReport.label(event), utterance: voices.isEmpty ? nil : requested)
+    }
+
+    // MARK: A whole session
+
+    func hear(_ speech: HeardSpeech) {
+        switch speech {
+        case .voiceBegan(let began):
+            voices.append(began)
+            utterance = voices.count
+            note("voice began", at: began)
+        case .words(let words, let began, let ended):
+            utterance = (voices.firstIndex(of: began) ?? -1) + 1
+            note("voice ended", at: ended)
+            note(words.map { $0.isEmpty ? "no words" : "words sentence=\(number(of: $0))" } ?? "words cut short")
+        case .failed:
+            note("recognizer failed")
+        }
+    }
+
+    /// What the session made of it. The end of a request comes after other
+    /// voices may have been heard.
+    func noteSession(_ event: String, window: String) {
+        if event == "request" || event == "go on" { requested = utterance }
+        let isEnd = event.hasPrefix("ended")
+        note(isEnd ? "\(event) \(window)" : event, utterance: isEnd ? requested : nil)
     }
 
     /// Which of the sentences this is, counted from 1, or 0 for none.

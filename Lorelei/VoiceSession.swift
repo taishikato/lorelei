@@ -86,6 +86,7 @@ final class VoiceSession: ObservableObject {
 #if DEBUG
     /// Kinds and times, never words.
     var onEvent: ((String) -> Void)?
+    var onSpeech: ((HeardSpeech) -> Void)?
 #endif
 
     init(
@@ -208,6 +209,9 @@ final class VoiceSession: ObservableObject {
 
     private func hear(_ speech: HeardSpeech, in epoch: UUID) {
         guard epoch == self.epoch else { return }
+#if DEBUG
+        onSpeech?(speech)
+#endif
         switch speech {
         case .voiceBegan(let time):
             guard time >= deafUntil, microphone == .listening || microphone == .starting else { return }
