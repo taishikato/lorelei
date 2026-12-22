@@ -221,3 +221,16 @@ struct FinderEvidenceTests {
             == .change(FinderAsk(view: .set(.list))))
     }
 }
+
+/// A misheard correction must not fall back on what it corrects.
+struct FinderCorrectionEvidenceTests {
+    @Test(arguments: ["Sort by size, actually thought my aim", "Sort by size. Wait, sorry, it by tame"])
+    func aCorrectionNobodyUnderstoodIsUnclear(_ transcript: String) {
+        #expect(FinderEvidence.request(FinderGoal(sort: .size), from: transcript) == .unclear)
+    }
+
+    @Test func aCorrectionThatWasUnderstoodCounts() {
+        #expect(FinderEvidence.request(FinderGoal(sort: .name), from: "Sort by size, actually by name")
+            == .change(FinderAsk(FinderGoal(sort: .name))))
+    }
+}

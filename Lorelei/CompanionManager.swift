@@ -1057,7 +1057,7 @@ final class CompanionManager: ObservableObject {
             guard finderRun?.id == id else { return }
             finderRun = nil
             if !isAssistantTurnActive { runStatus = .idle }
-            if case .say(let message) = outcome { showFinderMessage(message) }
+            if let message = outcome.message { showFinderMessage(message) }
         })
         return id
     }

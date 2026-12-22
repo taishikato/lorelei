@@ -400,9 +400,9 @@ struct FinderCommandRunnerTests {
         interpreter.answers["Delete the first file."] = .unsupported
         let runner = makeFinderRunner(window, interpreter)
         _ = runner.beginListening()
-        #expect(await runner.start("How is this sorted?").value == .say("List view, sorted by date added"))
+        #expect(await runner.start("How is this sorted?").value == .answer("List view, sorted by date added"))
         _ = runner.beginListening()
-        #expect(await runner.start("Delete the first file.").value == .say("I can't do that in Finder yet."))
+        #expect(await runner.start("Delete the first file.").value == .unsupported)
         _ = runner.beginListening()
         #expect(await runner.start("The model refuses this one.").value == .say("I didn't get that. Try again."))
         #expect(window.pressed.isEmpty)
@@ -479,7 +479,7 @@ struct FinderCommandRunnerTests {
         }
         #expect(window.pressed.isEmpty)
         _ = runner.beginListening()
-        #expect(await runner.start("how is this sorted").value == .say("Icon view, sorted by name"))
+        #expect(await runner.start("how is this sorted").value == .answer("Icon view, sorted by name"))
     }
 
     /// Finder may rebuild the path bar with the view. Until it tells the

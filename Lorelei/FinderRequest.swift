@@ -99,6 +99,9 @@ nonisolated enum FinderRequest: Equatable, Sendable {
     /// Something Lorelei cannot do in Finder. Nothing is changed, not even
     /// the part it could do.
     case unsupported
+    /// The user corrected themselves and the new part was not understood.
+    /// What they said before it no longer counts.
+    case unclear
 }
 
 /// Reads the plainest ways of asking, with no model and no wait. It accepts
@@ -227,15 +230,18 @@ nonisolated enum FinderEvidence {
         + "|never ?mind|start (over|again)|dont bother|(stop|cancel)(?= ?(,|$)))"
         + "(?= ?(,|$)| (and|then|but|just|instead|please|actually|now|show|switch|make|change|give|use|go|i|id|lets|can|could"
         + "|(sort|order|arrange|put) (it|them|this|these|by|everything))\\b)"
+    private static let correction = "\\b(actually|wait|hold on|sorry|i mean|no(?= ,))\\b"
     private static let filler = "um|uh|hey|ok|okay|please|now|just|go|ahead|lorelei|can|could|would|you|so"
     private static let question = "^((um|uh|hey|so|ok|okay|,) )*(did|is|are|was|were|does|do you|which|when|where"
-        + "|what is|whats|what view|how do|how can|how is|how are|can you see|do i|am i)\\b"
+        + "|what is|whats|what view|how (do|does|can|could|would|should|is|are)|can you see|do i|am i)\\b"
 
     /// The request the user's words support, given what the model made of it.
     static func request(_ claimed: FinderGoal, from transcript: String) -> FinderRequest {
         let text = normalized(transcript)
         if has(question, in: text) { return .question }
         guard !has("\\b(\(direction)|\(count)|\(otherAction))", in: text) else { return .unsupported }
+
+        guard agreesWithCorrection(claimed, in: text) else { return .unclear }
 
         // Only what follows 'forget all that' counts. What went before is
         // called off: these words if they name something, else the request
@@ -308,6 +314,22 @@ nonisolated enum FinderEvidence {
                 || has("^((\(filler)|,)? ?)*$", in: $0)
         }) else { return .unsupported }
         return .change(ask)
+    }
+
+    /// After 'actually' or 'no wait' only the rest can say what is wanted.
+    /// When that was misheard the model falls back on what came before, the
+    /// one thing the user no longer wants.
+    private static func agreesWithCorrection(_ claimed: FinderGoal, in text: String) -> Bool {
+        var rest = text[...]
+        while let match = rest.range(of: correction, options: .regularExpression) {
+            rest = rest[match.upperBound...]
+        }
+        guard rest.startIndex != text.startIndex, has("[a-z]", in: rest) else { return true }
+        let views = views.filter { has("\\b(\($0.value))", in: rest) }.map(\.key)
+        let sorts = sorts.filter { has("\\b(\($0.value))", in: rest) }.map(\.key)
+        if let view = claimed.view, !views.isEmpty, !views.contains(view) { return false }
+        if let sort = claimed.sort, !sorts.isEmpty, !sorts.contains(sort) { return false }
+        return !views.isEmpty || !sorts.isEmpty || has("\\b(\(anyView)|\(anySort)|\(callingOff)|keep)", in: rest)
     }
 
     private enum Evidence { case said, calledOff, kept, missing }
