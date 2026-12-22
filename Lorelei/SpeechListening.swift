@@ -1,0 +1,392 @@
+//
+//  SpeechListening.swift
+//  Lorelei
+//
+//  Hears one thing after another without being told when to stop.
+//
+
+import AVFoundation
+import Foundation
+import os
+import Speech
+
+nonisolated enum HeardSpeech: Equatable, Sendable {
+    /// Someone started to speak at this moment. What they say comes later.
+    case voiceBegan(ContinuousClock.Instant)
+    /// Everything that voice said up to a pause. Nil when the recognizer did
+    /// not finish, so the end may be missing. Empty when it heard no words.
+    case words(String?, began: ContinuousClock.Instant, ended: ContinuousClock.Instant)
+    /// The recognizer is gone and nothing more will be heard.
+    case failed
+}
+
+@MainActor
+protocol SpeechListening: AnyObject {
+    /// Loudness of the last sound, from 0 to 1, for the waveform.
+    var level: Float { get }
+    /// `vocabulary` are phrases to expect, in the user's words.
+    func start(vocabulary: [String], onHeard: @escaping @MainActor (HeardSpeech) -> Void) async throws
+    /// Turns the microphone off. What was being said is dropped.
+    func mute()
+    func unmute() throws
+    func stop()
+}
+
+/// Apple's recognizer kept open for a whole session. Silence never reaches
+/// it: it costs power, and the recognizer can make words out of it.
+@MainActor
+final class AppleSpeechListener: SpeechListening {
+    private let capture: any BuddyAudioCapturing
+    private var engine: SpeechEngine?
+    private var forwarding: Task<Void, Never>?
+
+    init(capture: any BuddyAudioCapturing) {
+        self.capture = capture
+    }
+
+    var level: Float { engine?.level ?? 0 }
+
+    func start(vocabulary: [String], onHeard: @escaping @MainActor (HeardSpeech) -> Void) async throws {
+        let (heard, continuation) = AsyncStream<HeardSpeech>.makeStream()
+        let engine = SpeechEngine(heard: continuation)
+        self.engine = engine
+        forwarding = Task {
+            for await speech in heard { onHeard(speech) }
+        }
+        // Sound first: the recognizer takes a moment, and people start to
+        // speak as soon as they press the shortcut.
+        try unmute()
+        do {
+            try await engine.open(vocabulary: vocabulary)
+        } catch {
+            stop()
+            throw error
+        }
+    }
+
+    func mute() {
+        capture.stop()
+        engine?.dropSpeech()
+    }
+
+    func unmute() throws {
+        guard let engine else { return }
+        do {
+            try capture.start { buffer in engine.hear(buffer) }
+        } catch {
+            capture.stop()
+            throw error
+        }
+    }
+
+    func stop() {
+        capture.stop()
+        forwarding?.cancel()
+        forwarding = nil
+        engine?.close()
+        engine = nil
+    }
+}
+
+/// Puts finished words back together with the speech they came from. Places
+/// are counted in samples given to the recognizer.
+nonisolated struct SpeechParts {
+    private struct Part {
+        let end: Int64
+        let began: ContinuousClock.Instant
+        let ended: ContinuousClock.Instant
+        var words: [String] = []
+    }
+
+    /// Speech up to a pause, oldest first, waiting for its words.
+    private var parts: [Part] = []
+    /// Words of the speech that goes on.
+    private var open: [(words: String, start: Int64)] = []
+    private var droppedThrough: Int64 = 0
+
+    var ends: [Int64] { parts.map(\.end) }
+
+    mutating func pause(at end: Int64, began: ContinuousClock.Instant, ended: ContinuousClock.Instant) {
+        parts.append(Part(end: end, began: began, ended: ended))
+    }
+
+    /// Words belong to the part they start in. The recognizer rounds their
+    /// end up, past the end of the part.
+    mutating func add(_ words: String, start: Int64) {
+        guard start >= droppedThrough else { return }
+        if let part = parts.firstIndex(where: { start < $0.end }) {
+            parts[part].words.append(words)
+        } else {
+            open.append((words, start))
+        }
+    }
+
+    /// The parts whose words are all there.
+    mutating func finish(through end: Int64) -> [HeardSpeech] {
+        take(through: end) { part, early in
+            (early + part.words).joined(separator: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+    }
+
+    /// The parts the recognizer should have finished by now.
+    mutating func giveUp(at end: Int64) -> [HeardSpeech] {
+        take(through: end) { _, _ in nil }
+    }
+
+    mutating func drop(through end: Int64) {
+        parts = []
+        open = []
+        droppedThrough = end
+    }
+
+    private mutating func take(through end: Int64, words: (Part, [String]) -> String?) -> [HeardSpeech] {
+        var taken: [HeardSpeech] = []
+        while let part = parts.first, part.end <= end {
+            parts.removeFirst()
+            let early = open.filter { $0.start < part.end }.map(\.words)
+            open.removeAll { $0.start < part.end }
+            taken.append(.words(words(part, early), began: part.began, ended: part.ended))
+        }
+        return taken
+    }
+}
+
+/// Everything between the microphone and the words. Runs off the main
+/// thread, so a busy app neither misses a voice nor hears it late.
+private nonisolated final class SpeechEngine: Sendable {
+    private struct Slice: Sendable {
+        let samples: [Int16]
+        let level: Float
+        let heardAt: ContinuousClock.Instant
+    }
+
+    private struct State {
+        var detector = VoiceActivityDetector()
+        var converter: BuddyAudioBufferConverter?
+        var leftover: [Int16] = []
+        /// The moment before a voice was noticed, which has its first sound.
+        var recent: [Slice] = []
+        /// Slices still to give to the recognizer after a pause.
+        var trailing = 0
+        var began = ContinuousClock.now
+        var fed: Int64 = 0
+        var level: Float = 0
+        var parts = SpeechParts()
+        var analyzer: SpeechAnalyzer?
+        var input: AsyncStream<AnalyzerInput>.Continuation?
+        /// Speech from before the recognizer was ready.
+        var waiting: [AVAudioPCMBuffer] = []
+        var isClosed = false
+    }
+
+    private static let rate = 16_000.0
+    private static let sliceSamples = Int(rate * VoiceActivityDetector.sliceSeconds)
+    private static let recentSlices = 15
+    /// Asked to finalize with nothing more coming in, the recognizer often
+    /// does not answer until something does.
+    private static let trailingSlices = 10
+    /// Finalizing takes well under 0.1 s. Much longer means it is stuck.
+    private static let patience = Duration.seconds(1)
+    /// Results can arrive just after the call that asked for them returns.
+    private static let grace = Duration.milliseconds(60)
+
+    private let state = OSAllocatedUnfairLock(uncheckedState: State())
+    private let heard: AsyncStream<HeardSpeech>.Continuation
+    private let format = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: rate, channels: 1, interleaved: true)!
+
+    init(heard: AsyncStream<HeardSpeech>.Continuation) {
+        self.heard = heard
+    }
+
+    var level: Float { state.withLockUnchecked { $0.level } }
+
+    func open(vocabulary: [String]) async throws {
+        let locale = await DictationTranscriber.supportedLocale(equivalentTo: Locale(identifier: "en-US"))
+            ?? Locale(identifier: "en-US")
+        let transcriber = DictationTranscriber(
+            locale: locale,
+            contentHints: [.shortForm],
+            transcriptionOptions: [.punctuation],
+            reportingOptions: [.volatileResults, .frequentFinalization],
+            attributeOptions: []
+        )
+        if let request = try await AssetInventory.assetInstallationRequest(supporting: [transcriber]) {
+            try await request.downloadAndInstall()
+        }
+        let analyzer = SpeechAnalyzer(
+            modules: [transcriber],
+            options: .init(priority: .userInitiated, modelRetention: .processLifetime)
+        )
+        let context = AnalysisContext()
+        context.contextualStrings[.general] = vocabulary
+        try await analyzer.setContext(context)
+        try await analyzer.prepareToAnalyze(in: format)
+        let (stream, input) = AsyncStream<AnalyzerInput>.makeStream()
+
+        Task { [weak self] in
+            do {
+                for try await result in transcriber.results where result.isFinal {
+                    self?.take(
+                        String(result.text.characters),
+                        start: Self.samples(result.range.start),
+                        finalizedThrough: Self.samples(result.resultsFinalizationTime)
+                    )
+                }
+            } catch {}
+            self?.fail()
+        }
+        try await analyzer.start(inputSequence: stream)
+
+        let isClosed = state.withLockUnchecked { state in
+            state.analyzer = analyzer
+            state.input = input
+            for buffer in state.waiting { input.yield(AnalyzerInput(buffer: buffer)) }
+            state.waiting = []
+            return state.isClosed
+        }
+        if isClosed {
+            input.finish()
+            await analyzer.cancelAndFinishNow()
+            return
+        }
+        // Someone may have finished a sentence already.
+        for end in state.withLockUnchecked({ $0.parts.ends }) { finalize(through: end) }
+    }
+
+    /// Runs on the audio thread.
+    func hear(_ buffer: AVAudioPCMBuffer) {
+        let now = ContinuousClock.now
+        let ends: [Int64] = state.withLockUnchecked { state in
+            guard !state.isClosed else { return [] }
+            if state.converter == nil { state.converter = BuddyAudioBufferConverter(targetAudioFormat: format) }
+            guard let converted = state.converter?.convertIfNeeded(buffer),
+                  let samples = converted.int16ChannelData?[0] else { return [] }
+            state.leftover += UnsafeBufferPointer(start: samples, count: Int(converted.frameLength))
+            var ends: [Int64] = []
+            while state.leftover.count >= Self.sliceSamples {
+                let samples = Array(state.leftover.prefix(Self.sliceSamples))
+                state.leftover.removeFirst(Self.sliceSamples)
+                let age = Double(state.leftover.count) / Self.rate
+                let slice = Slice(samples: samples, level: Self.level(samples), heardAt: now - .seconds(age))
+                if let end = hear(slice, &state) { ends.append(end) }
+            }
+            return ends
+        }
+        for end in ends { finalize(through: end) }
+    }
+
+    /// The end of a part, when this slice completed a pause.
+    private func hear(_ slice: Slice, _ state: inout State) -> Int64? {
+        state.level = slice.level
+        let wasSpeaking = state.detector.isSpeaking
+        let event = state.detector.hear(slice.level)
+        if wasSpeaking {
+            feed(slice, &state)
+        } else if state.trailing > 0 {
+            state.trailing -= 1
+            feed(slice, &state)
+        } else {
+            state.recent.append(slice)
+            if state.recent.count > Self.recentSlices { state.recent.removeFirst() }
+        }
+        switch event {
+        case .began:
+            state.trailing = 0
+            let unnoticed = Double(VoiceActivityDetector.slicesToBegin) * VoiceActivityDetector.sliceSeconds
+            state.began = slice.heardAt - .seconds(unnoticed)
+            heard.yield(.voiceBegan(state.began))
+            state.recent.forEach { feed($0, &state) }
+            state.recent = []
+            return nil
+        case .paused:
+            state.trailing = Self.trailingSlices
+            let quiet = Double(VoiceActivityDetector.slicesToPause) * VoiceActivityDetector.sliceSeconds
+            state.parts.pause(at: state.fed, began: state.began, ended: slice.heardAt - .seconds(quiet))
+            return state.fed
+        case nil:
+            return nil
+        }
+    }
+
+    private func feed(_ slice: Slice, _ state: inout State) {
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(slice.samples.count))!
+        buffer.frameLength = buffer.frameCapacity
+        slice.samples.withUnsafeBufferPointer { samples in
+            buffer.int16ChannelData![0].update(from: samples.baseAddress!, count: samples.count)
+        }
+        state.fed += Int64(slice.samples.count)
+        if let input = state.input { input.yield(AnalyzerInput(buffer: buffer)) } else { state.waiting.append(buffer) }
+    }
+
+    private func finalize(through end: Int64) {
+        guard let analyzer = state.withLockUnchecked({ $0.analyzer }) else { return }
+        Task {
+            // At the very end it would wait for sound that comes after.
+            try? await analyzer.finalize(through: CMTime(value: end - 1, timescale: CMTimeScale(Self.rate)))
+            try? await Task.sleep(for: Self.grace)
+            complete(through: end)
+        }
+        Task {
+            try? await Task.sleep(for: Self.patience)
+            giveUp(at: end)
+        }
+    }
+
+    private func take(_ words: String, start: Int64, finalizedThrough: Int64) {
+        state.withLockUnchecked { state in
+            state.parts.add(words, start: start)
+            // The last sample is never asked for, so it is not reported either.
+            state.parts.finish(through: finalizedThrough + 1).forEach { heard.yield($0) }
+        }
+    }
+
+    private func complete(through end: Int64) {
+        state.withLockUnchecked { state in state.parts.finish(through: end).forEach { heard.yield($0) } }
+    }
+
+    private func giveUp(at end: Int64) {
+        state.withLockUnchecked { state in state.parts.giveUp(at: end).forEach { heard.yield($0) } }
+    }
+
+    func dropSpeech() {
+        let end = state.withLockUnchecked { state in
+            state.detector = VoiceActivityDetector()
+            state.leftover = []
+            state.recent = []
+            state.trailing = 0
+            state.parts.drop(through: state.fed)
+            state.level = 0
+            return state.fed
+        }
+        // Or what is said next would be joined to it and dropped too.
+        if end > 0 { finalize(through: end) }
+    }
+
+    private func fail() {
+        let wasOpen = state.withLockUnchecked { state in
+            defer { state.isClosed = true }
+            return !state.isClosed
+        }
+        if wasOpen { heard.yield(.failed) }
+    }
+
+    func close() {
+        let analyzer = state.withLockUnchecked { state in
+            state.isClosed = true
+            state.input?.finish()
+            defer { state.analyzer = nil }
+            return state.analyzer
+        }
+        heard.finish()
+        Task { await analyzer?.cancelAndFinishNow() }
+    }
+
+    private static func samples(_ time: CMTime) -> Int64 {
+        time.isNumeric ? time.convertScale(CMTimeScale(rate), method: .roundHalfAwayFromZero).value : 0
+    }
+
+    private static func level(_ samples: [Int16]) -> Float {
+        let sum = samples.reduce(Float(0)) { $0 + Float($1) * Float($1) }
+        return (sum / Float(max(samples.count, 1))).squareRoot() / 32_768
+    }
+}
