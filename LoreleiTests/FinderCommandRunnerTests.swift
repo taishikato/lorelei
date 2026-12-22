@@ -474,6 +474,27 @@ struct FinderCommandRunnerTests {
         #expect(await runner.start("how is this sorted").value == .say("Icon view, sorted by name"))
     }
 
+    /// Finder may rebuild the path bar with the view. Until it tells the
+    /// folder again nothing is sent, and then the rest goes on.
+    @Test func folderUnknownForAMomentHoldsTheNextStep() async {
+        let window = FakeFinderWindow()
+        window.afterPress = { step in
+            guard step == .view(.list) else { return }
+            window.move(to: nil)
+            Task {
+                try? await Task.sleep(for: .milliseconds(30))
+                #expect(window.pressed == [.view(.list)])
+                window.move(to: "Downloads")
+            }
+        }
+        let runner = FinderCommandRunner(
+            window: window, interpreter: FakeFinderInterpreter(), pollInterval: .milliseconds(1), changeTimeout: .seconds(10)
+        )
+        _ = runner.beginListening()
+        #expect(await runner.start(request).value == .done)
+        #expect(window.pressed == [.view(.list), .sort(.size)])
+    }
+
     /// Finder is in front but cannot be read: still not a request for Codex.
     @Test func unreadableFinderIsKeptAndChangesNothing() async {
         let window = FakeFinderWindow()

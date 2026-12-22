@@ -220,7 +220,8 @@ final class FinderCommandRunner {
         var pressed: Set<FinderStep> = []
         var pending: (step: FinderStep, deadline: ContinuousClock.Instant)?
         while true {
-            let state = window.read()
+            // Finder that does not tell the folder is as good as unreadable.
+            let state = window.read().flatMap { $0.place.folder == nil ? nil : $0 }
             guard window.isFinderInFront, state == nil || state?.place == place else {
                 return .say(Self.moved)
             }
