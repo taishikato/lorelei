@@ -32,7 +32,7 @@ See [Talking to Lorelei](#talking-to-lorelei) for the full reference, Stop / app
 - Click the capsule to expand it: you see the live response stream, current tool activity, a Stop button, and approval buttons when Codex asks for one.
 - The expanded toolbar is a chat-style conversation panel, which you open from the menu bar with **Agent > Open Agent Window…**: your requests and Lorelei's answers appear as message bubbles, and a text field at the bottom lets you type a request instead of speaking.
 - Hover the latest user message between turns to edit it inline and resend, without repeating yourself out loud.
-- Completion and failure are announced with a sound cue and a one-sentence spoken summary.
+- Completion and failure are announced with a one-sentence spoken summary.
 
 Example: say 'Open TextEdit and type hello world', and Lorelei foregrounds TextEdit, reads its accessibility tree, creates a document if needed, and types the text, narrating its progress in the toolbar stream.
 

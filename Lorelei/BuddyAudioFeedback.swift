@@ -3,12 +3,11 @@
 //  Lorelei
 //
 
-import AppKit
 import Foundation
 
+/// What Lorelei may say something about. It plays no sound effects.
 nonisolated enum BuddyAudioCue: Equatable, Sendable {
     case listeningStarted
-    case listeningEnded
     case runSucceeded
     case runFailed
     case approvalRequested
@@ -37,11 +36,8 @@ final class BuddyAudioFeedback: BuddyAudioFeedbacking {
     func play(_ cue: BuddyAudioCue, spokenSummary: String?) {
         if cue == .listeningStarted {
             speechOutput.stopSpeaking()
-            playSound(for: cue)
             return
         }
-
-        playSound(for: cue)
 
         if cue == .approvalRequested {
             speechOutput.speak("Needs approval")
@@ -77,25 +73,5 @@ final class BuddyAudioFeedback: BuddyAudioFeedbacking {
         guard maxCharacters > 0 else { return "…" }
         let endIndex = sentence.index(sentence.startIndex, offsetBy: maxCharacters - 1)
         return "\(sentence[..<endIndex])…"
-    }
-
-    private func playSound(for cue: BuddyAudioCue) {
-        guard !UnitTestHost.isActive, let soundName = soundName(for: cue) else { return }
-        NSSound(named: soundName)?.play()
-    }
-
-    private func soundName(for cue: BuddyAudioCue) -> NSSound.Name? {
-        switch cue {
-        case .listeningStarted:
-            return NSSound.Name("Pop")
-        case .listeningEnded:
-            return NSSound.Name("Bottle")
-        case .runSucceeded:
-            return NSSound.Name("Glass")
-        case .runFailed:
-            return NSSound.Name("Basso")
-        case .approvalRequested:
-            return NSSound.Name("Funk")
-        }
     }
 }

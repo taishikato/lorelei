@@ -2048,11 +2048,7 @@ final class CompanionManager: ObservableObject {
     private func setRunStatusTranscribing() {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
-        let shouldPlayCue = runStatus != .transcribing && !isFinderTurn
         runStatus = .transcribing
-        if shouldPlayCue {
-            audioFeedback.play(.listeningEnded, spokenSummary: nil)
-        }
         armTranscribingWatchdog()
     }
 
@@ -2071,12 +2067,8 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
-        let shouldPlayCue = runStatus == .listening
         currentActivity = "Dictating…"
         runStatus = .working("Dictating…")
-        if shouldPlayCue {
-            audioFeedback.play(.listeningEnded, spokenSummary: nil)
-        }
     }
 
     /// Clears listening/processing UI after system dictation finishes
