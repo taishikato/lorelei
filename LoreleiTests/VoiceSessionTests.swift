@@ -334,7 +334,7 @@ struct VoiceSessionTests {
     }
 
     /// Someone else talks while the question is on screen.
-    @Test(arguments: ["They lined the pumpkins up", "they lined the pumpkins off", "What a day"])
+    @Test(arguments: ["They lined the pumpkins up", "they lined the pumpkins off", "What a day", "No big deal"])
     func talkIsNoAnswer(_ talk: String) async throws {
         try await start()
         say("Sort by")
@@ -1163,7 +1163,9 @@ struct SpokenRequestTests {
 
     @Test(arguments: [
         "No, I told him already", "Wait, the dog is out", "Actually, did you eat?", "No, thanks.", "Okay, lunch time",
-        "No worries.", "Sorry, go ahead.", "Actually, let's get lunch.", "Sorry about that."
+        "No worries.", "Sorry, go ahead.", "Actually, let's get lunch.", "Sorry about that.",
+        "No big deal.", "Wait, listen to this.", "Sorry, give me some space.", "Wait, heavy traffic ahead.",
+        "Actually, what's his name?", "Sorry, wrong size."
     ]) func talkRightAfterARequestIsNoLostCorrection(_ words: String) {
         let heard = hear([(0, "Sort by size."), (600, words), (2_000, "By name.")])
         #expect(heard[1] != .unclear)

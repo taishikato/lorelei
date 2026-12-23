@@ -164,7 +164,8 @@ nonisolated struct SpokenRequest: Sendable {
                 || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
             // 'No worries' is no correction, and nothing may answer it.
-            let isAboutFinder = FinderEvidence.namesAnything(in: sentence)
+            let isAboutFinder = Self.matches(Self.exactName, sentence)
+                && Self.matches("\\b(by|my|as|view|instead|i (mean|meant))\\b", sentence)
             if isCorrecting || isAboutFinder, Self.takesBack(sentence),
                let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting {
                 forget()
@@ -331,7 +332,9 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     private static func isAnswer(_ text: String) -> Bool {
-        isOpen(text) || matches(sortAnswer, text) || FinderEvidence.namesAnything(in: text) && !matches("\(lead)(\(story))\\b", text)
+        isOpen(text) || matches(sortAnswer, text)
+            || (matches(exactName, text) || matches("\(lead)(by|as|in|into|to)\\b", text) && FinderEvidence.namesAnything(in: text))
+                && !matches("\(lead)(\(story))\\b", text)
     }
 
     private static func isBegun(_ text: String) -> Bool {
@@ -423,6 +426,8 @@ nonisolated struct SpokenRequest: Sendable {
 
     /// 'By' is easily heard as 'my'.
     private static let sortAnswer = "^(by |my |the |file )*(?!(no|not|never|without) )(\\w+ )?(\(sortKeys))( \\w+){0,2}$"
+    /// Not 'no big deal' or 'listen', which only begin like one.
+    private static let exactName = "\\b(\(sortKeys)|icons?|list|columns?|gallery)\\b"
     private static let sortKeys = "name|size|kind|type|date|tags?|modified|created|added|opened"
     /// The ones that say all there is to say.
     private static let sortNames = "name|size|kind|type|tags?|date (last )?(modified|created|added|opened)|last (modified|opened)"
