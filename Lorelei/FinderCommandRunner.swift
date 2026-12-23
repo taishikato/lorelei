@@ -208,9 +208,14 @@ final class FinderCommandRunner {
         interrupted = nil
     }
 
-    func keepOnlyHeldView() {
+    /// The part that is asked about is in doubt, the other one is not.
+    func keepHeld(besides question: SpokenRequest.Question) {
         guard let held = interrupted else { return }
-        interrupted?.goal = Task { await held.goal.value.map { FinderGoal(view: $0.view) } }
+        switch question {
+        case .again: dropHeld()
+        case .sortByWhat: interrupted?.goal = Task { await held.goal.value.map { FinderGoal(view: $0.view) } }
+        case .whichView: interrupted?.goal = Task { await held.goal.value.map { FinderGoal(sort: $0.sort) } }
+        }
     }
 
     /// The front window, when Finder is in front.
@@ -290,7 +295,7 @@ final class FinderCommandRunner {
             interrupted = request.earlierGoal.map {
                 Request(place: request.place, interpretation: request.interpretation, goal: $0, earlierGoal: nil)
             }
-            keepOnlyHeldView()
+            keepHeld(besides: .sortByWhat)
             return .unclear
         case .question:
             guard let state = window.read(), state.place == request.place else { return .say("That window is gone.") }

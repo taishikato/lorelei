@@ -260,8 +260,13 @@ final class VoiceSession: ObservableObject {
         case .unclear:
             note("misunderstood, a correction")
             waiting?.cancel()
-            runner.dropHeld()
-            if spoken.isAsking { ask(.again) } else { show(SpokenRequest.Question.again.rawValue) }
+            if let question = spoken.question {
+                runner.keepHeld(besides: question)
+                ask(question)
+            } else {
+                runner.dropHeld()
+                show(SpokenRequest.Question.again.rawValue)
+            }
         case .unfinished:
             note("unfinished")
             if !isMoreComing { waitForTheRest() }
@@ -326,7 +331,7 @@ final class VoiceSession: ObservableObject {
             guard !Task.isCancelled else { return }
             // Outside Finder there is nothing to ask about.
             if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding), spokenPlace != nil {
-                runner.keepOnlyHeldView()
+                runner.keepHeld(besides: question)
                 ask(question)
             } else if runner.isHolding {
                 misunderstand("no rest")

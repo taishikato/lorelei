@@ -365,6 +365,8 @@ nonisolated enum FinderEvidence {
         for (from, to) in [
             ("[^a-z0-9]*[,.;:!?][^a-z0-9]*", " , "),
             ("[^a-z0-9,]+", " "),
+            // The recognizer sometimes puts a comma there, nobody pauses.
+            ("\\b(not|dont|without|dont use) , ", "$1 "),
             ("\\b(instead of|rather than) [^,]*", ""),
             ("\\bwhy dont you\\b", "please"),
             ("\\b(sort|sorting|order|arrange|organize|put)(( this| the| my| these| those| that| all)*)"

@@ -29,6 +29,7 @@ nonisolated struct SpokenRequest: Sendable {
 
     enum Question: String, Sendable {
         case sortByWhat = "Sort by what?"
+        case whichView = "Which view?"
         case again = "Say that again?"
     }
 
@@ -39,7 +40,7 @@ nonisolated struct SpokenRequest: Sendable {
     private var last: (text: String, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
     /// What was said to someone else, which 'and ...' goes on with.
     private var talk: (text: String, ended: ContinuousClock.Instant)?
-    private var question: Question?
+    private(set) var question: Question?
     private var stopped: ContinuousClock.Instant?
 
     /// How long an unfinished sentence waits before it is asked about. A
@@ -101,11 +102,17 @@ nonisolated struct SpokenRequest: Sendable {
         if isThanks { return .goOn }
 
         var text = words
+        // 'Sort by' and then 'no, icons' does not sort by anything.
+        let startsOver = unfinished.map { question != nil || Self.isBegun(Self.plain($0.text)) && !Self.isNegated(Self.plain($0.text)) } ?? false
+            && Self.correction(in: spoken) != nil
         // 'No.' and 'Icons.' ask for icons, and 'no icons' does not.
         let isCorrecting = unfinished.map { Self.matches("\(Self.lead)$", Self.plain($0.text) + " ") } ?? false
-        if let unfinished, !unfinished.text.isEmpty {
-            // 'No' and then a pause is not 'no icons'.
-            let pause = Self.matches("\\b(no|wait|actually|sorry)$", Self.plain(unfinished.text)) ? ", " : " "
+        if let unfinished, !unfinished.text.isEmpty, !startsOver {
+            let before = Self.plain(unfinished.text)
+            // 'No' and then a pause is not 'no icons'. The recognizer's
+            // commas do not tell the two apart, a pause does.
+            let pause = isCorrecting && Self.matches("\\b(\(Self.doubtful))$", before) ? " wait, "
+                : Self.matches("\\b(no|wait|actually|sorry)$", before) ? ", " : " "
             text = Self.open(unfinished.text) + pause + words
         } else if let last, isSameBreath, Self.matches("^view\\b", spoken),
                   Self.matches("\\b(icons?|list|columns?|gallery)$", Self.plain(last.text)) {
@@ -121,6 +128,21 @@ nonisolated struct SpokenRequest: Sendable {
             text = Self.open(talk.text) + " " + text
         }
         talk = nil
+        let hasTopic = question != nil
+            || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
+        switch isMoreComing ? nil : Self.correction(in: Self.plain(text)) {
+        case .wanted(let whole) where hasTopic:
+            text = whole
+        case .takenBack where hasTopic:
+            forget()
+            return .stop
+        case .doubtful(let next) where hasTopic || Self.matches("\\b(\(Self.finderOnly))\\b", spoken):
+            forget()
+            question = next
+            return .unclear
+        default:
+            break
+        }
         if question == .sortByWhat, Self.matches(Self.sortAnswer, spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
@@ -129,9 +151,6 @@ nonisolated struct SpokenRequest: Sendable {
             of: "(^|\\b(actually|wait|oh|sorry),? )no (?=(sort|order|arrange|show|make|put|switch|use|change)\\b.*\\b(by|as|to|in)\\b)",
             with: "$1no, ", options: [.regularExpression, .caseInsensitive]
         )
-        let hasTopic = question != nil
-            || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
-        if hasTopic, !isMoreComing, let whole = Self.correction(in: Self.plain(text)) { text = whole }
         let sentence = Self.plain(text)
         if isMoreComing || Self.isOpen(sentence) {
             unfinished = (text, ended + patience, ended + (Self.isBegun(sentence) ? patience * 3 : patience))
@@ -224,7 +243,7 @@ nonisolated struct SpokenRequest: Sendable {
     /// Ways to end that promise more to come.
     private static let openEnds = [
         "actually", "wait", "no", "hold on", "sorry", "i mean", "um", "uh", "and", "then", "or", "but", "by", "as",
-        "in", "into", "to", "with", "the", "a", "an", "my", "of", "don't", "do not", "not", "without", "you know",
+        "in", "into", "to", "with", "the", "a", "an", "my", "of", "scratch that", "don't", "do not", "not", "without", "you know",
         "by date", "by file", "how", "what", "which", "when", "their", "its", "each", "every"
     ].joined(separator: "|")
     /// Where talk about other things breaks off before it is whole.
@@ -268,18 +287,39 @@ nonisolated struct SpokenRequest: Sendable {
         afterCue(text).map { !$0.isEmpty && !matches("^(\(story))\\b", $0) } ?? false
     }
 
-    /// 'Sorry, I meant size' and 'no, icons', made whole. One name and nothing
-    /// else: 'no, one size fits all' asks for nothing.
-    private static func correction(in text: String) -> String? {
-        guard var name = afterCue(text) else { return nil }
-        name = name.replacingOccurrences(of: "^(by |as |the )+|( please| instead)+$", with: "", options: .regularExpression)
-        return switch name {
-        case "name", "size", "kind", "type", "tag", "tags": "sort by \(name)"
-        case "icon", "icons": "icon view"
-        case "list", "gallery": "\(name) view"
-        case "column", "columns": "column view"
-        default: nil
+    /// What it means to say one name, and nothing else, after a cue.
+    private enum Correction {
+        /// 'Sorry, I meant size', made whole.
+        case wanted(String)
+        /// 'Never mind the list' asks for nothing else.
+        case takenBack
+        /// 'No icons' and 'no, icons' sound the same.
+        case doubtful(Question)
+    }
+
+    /// 'No, one size fits all' has more than a name in it and is none of these.
+    private static func correction(in text: String) -> Correction? {
+        guard let rest = afterCue(text) else { return nil }
+        let cues = text.dropLast(rest.count).trimmingCharacters(in: .whitespaces)
+        let name = rest.replacingOccurrences(
+            of: "^(about |by |as |in |the |that |this |a |an )+|( please| instead)*$", with: "", options: .regularExpression
+        )
+        let whole: String, question: Question
+        switch name {
+        case "icon", "icons", "icon view", "icons view": (whole, question) = ("icon view", .whichView)
+        case "list", "list view": (whole, question) = ("list view", .whichView)
+        case "gallery", "gallery view": (whole, question) = ("gallery view", .whichView)
+        case "column", "columns", "column view", "columns view": (whole, question) = ("column view", .whichView)
+        case _ where matches("^(\(sortNames))$", name): (whole, question) = ("sort by \(name)", .sortByWhat)
+        default: return nil
         }
+        if matches("\\b(\(retraction))$", cues) {
+            if matches("^(about )?(the|that|this) ", rest) { return .takenBack }
+            return matches(" instead\\b", rest) ? .wanted(whole) : .doubtful(question)
+        }
+        // 'No the list' and 'no by size' are not English, so there was a pause.
+        let isDoubtful = matches("\\bno$", cues) && !matches("^(by|as|in|the|that|this|a|an) | instead\\b", rest)
+        return isDoubtful ? .doubtful(question) : .wanted(whole)
     }
 
     /// What follows 'sorry', 'no, wait' and the like. Nil without them.
@@ -324,8 +364,10 @@ nonisolated struct SpokenRequest: Sendable {
     /// Said before getting to the point.
     private static let lead = "^((\(fillers)|\(cue)|and|then|also|but|now|please|finder|you know|just|maybe|let's see) )*"
     /// The part of it that takes back what was said before.
-    private static let cue = "actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|never mind|nevermind|scratch that"
-        + "|forget it|on second thought|instead"
+    private static let cue = "actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|on second thought|instead|\(retraction)"
+    /// These can also be about the very thing that is named next.
+    private static let retraction = "never mind|nevermind|scratch that|forget it"
+    private static let doubtful = "no|\(retraction)"
     /// The part of it that says nothing at all.
     private static let fillers = "um|uh|hmm|oh|ah|er|ok|okay|hey|alright|all right|right|so|well|lorelei|yeah|yes|great|good|perfect"
         + "|cool|nice|thanks|thank you"
@@ -380,8 +422,10 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     /// 'By' is easily heard as 'my'.
-    private static let sortAnswer = "^(by |my |the |file )*(\\w+ )?(\(sortKeys))( \\w+){0,2}$"
+    private static let sortAnswer = "^(by |my |the |file )*(?!(no|not|never|without) )(\\w+ )?(\(sortKeys))( \\w+){0,2}$"
     private static let sortKeys = "name|size|kind|type|date|tags?|modified|created|added|opened"
+    /// The ones that say all there is to say.
+    private static let sortNames = "name|size|kind|type|tags?|date (last )?(modified|created|added|opened)|last (modified|opened)"
 
     /// The recognizer ends every part with a period, also in mid-sentence.
     /// 'Do not sort these. By size.' would ask for the size.

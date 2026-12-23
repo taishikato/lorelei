@@ -224,6 +224,11 @@ struct FinderEvidenceTests {
 
 /// A misheard correction must not fall back on what it corrects.
 struct FinderCorrectionEvidenceTests {
+    /// Nobody pauses there, but the recognizer sometimes writes a comma.
+    @Test(arguments: ["Not, by size.", "Actually not, by size", "Don't, sort by size."]) func aCommaDoesNotUndoANegation(_ words: String) {
+        #expect(FinderEvidence.request(FinderGoal(sort: .size), from: words) == .stop)
+    }
+
     @Test(arguments: ["Sort by size, actually thought my aim", "Sort by size. Wait, sorry, it by tame"])
     func aCorrectionNobodyUnderstoodIsUnclear(_ transcript: String) {
         #expect(FinderEvidence.request(FinderGoal(sort: .size), from: transcript) == .unclear)

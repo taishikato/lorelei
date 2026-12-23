@@ -110,6 +110,59 @@ struct VoiceSessionTests {
         #expect(interpreter.asked == ["Actually, sort by name"])
     }
 
+    /// Finished, still going on, or waiting for an answer.
+    @Test(arguments: ["done", "running", "asked"], [
+        ("Never mind the list.", ""), ("No icons.", "Which view?"), ("No, icons.", "Which view?"),
+        ("Forget it, no tags.", "Sort by what?"), ("Never mind the size", "")
+    ]) func takingSomethingBackChangesNothing(_ state: String, _ said: (words: String, reply: String)) async throws {
+        try await start()
+        var voice: ContinuousClock.Instant?
+        if state == "running" { window.afterPress = { [listener] _ in if voice == nil { voice = listener.begin() } } }
+        say("Show this folder as a list and sort by size")
+        if state == "running" {
+            try await wait("the first step") { voice != nil }
+        } else {
+            try await settle()
+        }
+        if state == "asked" {
+            say("Actually, sort by")
+            try await wait("the question") { session.message == "Sort by what?" }
+        }
+        let before = window.pressed
+        listener.finish(voice ?? listener.begin(), said.words)
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(window.pressed == before)
+        #expect(session.work == .none)
+        #expect((session.message ?? "") == said.reply)
+        say("What a lovely day")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(window.pressed == before)
+    }
+
+    @Test func aCorrectionCanComeInsteadOfTheRest() async throws {
+        try await start()
+        say("Sort by name")
+        try await settle()
+        say("Actually, sort by")
+        say("Sorry, columns.")
+        try await settle()
+        #expect(window.pressed == [.sort(.name), .view(.columns)])
+    }
+
+    /// What the correction left alone still counts.
+    @Test func anAnswerKeepsTheRestOfWhatWasHeld() async throws {
+        try await start()
+        var voice: ContinuousClock.Instant?
+        window.afterPress = { [listener] _ in if voice == nil { voice = listener.begin() } }
+        say("Show this folder as a list and sort by size")
+        try await wait("the first step") { voice != nil }
+        listener.finish(try #require(voice), "No, icons.")
+        #expect(session.message == "Which view?")
+        say("Icons.")
+        try await settle()
+        #expect(window.pressed == [.view(.list), .view(.icons), .sort(.size)])
+    }
+
     /// Nothing may be sent once someone speaks, long before the words come.
     @Test func aVoiceHoldsTheRestBeforeItsWordsAreKnown() async throws {
         try await start()
@@ -1044,14 +1097,49 @@ struct SpokenRequestTests {
 
     @Test(arguments: [
         (["Sorry, I meant size."], "sort by size"), (["Sorry.", "I meant size."], "sort by size"),
-        (["No, kind."], "sort by kind"), (["Actually,", "tags"], "sort by tags"), (["No, by type please."], "sort by type"),
-        (["Sorry, I meant icons."], "icon view"), (["No wait, the list."], "list view"), (["No, columns instead."], "column view")
+        (["No.", "Kind."], "sort by kind"), (["Actually,", "tags"], "sort by tags"), (["No, by type please."], "sort by type"),
+        (["Sorry, I meant icons."], "icon view"), (["No wait, the list."], "list view"), (["No, columns instead."], "column view"),
+        (["Nope, icons."], "icon view"), (["No, as a list."], "list view"), (["Never mind, size instead."], "sort by size"),
+        (["Scratch that.", "Tags."], "sort by tags")
     ]) func oneNameIsEnoughForACorrection(_ parts: [String], _ whole: String) {
         #expect(hear([(0, "Sort by name.")] + parts.map { (900, $0) }).last == .request(whole, isAddressed: true))
         #expect(hear([(0, "What a day.")] + parts.map { (900, $0) }).last == .nothing)
         if case .request = hear([(0, "Don't sort these files.")] + parts.map { (2_000, $0) }).last {
             Issue.record("nothing goes on from a refusal")
         }
+    }
+
+    private static let names = [
+        "icons", "icon view", "list", "list view", "columns", "gallery view", "name", "size", "kind", "type", "tags", "date modified"
+    ]
+
+    /// 'No icons' and 'no, icons' sound the same, and the recognizer guesses
+    /// the comma. So neither changes anything, and one more word settles it.
+    @Test(arguments: ["No", "Oh no", "Actually no", "Sorry, no", "Wait, no", "No no", "Never mind", "Forget it", "Scratch that", "Forget it, no"], names)
+    func aNameThatMayBeTakenBackIsAskedFor(_ cue: String, _ name: String) {
+        for words in ["\(cue) \(name).", "\(cue), \(name).", "\(cue). \(name) please."] {
+            let heard = hear([(0, "Show this as a list and sort by kind."), (900, words), (900, name)])
+            #expect(heard[1] == .unclear, "\(words)")
+            guard case .request = heard[2] else {
+                Issue.record("'\(name)' answers the question after '\(words)'")
+                continue
+            }
+            #expect(hear([(0, "Show this as a list and sort by kind."), (900, words), (900, words)]).last == .unclear)
+        }
+    }
+
+    @Test(arguments: ["Never mind", "No, never mind", "Forget it,", "Never mind about"], ["icons", "list", "columns", "size", "kind", "tags"])
+    func aNameThatIsTakenBackAsksForNothing(_ cue: String, _ name: String) {
+        #expect(hear([(0, "Sort by name."), (900, "\(cue) the \(name)."), (900, name)]).suffix(2) == [.stop, .nothing])
+    }
+
+    /// What was asked for is no reason to take 'not size' for 'size'.
+    @Test(arguments: ["No size.", "Not size.", "Never by size.", "Not by size."]) func aRefusalIsNoAnswer(_ words: String) {
+        var spoken = SpokenRequest()
+        _ = spoken.hear("Sort by", began: start, ended: start)
+        #expect(spoken.giveUpWaiting(isCorrecting: false) == .sortByWhat)
+        let meaning = spoken.hear(words, began: start + .seconds(3), ended: start + .seconds(4))
+        if case .request(let text, _) = meaning, FinderPhraseParser.parse(text) != nil { Issue.record("'\(words)' sorts by size") }
     }
 
     @Test(arguments: ["No, one size fits all.", "Actually, that's very kind of you.", "No, the name is Bob.", "Size.", "Actually, name one."])
