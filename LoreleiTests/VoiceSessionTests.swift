@@ -1025,6 +1025,31 @@ struct SpokenRequestTests {
         #expect(hear([(0, "What a day"), (600, words)]).last == .nothing)
     }
 
+    @Test(arguments: [
+        (["Sorry, I meant size."], "sort by size"), (["Sorry.", "I meant size."], "sort by size"),
+        (["No, kind."], "sort by kind"), (["Actually,", "tags"], "sort by tags"), (["No, by type please."], "sort by type"),
+        (["Sorry, I meant icons."], "icon view"), (["No wait, the list."], "list view"), (["No, columns instead."], "column view")
+    ]) func oneNameIsEnoughForACorrection(_ parts: [String], _ whole: String) {
+        #expect(hear([(0, "Sort by name.")] + parts.map { (900, $0) }).last == .request(whole, isAddressed: true))
+        #expect(hear([(0, "What a day.")] + parts.map { (900, $0) }).last == .nothing)
+        if case .request = hear([(0, "Don't sort these files.")] + parts.map { (2_000, $0) }).last {
+            Issue.record("nothing goes on from a refusal")
+        }
+    }
+
+    @Test(arguments: ["No, one size fits all.", "Actually, that's very kind of you.", "No, the name is Bob.", "Size.", "Actually, name one."])
+    func aNameAmongOtherWordsIsNoCorrection(_ words: String) {
+        if case .request = hear([(0, "Sort by name."), (900, words)]).last { Issue.record("'\(words)' is talk") }
+    }
+
+    @Test func aNameIsNoCorrectionWhileMoreIsComing() {
+        var spoken = SpokenRequest()
+        _ = spoken.hear("Sort by size.", began: start, ended: start + .seconds(1))
+        #expect(spoken.hear("No, name", began: start + .seconds(2), ended: start + .seconds(3), isMoreComing: true) == .unfinished)
+        let rest = spoken.hear("one good reason", began: start + .milliseconds(3_300), ended: start + .seconds(4))
+        if case .request = rest { Issue.record("it is talk") }
+    }
+
     /// 'By size' after a misheard 'do not' may be what is not wanted.
     @Test func aLostNegationIsNoTopic() {
         #expect(hear([(0, "Sort by name."), (600, "Actually no, sword not by kind"), (2_000, "By size.")]).suffix(2)

@@ -129,6 +129,9 @@ nonisolated struct SpokenRequest: Sendable {
             of: "(^|\\b(actually|wait|oh|sorry),? )no (?=(sort|order|arrange|show|make|put|switch|use|change)\\b.*\\b(by|as|to|in)\\b)",
             with: "$1no, ", options: [.regularExpression, .caseInsensitive]
         )
+        let hasTopic = question != nil
+            || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
+        if hasTopic, !isMoreComing, let whole = Self.correction(in: Self.plain(text)) { text = whole }
         let sentence = Self.plain(text)
         if isMoreComing || Self.isOpen(sentence) {
             unfinished = (text, ended + patience, ended + (Self.isBegun(sentence) ? patience * 3 : patience))
@@ -136,8 +139,6 @@ nonisolated struct SpokenRequest: Sendable {
         }
         unfinished = nil
 
-        let hasTopic = question != nil
-            || (last.map { $0.isTopic && $0.ended.duration(to: began) < Self.sameTopic } ?? false)
         // 'And open the first one', right after a request, is one as well.
         let goesOn = isSameBreath && Self.matches("^(and|then|also|but)\\b", sentence)
         guard goesOn || Self.isInstruction(sentence)
@@ -264,10 +265,29 @@ nonisolated struct SpokenRequest: Sendable {
 
     /// 'Actually no, sword by tags'. 'No, I told him' is said to someone else.
     private static func takesBack(_ text: String) -> Bool {
+        afterCue(text).map { !$0.isEmpty && !matches("^(\(story))\\b", $0) } ?? false
+    }
+
+    /// 'Sorry, I meant size' and 'no, icons', made whole. One name and nothing
+    /// else: 'no, one size fits all' asks for nothing.
+    private static func correction(in text: String) -> String? {
+        guard var name = afterCue(text) else { return nil }
+        name = name.replacingOccurrences(of: "^(by |as |the )+|( please| instead)+$", with: "", options: .regularExpression)
+        return switch name {
+        case "name", "size", "kind", "type", "tag", "tags": "sort by \(name)"
+        case "icon", "icons": "icon view"
+        case "list", "gallery": "\(name) view"
+        case "column", "columns": "column view"
+        default: nil
+        }
+    }
+
+    /// What follows 'sorry', 'no, wait' and the like. Nil without them.
+    private static func afterCue(_ text: String) -> String? {
         let text = text + " "
-        guard let lead = text.range(of: Self.lead, options: .regularExpression) else { return false }
-        let rest = String(text[lead.upperBound...])
-        return matches("\\b(\(cue)) ", String(text[lead])) && !rest.isEmpty && !matches("^(\(story))\\b", rest)
+        guard let lead = text.range(of: Self.lead, options: .regularExpression),
+              matches("\\b(\(cue)) ", String(text[lead])) else { return nil }
+        return text[lead.upperBound...].trimmingCharacters(in: .whitespaces)
     }
 
     private static func isAnswer(_ text: String) -> Bool {
