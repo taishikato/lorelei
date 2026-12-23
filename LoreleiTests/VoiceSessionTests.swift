@@ -802,7 +802,7 @@ struct VoiceSessionShortcutTests {
         try await waitForTheEnd()
     }
 
-    /// The path bar goes away for a moment while the view changes.
+    /// Finder may not tell its folder for a moment.
     @Test func aTrialOutlivesAMomentWithoutItsFolder() async throws {
         startTrial(StringRecorder())
         try await start()

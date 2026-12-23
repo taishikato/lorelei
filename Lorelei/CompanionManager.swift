@@ -919,7 +919,7 @@ final class CompanionManager: ObservableObject {
                 case .lost:
                     addToFinderCheck(.lost)
                     endFinderCheck("the test window was lost")
-                // The path bar is gone for a moment while the view changes.
+                // Finder may be slow to tell. A longer silence ends it.
                 case .unknown where finderVoice != nil:
                     let since = unreadableSince ?? .now
                     unreadableSince = since
