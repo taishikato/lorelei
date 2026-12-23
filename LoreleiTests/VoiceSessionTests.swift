@@ -13,7 +13,7 @@ import Testing
 @testable import Lorelei
 
 @MainActor
-private final class ScriptedListener: SpeechListening {
+final class ScriptedListener: SpeechListening {
     struct Broken: Error {}
     var level: Float = 0
     var isBroken = false
@@ -679,7 +679,7 @@ struct VoiceSessionTests {
     @Test func namesTheFolderItWouldChange() async throws {
         try await start()
         #expect(session.place == "Quarterly Reports")
-        #expect(session.title == "Listening")
+        #expect(session.status == "Listening")
     }
 
     @Test func saysWhyItIsNotListening() async throws {

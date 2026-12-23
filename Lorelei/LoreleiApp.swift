@@ -151,6 +151,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
+    private var voiceSessionPanelController: VoiceSessionPanelController?
     private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
@@ -207,6 +208,13 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             andEventID: AEEventID(kAEGetURL)
         )
 #endif
+        voiceSessionPanelController = companionManager.voiceSession.map {
+            VoiceSessionPanelController(session: $0) {
+                guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                else { return }
+                NSWorkspace.shared.open(url)
+            }
+        }
         toolbarController?.show()
         // Guide fresh installs through a first-run flow before falling back
         // to auto-opening settings when permissions are missing or revoked.

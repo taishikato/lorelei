@@ -40,6 +40,17 @@ enum BuddyPushToTalkShortcut {
             }
         }
 
+        /// As menus write it.
+        var keySymbols: String {
+            switch self {
+            case .shiftFunction: "⇧fn"
+            case .controlOption: "⌃⌥"
+            case .shiftControl: "⌃⇧"
+            case .controlOptionSpace: "⌃⌥Space"
+            case .shiftControlSpace: "⌃⇧Space"
+            }
+        }
+
         var keyCapsuleLabels: [String] {
             switch self {
             case .shiftFunction:

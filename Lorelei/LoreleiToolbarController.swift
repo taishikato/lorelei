@@ -16,7 +16,6 @@ final class LoreleiToolbarExpansionState: ObservableObject {
     /// controller so the view never has to re-derive it from window bounds
     /// (the expanded window is wider than the island).
     @Published var islandSize: CGSize = .zero
-    @Published var showsVoiceSession = false
 }
 
 /// The toolbar's panel. Borderless non-activating panels refuse key status
@@ -91,25 +90,10 @@ final class LoreleiToolbarController {
 
         if let session = companionManager.voiceSession {
             voiceSessionCancellable = session.$microphone.combineLatest(session.$message)
-                .map(VoiceSession.isShown)
+                .map { microphone, message in microphone != .off || message != nil }
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] in self?.setVoiceSessionShown($0) }
-        }
-    }
-
-    private func setVoiceSessionShown(_ isShown: Bool) {
-        if isShown {
-            setExpanded(false)
-            expansionState.showsVoiceSession = true
-            if let panel { positionPanel(panel) }
-        } else if expansionState.showsVoiceSession {
-            expansionState.showsVoiceSession = false
-            // The window shrinks once the tray has slid away.
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, !self.expansionState.showsVoiceSession, let panel = self.panel else { return }
-                self.positionPanel(panel)
-            }
+                .sink { [weak self] isShown in if isShown { self?.setExpanded(false) } }
         }
     }
 
@@ -303,7 +287,7 @@ final class LoreleiToolbarController {
             companionManager: companionManager,
             expansionState: expansionState,
             toggleExpansion: { [weak self] in
-                guard let self, !expansionState.showsVoiceSession else { return }
+                guard let self else { return }
                 setExpanded(!isExpanded)
             },
             openSettings: { [weak self] in
@@ -349,16 +333,11 @@ final class LoreleiToolbarController {
                 )
             )
         }
-        let collapsed = Self.collapsedWindowSize(
+        return Self.collapsedWindowSize(
             screenFrame: screen.frame,
             safeAreaTop: screen.safeAreaInsets.top,
             auxiliaryTopLeftWidth: Self.auxiliaryWidth(screen.auxiliaryTopLeftArea),
             auxiliaryTopRightWidth: Self.auxiliaryWidth(screen.auxiliaryTopRightArea)
-        )
-        guard expansionState.showsVoiceSession else { return collapsed }
-        return CGSize(
-            width: max(collapsed.width, VoiceSessionTray.size.width),
-            height: islandSizeForScreen(screen).height + VoiceSessionTray.size.height
         )
     }
 
@@ -396,10 +375,7 @@ final class LoreleiToolbarController {
                 windowSize: size
             )
         } else {
-            islandHostingView?.traySize = expansionState.showsVoiceSession
-                ? VoiceSessionTray.size
-                : CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
-            let trayVisible = expansionState.showsVoiceSession || IslandActivity
+            let trayVisible = IslandActivity
                 .activity(for: companionManager.runStatus).showsTray
             islandHostingView?.trayVisible = trayVisible
             let windowHeight = trayVisible
@@ -445,7 +421,7 @@ final class LoreleiToolbarController {
 final class IslandClickRegionHostingView<Content: View>: NSHostingView<Content> {
     var clickRegionEnabled = false
     var trayVisible = false
-    var traySize = CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
+    private let traySize = CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard clickRegionEnabled else {
