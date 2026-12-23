@@ -48,6 +48,19 @@ struct LoreleiMenuBarTests {
         session.end()
     }
 
+    @Test func waitsForDictationToFinish() throws {
+        let session = VoiceSession(
+            runner: makeFinderRunner(FakeFinderWindow(), FakeFinderInterpreter()), listener: ScriptedListener(), absences: []
+        )
+        let (items, manager) = try makeItems(with: session)
+        #expect(items.prefix(2).allSatisfy { $0.isEnabled })
+        session.canListen = { false }
+        let controller = LoreleiMenuBarController(
+            companionManager: manager, actions: .init(openAgent: {}, openHistory: {}, openSettings: {})
+        )
+        #expect(controller.makeItems().prefix(2).allSatisfy { !$0.isEnabled })
+    }
+
     @Test func saysHowToTalkWithoutOne() throws {
         let items = try makeItems(with: nil).items
         #expect(titles(items).prefix(2) == ["Hold to Talk", "-"])

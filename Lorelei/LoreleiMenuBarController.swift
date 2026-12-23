@@ -51,7 +51,11 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
                 if session.isActive { session.end() } else { session.start() }
             }
             talk.badge = NSMenuItemBadge(string: keys)
-            items += [talk, ActionMenuItem("Type a Request…") { session.beginTyping() }]
+            let type = ActionMenuItem("Type a Request…") { session.beginTyping() }
+            // Dictation pastes into the field that has the keyboard, so
+            // nothing may open one of its own meanwhile.
+            for item in [talk, type] { item.isEnabled = session.isActive || session.canListen() }
+            items += [talk, type]
         } else {
             let hint = NSMenuItem(title: "Hold to Talk", action: nil, keyEquivalent: "")
             hint.badge = NSMenuItemBadge(string: keys)
@@ -117,6 +121,7 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
                 context.addPath(path)
                 context.strokePath()
             }
+            context.setStrokeColor(.black)
             context.setLineCap(.round)
             context.setLineJoin(.round)
             context.beginTransparencyLayer(auxiliaryInfo: nil)
