@@ -77,16 +77,23 @@ enum LoreleiDebugURLHandler {
 
 #if DEBUG
     /// Parses `lorelei://finder-voice?folder=PATH`, with one `say=...` for
-    /// each sentence the user is going to say. `words=FILE` also keeps what
-    /// was recognized, in a file that is there already.
+    /// each sentence the user is going to say.
     static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-voice",
               let folder = components.queryItems?.first(where: { $0.name == "folder" })?.value, !folder.isEmpty
         else { return nil }
         let sentences = components.queryItems?.filter { $0.name == "say" }.compactMap(\.value) ?? []
-        let wordsFile = components.queryItems?.first { $0.name == "words" }?.value
-        return FinderVoiceTrialRequest(folder: folder, sentences: sentences, wordsFile: wordsFile)
+        return FinderVoiceTrialRequest(folder: folder, sentences: sentences, wordsFile: trialWordsFile())
+    }
+
+    /// `open Lorelei.app --args -LoreleiFinderTrialWords FILE`, for one trial
+    /// the user agreed to. Any app can open a link and settings outlive the
+    /// trial, so neither can ask for words to be kept.
+    static func trialWordsFile(
+        launchedWith arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    ) -> String? {
+        arguments["LoreleiFinderTrialWords"] as? String
     }
 #endif
 
