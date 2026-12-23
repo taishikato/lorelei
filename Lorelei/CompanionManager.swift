@@ -1794,7 +1794,6 @@ final class CompanionManager: ObservableObject {
         let installation = resolvedComputerUseInstallation()
         if located != nil, installation == nil {
             LoreleiDiagLog.log("computerUse: gated - host app not running")
-            dictationHUD.show("Computer Use off - Codex app is not running")
         }
         let appServerPrompt = CodexPromptBuilder.desktopActionPrompt(
             for: prompt,

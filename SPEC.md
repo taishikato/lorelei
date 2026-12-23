@@ -93,7 +93,7 @@ The matching is English only.
 
 - A desktop turn uses OpenAI's Computer Use plugin when the plugin is installed and the ChatGPT or Codex app is running ([ADR 0004](docs/adr/0004-prefer-official-computer-use.md)).
   Otherwise it uses the `lorelei.*` tools.
-- When the plugin is installed but neither app is running, Lorelei says that Computer Use is off.
+  Lorelei does not announce the change, because the turn works either way.
 - The turn's Codex sandbox is read-only, so a shell command can write files only after the user accepts an approval.
 - The prompt forbids driving the UI through shell commands or AppleScript.
 - When Codex gives a bundle identifier, only the app with that identifier is matched or opened.
