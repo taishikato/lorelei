@@ -355,7 +355,7 @@ nonisolated struct SpokenRequest: Sendable {
     /// a request or a question to go on from.
     private static func isShort(_ text: String) -> Bool {
         (FinderPhraseParser.parse(text) != nil || requestShapes.contains { matches($0, text) })
-            && matches("\(lead)(just |maybe |rather )?(\(things)|name|size|kind|type|date|tags?|alphabet\\w*)\\b", text)
+            && matches("\(lead)(just |maybe |rather )?(\(ways)|(\(pronouns))( (folder|files?|window|ones?))?( \\w+ed)? (by|as|in|into|to)|name|size|kind|type|date|tags?|alphabet\\w*)\\b", text)
     }
 
     private static func isQuestion(_ text: String) -> Bool {
@@ -401,8 +401,11 @@ nonisolated struct SpokenRequest: Sendable {
         + "|this (is|was|has)|these (are|were)|did|does|do (you|we|they|i)|has|have (you|we|they)|had|was|were|is|are|who|when|why"
         + "|if|because|remember|everyone|everybody|somebody|someone|nobody|people|mom|dad)"
     private static let wish = "\(wrapper)|i (want|need)|i'd (like|love|prefer|rather)|i would (like|love|prefer|rather)|how about|what about"
-    private static let things = "(sorted|ordered|arranged|organized) by|by|as|in|into|to|with|not|icons?|list|columns?|gallery|grid|(an? |the )?(icons?|list|columns?|gallery|grid)"
-        + "|this|these|it|everything|newest|oldest|latest|biggest|largest|smallest|most recent"
+    private static let things = "\(ways)|\(pronouns)"
+    /// 'This Saturday' and 'it drives me crazy' begin like that too.
+    private static let pronouns = "this|these|it|everything"
+    private static let ways = "(sorted|ordered|arranged|organized) by|by|as|in|into|to|with|not|icons?|list|columns?|gallery|grid|(an? |the )?(icons?|list|columns?|gallery|grid)"
+        + "|newest|oldest|latest|biggest|largest|smallest|most recent"
 
     private static let requestShapes = [
         "\\b(sort|order|arrang|organi|group|line)\\w* .*\\b(by|according|alphabetical\\w*|when|together|first|last)\\b",

@@ -1238,6 +1238,21 @@ struct SpokenRequestTests {
         }
     }
 
+    @Test(arguments: [
+        "It drives me crazy when you don't sort the silverware by kind in the tray.",
+        "This Saturday I'm organizing the garage tools by type on the pegboard."
+    ]) func aStoryRightAfterARequestIsStillOne(_ words: String) {
+        #expect(hear([(0, "Sort by size."), (600, words)]).last == .nothing)
+    }
+
+    @Test(arguments: ["This by name", "It as a list, please.", "These files by kind", "Everything sorted by tags"])
+    func aShortRequestCanSayWhatItIsAbout(_ words: String) {
+        guard case .request = hear([(0, "Sort by size."), (900, words)]).last else {
+            Issue.record("'\(words)' goes on from the last request")
+            return
+        }
+    }
+
     @Test func stopAndStopListeningDiffer() {
         #expect(hear([(0, "Stop.")]) == [.stop])
         #expect(hear([(0, "Never mind")]) == [.stop])
