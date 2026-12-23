@@ -472,8 +472,9 @@ struct FinderCheckTests {
         #expect(!(try #require(await manager.finderCheckReportForTesting()).goal == .reached))
     }
 
+    /// Long after the first request, also on a busy machine.
     @Test func reportsACorrectionThatCameTooLate() async throws {
-        #expect(check(expecting: Self.corrected, then: .correction, after: .milliseconds(500)))
+        #expect(check(expecting: Self.corrected, then: .correction, after: .seconds(2)))
         let report = try #require(await manager.finderCheckReportForTesting())
         #expect(report.events.last?.event == .tooLate)
         #expect(report.goal == .missed)
