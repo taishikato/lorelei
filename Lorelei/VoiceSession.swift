@@ -230,7 +230,6 @@ final class VoiceSession: ObservableObject {
     /// Before knowing what is said: it may be 'stop'.
     private func hold(for began: ContinuousClock.Instant) {
         let isFinderInFront = runner.beginListening(keepingHeld: true)
-        guard isActive else { return }
         // Nothing more is sent from here on.
         note(work == .none ? "held" : "held work")
         voices.append(Voice(began: began, place: runner.listeningPlace, isFinderInFront: isFinderInFront))

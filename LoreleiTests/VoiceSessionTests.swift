@@ -997,13 +997,29 @@ struct SpokenRequestTests {
 
     /// 'By size' after a misheard 'do not' may be what is not wanted.
     @Test func aLostNegationIsNoTopic() {
-        #expect(hear([(0, "Sort by name."), (600, "Actually don't sword these up"), (2_000, "By size.")]).suffix(2)
+        #expect(hear([(0, "Sort by name."), (600, "Actually no, sword not by kind"), (2_000, "By size.")]).suffix(2)
             == [.unclear, .nothing])
     }
 
-    @Test(arguments: ["No, I told him already", "Wait, the dog is out", "Actually, did you eat?", "No, thanks.", "Okay, lunch time"])
-    func talkRightAfterARequestIsNoLostCorrection(_ words: String) {
-        #expect(hear([(0, "Sort by size."), (600, words)]).last != .unclear)
+    @Test(arguments: [
+        "No, I told him already", "Wait, the dog is out", "Actually, did you eat?", "No, thanks.", "Okay, lunch time",
+        "No worries.", "Sorry, go ahead.", "Actually, let's get lunch.", "Sorry about that."
+    ]) func talkRightAfterARequestIsNoLostCorrection(_ words: String) {
+        let heard = hear([(0, "Sort by size."), (600, words), (2_000, "By name.")])
+        #expect(heard[1] != .unclear)
+        #expect(heard[2] == .nothing)
+    }
+
+    /// Thinking about it is not talk.
+    @Test(arguments: ["Actually,", "No, wait", "Hmm.", "Could you sort"]) func aPauseBeforeAChangeKeepsTheTopic(_ words: String) {
+        #expect(hear([(0, "Sort by size."), (600, words), (5_000, "By name.")]).last
+            == .request("By name.", isAddressed: false))
+    }
+
+    /// What was said is lost, so what answers it could be anything.
+    @Test func aCorrectionWithNothingOfFinderInItIsAskedForButNotAnswered() {
+        #expect(hear([(0, "Sort by size."), (600, "Sorry."), (400, "I meant dig"), (2_000, "By name.")]).suffix(2)
+            == [.unclear, .nothing])
     }
 
     @Test func umInsideARequestIsNothing() {

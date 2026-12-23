@@ -80,7 +80,13 @@ nonisolated struct SpokenRequest: Sendable {
             return .stop
         }
 
-        if let unfinished, began > unfinished.until { self.unfinished = nil }
+        if let unfinished, began > unfinished.until {
+            // The rest never came. Unless it was a request, or a pause before
+            // one, it was talk after all.
+            let text = Self.plain(unfinished.text)
+            if !text.isEmpty, !Self.isBegun(text), !Self.matches("\(Self.lead)$", text + " ") { last = nil }
+            self.unfinished = nil
+        }
         let isSameBreath = last.map { $0.ended.duration(to: began) < Self.sameBreath } ?? false
         let isThanks = (unfinished?.text ?? "").isEmpty && isSameBreath
             && (Self.matches("^(please|thanks|thank you|for me)( (please|thanks|thank you))?$", spoken) || Self.isReason(spoken))
@@ -137,10 +143,13 @@ nonisolated struct SpokenRequest: Sendable {
         guard goesOn || Self.isInstruction(sentence)
                 || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
-            if Self.takesBack(sentence), let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting {
+            // 'No worries' is no correction, and nothing may answer it.
+            let isAboutFinder = FinderEvidence.namesAnything(in: sentence)
+            if isCorrecting || isAboutFinder, Self.takesBack(sentence),
+               let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting {
                 forget()
                 // After a misheard 'do not ...', 'by size' may be what is not wanted.
-                if !Self.isNegated(sentence) { question = .again }
+                if isAboutFinder, !Self.isNegated(sentence) { question = .again }
                 return .unclear
             }
             last = nil
