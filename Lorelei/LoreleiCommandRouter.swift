@@ -187,32 +187,36 @@ struct LoreleiCommandRouter {
 
     private func normalizeCommand(_ command: String) -> String {
         let prefixes = [
-            "please ",
-            "hey lorelei ",
-            "lorelei ",
-            "hey ",
-            "can you ",
-            "could you ",
-            "would you ",
-            "will you ",
-            "i need you to ",
-            "i want you to ",
-            "i'd like you to ",
-            "i would like you to "
+            "please",
+            "hey lorelei",
+            "lorelei",
+            "hey",
+            "can you",
+            "could you",
+            "would you",
+            "will you",
+            "i need you to",
+            "i want you to",
+            "i'd like you to",
+            "i would like you to"
         ]
-        var normalized = command
+        // Speech recognition adds punctuation, as in "Lorelei, open Notes".
+        let separators: Set<Character> = [" ", ",", ".", "!"]
+        var normalized = Substring(command)
         var didStripPrefix = true
 
         while didStripPrefix {
             didStripPrefix = false
             for prefix in prefixes where normalized.hasPrefix(prefix) {
-                normalized.removeFirst(prefix.count)
+                let rest = normalized.dropFirst(prefix.count)
+                guard let next = rest.first, separators.contains(next) else { continue }
+                normalized = rest.drop(while: separators.contains)
                 didStripPrefix = true
                 break
             }
         }
 
-        return normalized
+        return String(normalized)
     }
 
     private func isQuestion(_ command: String) -> Bool {
@@ -230,25 +234,34 @@ struct LoreleiCommandRouter {
 
         // These auxiliaries never start an imperative, so whatever follows is
         // a question. Polite requests ("can you open...") lost their prefix in
-        // normalizeCommand. The last rows are what the tokenizer leaves of
+        // normalizeCommand. The last two rows are what the tokenizer leaves of
         // "isn't", "doesn't" and the like.
         let questionOnlyAuxiliaries: Set<String> = [
-            "should", "shall", "would", "could", "can", "will",
+            "should", "shall", "would", "could", "can", "will", "may", "might", "must",
             "does", "did", "is", "are", "was", "were", "am", "has", "had",
             "shouldn", "wouldn", "couldn", "won",
-            "doesn", "didn", "isn", "aren", "wasn", "weren", "hasn", "hadn"
+            "doesn", "didn", "isn", "aren", "wasn", "weren", "hasn", "hadn", "haven"
         ]
         if questionOnlyAuxiliaries.contains(firstToken) {
             return true
         }
 
-        // "do" also starts imperatives ("do a google search..."), so it needs
-        // a subject pronoun after it ("do you see...").
-        let subjects: Set<String> = [
-            "you", "i", "we", "they", "he", "she", "it",
-            "this", "that", "these", "those", "there", "lorelei"
-        ]
-        return firstToken == "do" && commandTokens.count > 1 && subjects.contains(commandTokens[1])
+        // "do", "have" and "don't" also start imperatives ("do a google
+        // search", "have Notes open", "don't open it"), so they need a subject
+        // pronoun after them ("do you see...").
+        let personalSubjects: Set<String> = ["you", "i", "we", "they", "he", "she"]
+        let subjects = personalSubjects.union(["it", "this", "that", "these", "those", "there", "lorelei"])
+        let following = commandTokens.dropFirst()
+        switch firstToken {
+        case "do":
+            return following.first.map(subjects.contains) ?? false
+        case "have":
+            return following.first.map(personalSubjects.contains) ?? false
+        case "don":
+            return following.first == "t" && following.dropFirst().first.map(personalSubjects.contains) ?? false
+        default:
+            return false
+        }
     }
 
     private func isStatusRequest(_ command: String) -> Bool {

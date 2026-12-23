@@ -168,10 +168,24 @@ struct CommandRouterTests {
             "should someone update the readme",
             "has the browser finished loading",
             "isn't the browser open",
-            "doesn’t the update fix it"
+            "doesn’t the update fix it",
+            "might the update break it",
+            "may I delete this branch",
+            "have we set up CI",
+            "haven't you launched it yet",
+            "don't we delete the temp file here",
+            "Lorelei, does the update fix it?",
+            "Hey, is my browser open?",
+            "Hey Lorelei, is my browser open?"
         ] {
             #expect(router.route(question) == .codexReadOnly(question))
         }
+        // 'have' and 'don't' start imperatives too, unless a person follows.
+        #expect(router.route("have Notes open") == .codexDesktopAction("have Notes open"))
+        #expect(router.route("don't open the browser") == .codexDesktopAction("don't open the browser"))
+        // The recognizer's punctuation does not hide a polite prefix.
+        #expect(router.route("Lorelei, open Notes.") == .codexDesktopAction("Lorelei, open Notes."))
+        #expect(router.route("Can you, please, open Notes?") == .codexDesktopAction("Can you, please, open Notes?"))
         // Polite requests still act, including one that wraps 'do ...'.
         #expect(router.route("can you open Notes") == .codexDesktopAction("can you open Notes"))
         #expect(router.route("can you do a google search for cats?") == .codexDesktopAction("can you do a google search for cats?"))
