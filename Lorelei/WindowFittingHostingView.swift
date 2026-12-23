@@ -8,7 +8,7 @@
 //  window's updateConstraints pass and AppKit throws: the hosting-view size
 //  extrema path crashed with the settings window open during edit churn, and
 //  hosting-controller preferredContentSize crashed at window open
-//  (both owner-reproduced; see plan 033/034 crash anatomy). This view instead
+//  (docs/investigations/swiftui-window-sizing-crash.md). This view instead
 //  re-measures after each layout pass and resizes the window on the next
 //  runloop hop, safely outside any constraints update.
 //

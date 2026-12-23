@@ -4,7 +4,7 @@
 //
 //  Frontmost-app context captured at Ctrl+Shift press so dictation cleanup
 //  can match the target app's writing style. Category mapping is an exact
-//  bundle-ID table: unknown apps get no hint and keep plan-020 behavior.
+//  bundle-ID table: unknown apps get no hint.
 //
 
 import Foundation
@@ -67,8 +67,7 @@ enum DictationAppCategory: String, Equatable, Sendable {
     }
 
     /// Style-only guidance appended to the cleanup prompt. Never permits
-    /// changing meaning; `.unknown` returns nil so the prompt stays
-    /// byte-identical to the plan-020 prompt.
+    /// changing meaning; `.unknown` returns nil, so its prompt has no hint.
     var styleHint: String? {
         switch self {
         case .email:

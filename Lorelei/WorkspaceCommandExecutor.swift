@@ -389,10 +389,10 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
         self.stderrCollector = stderrCollector
 
         stdout.fileHandleForReading.readabilityHandler = { handle in
-            stdoutCollector.append(handle.availableData)
+            stdoutCollector.readChunk(from: handle)
         }
         stderr.fileHandleForReading.readabilityHandler = { handle in
-            stderrCollector.append(handle.availableData)
+            stderrCollector.readChunk(from: handle)
         }
 
         let timeoutWorkItem = DispatchWorkItem { [weak self] in
@@ -445,8 +445,8 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
         stdout?.fileHandleForReading.readabilityHandler = nil
         stderr?.fileHandleForReading.readabilityHandler = nil
         if didLaunchProcess {
-            stdoutCollector?.append(Self.readAvailableDataWithoutBlocking(from: stdout?.fileHandleForReading) ?? Data())
-            stderrCollector?.append(Self.readAvailableDataWithoutBlocking(from: stderr?.fileHandleForReading) ?? Data())
+            if let stdout { stdoutCollector?.drain(stdout.fileHandleForReading) }
+            if let stderr { stderrCollector?.drain(stderr.fileHandleForReading) }
         }
 
         let execution = WorkspaceProcessExecution(
@@ -489,32 +489,6 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
             kill(processIdentifier, SIGKILL)
         }
         process.waitUntilExit()
-    }
-
-    nonisolated private static func readAvailableDataWithoutBlocking(from fileHandle: FileHandle?) -> Data? {
-        guard let fileHandle else { return nil }
-        let fileDescriptor = fileHandle.fileDescriptor
-        let existingFlags = fcntl(fileDescriptor, F_GETFL)
-        if existingFlags >= 0 {
-            _ = fcntl(fileDescriptor, F_SETFL, existingFlags | O_NONBLOCK)
-        }
-        defer {
-            if existingFlags >= 0 {
-                _ = fcntl(fileDescriptor, F_SETFL, existingFlags)
-            }
-        }
-
-        var output = Data()
-        var buffer = [UInt8](repeating: 0, count: 4_096)
-        while true {
-            let bytesRead = Darwin.read(fileDescriptor, &buffer, buffer.count)
-            if bytesRead > 0 {
-                output.append(buffer, count: bytesRead)
-                continue
-            }
-            break
-        }
-        return output
     }
 
     nonisolated private static func descendantProcessIdentifiers(of parentProcessIdentifier: pid_t) -> [pid_t] {
@@ -563,6 +537,9 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
     }
 }
 
+/// Every read happens under the lock that guards `data`. Clearing a
+/// `readabilityHandler` does not wait for a running one, so a chunk read outside
+/// the lock could still be on its way here when `stringValue()` runs, and be lost.
 private final class WorkspaceOutputCollector: @unchecked Sendable {
     private let lock = NSLock()
     private let maxBytes = 8_000
@@ -571,12 +548,42 @@ private final class WorkspaceOutputCollector: @unchecked Sendable {
 
     nonisolated init() {}
 
-    nonisolated func append(_ chunk: Data) {
-        guard !chunk.isEmpty else { return }
-
+    /// Reads at most one chunk, so a child that never stops writing cannot hold the lock.
+    nonisolated func readChunk(from handle: FileHandle) {
         lock.lock()
         defer { lock.unlock() }
+        _ = appendChunkWithoutBlocking(from: handle)
+    }
 
+    /// Reads everything the pipe holds now.
+    nonisolated func drain(_ handle: FileHandle) {
+        lock.lock()
+        defer { lock.unlock() }
+        while appendChunkWithoutBlocking(from: handle) {}
+    }
+
+    /// Never blocks: `drain` may have emptied the pipe before a late handler gets here.
+    nonisolated private func appendChunkWithoutBlocking(from handle: FileHandle) -> Bool {
+        let fileDescriptor = handle.fileDescriptor
+        let existingFlags = fcntl(fileDescriptor, F_GETFL)
+        if existingFlags >= 0 {
+            _ = fcntl(fileDescriptor, F_SETFL, existingFlags | O_NONBLOCK)
+        }
+        defer {
+            if existingFlags >= 0 {
+                _ = fcntl(fileDescriptor, F_SETFL, existingFlags)
+            }
+        }
+
+        var buffer = [UInt8](repeating: 0, count: 4_096)
+        let bytesRead = Darwin.read(fileDescriptor, &buffer, buffer.count)
+        guard bytesRead > 0 else { return false }
+        append(Data(buffer.prefix(bytesRead)))
+        return true
+    }
+
+    /// The caller holds `lock`.
+    nonisolated private func append(_ chunk: Data) {
         guard data.count < maxBytes else {
             isTruncated = true
             return

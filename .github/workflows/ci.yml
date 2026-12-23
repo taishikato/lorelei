@@ -10,6 +10,15 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  docs:
+    runs-on: macos-26
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check document links
+        run: swift scripts/check-docs.swift
+
   test:
     runs-on: macos-26
     timeout-minutes: 45
