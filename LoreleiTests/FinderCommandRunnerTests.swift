@@ -35,7 +35,10 @@ final class FakeFinderWindow: FinderWindowControlling {
     /// bar takes time to walk, and the user can move meanwhile.
     var afterRead: (() -> Void)?
 
+    private(set) var reads = 0
+
     func read() -> FinderWindowState? {
+        reads += 1
         defer { afterRead?() }
         guard let glimpse else { return state }
         self.glimpse = nil
@@ -44,8 +47,11 @@ final class FakeFinderWindow: FinderWindowControlling {
         return other
     }
 
+    var beforePlace: (() -> Void)?
+
     func placeNow() -> FinderWindowState.Place? {
-        isFinderInFront ? state?.place : nil
+        beforePlace?()
+        return isFinderInFront ? state?.place : nil
     }
 
     func press(_ step: FinderStep) -> Bool {

@@ -18,6 +18,54 @@ struct FinderVoiceTrialRequest: Equatable {
     let sentences: [String]
 }
 
+/// The only window a trial may touch. Whoever looks and finds another one
+/// ends the trial, and nothing is sent after that.
+@MainActor
+final class FinderTrialWindow: FinderWindowControlling {
+    private let window: any FinderWindowControlling
+    private let place: FinderWindowState.Place
+    private let onLost: () -> Void
+    private var isLost = false
+
+    init(_ window: any FinderWindowControlling, place: FinderWindowState.Place, onLost: @escaping () -> Void) {
+        self.window = window
+        self.place = place
+        self.onLost = onLost
+    }
+
+    var isFinderInFront: Bool {
+        let isInFront = window.isFinderInFront
+        if !isInFront { lose() }
+        return isInFront
+    }
+
+    func read() -> FinderWindowState? {
+        let state = window.read()
+        check(state?.place)
+        return state
+    }
+
+    func placeNow() -> FinderWindowState.Place? {
+        let now = window.placeNow()
+        check(now)
+        return now
+    }
+
+    func press(_ step: FinderStep) -> Bool {
+        !isLost && window.press(step)
+    }
+
+    private func check(_ now: FinderWindowState.Place?) {
+        if FinderCheckPlace(now, comparedWith: place) == .lost { lose() }
+    }
+
+    private func lose() {
+        guard !isLost else { return }
+        isLost = true
+        onLost()
+    }
+}
+
 /// One line per event, all on one clock. Never a word that was said.
 @MainActor
 final class FinderVoiceTrial {
@@ -72,10 +120,12 @@ final class FinderVoiceTrial {
 
     /// What the session made of it. The end of a request comes after other
     /// voices may have been heard.
-    func noteSession(_ event: String, window: String) {
+    /// Only then is the window looked at: a look takes time, and the other
+    /// events come while the user waits.
+    func noteSession(_ event: String, window: () -> String) {
         if event == "request" || event == "go on" { requested = utterance }
         let isEnd = event.hasPrefix("ended")
-        note(isEnd ? "\(event) \(window)" : event, utterance: isEnd ? requested : nil)
+        note(isEnd ? "\(event) \(window())" : event, utterance: isEnd ? requested : nil)
     }
 
     /// Which of the sentences this is, counted from 1, or 0 for none.

@@ -58,7 +58,7 @@ nonisolated enum FinderOutcome: Equatable, Sendable {
 
 @MainActor
 final class FinderCommandRunner {
-    private let window: any FinderWindowControlling
+    private var window: any FinderWindowControlling
     private let interpreter: any FinderRequestInterpreting
     private let pollInterval: Duration
     private let changeTimeout: Duration
@@ -95,8 +95,6 @@ final class FinderCommandRunner {
     var onStep: ((FinderStep) -> Void)?
 #if DEBUG
     var onCheckEvent: ((FinderCheckReport.Event) -> Void)?
-    /// While set, any other window counts as one that cannot be read.
-    var onlyPlace: FinderWindowState.Place?
 #endif
 
     init(
@@ -131,10 +129,7 @@ final class FinderCommandRunner {
         let isFinderInFront = window.isFinderInFront
         // Finder that cannot be read still owns the request: `run` says so
         // rather than letting it reach an outside AI.
-        var place = isFinderInFront ? window.read()?.place : nil
-#if DEBUG
-        if let onlyPlace, place != onlyPlace { place = nil }
-#endif
+        let place = isFinderInFront ? window.read()?.place : nil
         beginListening(isFinderInFront ? Listening(place: place) : nil, keepingHeld: keepingHeld)
         return isFinderInFront
     }
@@ -155,6 +150,11 @@ final class FinderCommandRunner {
     }
 
 #if DEBUG
+    /// From here on every look at Finder also checks that it is this window.
+    func confine(to place: FinderWindowState.Place, onLost: @escaping () -> Void) {
+        window = FinderTrialWindow(window, place: place, onLost: onLost)
+    }
+
     /// The front window, if it shows the folder at this path.
     func frontState(atPath path: String) -> FinderWindowState? {
         guard window.isFinderInFront, let state = window.read(),

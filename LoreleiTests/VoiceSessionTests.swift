@@ -711,9 +711,158 @@ struct VoiceSessionShortcutTests {
         window.move(to: "file:///Users/test/Example/")
         listener.finish(voice, "Sort by size")
         press()
+        #expect(!session.isActive)
         session.toggle()
         #expect(!session.isActive && listener.starts == 1)
         #expect(window.pressed.isEmpty)
+    }
+
+    private static let example = "file:///Users/test/Example/"
+
+    private func waitForTheEnd() async throws {
+        for _ in 0..<500 where session.isActive { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(!session.isActive && !listener.isOn)
+        #expect(session.target == nil && session.work == .none && session.message == nil)
+    }
+
+    /// The window is back in the test folder before anyone looks again, so
+    /// only the look that found another one can end the trial.
+    @Test(arguments: ["voice", "request", "end"]) func aTrialEndsWhoeverFindsAnotherFolder(_ look: String) async throws {
+        interpreter.slow["show these files in rows of text"] = SleepGate()
+        startTrial(StringRecorder())
+        try await start()
+        switch look {
+        case "voice":
+            window.glimpse = "file:///Users/test/Other/"
+            _ = listener.begin()
+            #expect(!session.isActive)
+        case "request":
+            let voice = listener.begin()
+            window.glimpse = "file:///Users/test/Other/"
+            listener.finish(voice, "Sort by size")
+        default:
+            // Nothing to change, so the read after the one for the request
+            // is the one for the log.
+            var reads = 0
+            window.afterRead = { [window] in
+                reads += 1
+                if reads == 2 { window.glimpse = "file:///Users/test/Other/" }
+            }
+            say("Sort by kind")
+        }
+        try await waitForTheEnd()
+        #expect(manager.finderCheckAbortForTesting != nil)
+        window.afterRead = nil
+
+        press()
+        #expect(!session.isActive)
+        session.toggle()
+        #expect(!session.isActive)
+        say("Sort by name")
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!session.isActive && listener.starts == 1)
+        #expect(window.pressed.isEmpty)
+    }
+
+    @Test func aTrialDoesNotListenToAWindowItCannotRead() async throws {
+        startTrial(StringRecorder())
+        window.move(to: nil)
+        press()
+        #expect(session.microphone == .off)
+        session.toggle()
+        #expect(session.microphone == .off && listener.starts == 0)
+        window.move(to: Self.example)
+        try await start()
+        session.toggleMute()
+        window.move(to: nil)
+        session.toggleMute()
+        #expect(session.microphone == .muted && !listener.isOn)
+        press()
+        #expect(session.microphone == .off)
+    }
+
+    /// The microphone must not come on once the trial is over.
+    @Test func aTrialLostWhileItStartsStaysSilent() async throws {
+        startTrial(StringRecorder())
+        var looks = 0
+        window.beforePlace = { [window] in
+            looks += 1
+            // The shortcut and the session have looked, the panel has not.
+            if looks == 3 { window.move(to: "file:///Users/test/Other/") }
+        }
+        press()
+        window.beforePlace = nil
+        #expect(looks == 3)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(listener.starts == 0)
+        try await waitForTheEnd()
+    }
+
+    /// The path bar goes away for a moment while the view changes.
+    @Test func aTrialOutlivesAMomentWithoutItsFolder() async throws {
+        startTrial(StringRecorder())
+        try await start()
+        window.move(to: nil)
+        let voice = listener.begin()
+        try await Task.sleep(for: .milliseconds(100))
+        window.move(to: Self.example)
+        listener.finish(voice, "Sort by size")
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(session.microphone == .listening)
+        #expect(window.pressed.isEmpty)
+        say("Sort by name")
+        for _ in 0..<500 where window.pressed.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(window.pressed == [.sort(.name)])
+    }
+
+    @Test func aTrialEndsWhenItsWindowStaysUnreadable() async throws {
+        startTrial(StringRecorder())
+        try await start()
+        window.move(to: nil)
+        try await waitForTheEnd()
+        window.move(to: Self.example)
+        press()
+        #expect(!session.isActive && listener.starts == 1)
+    }
+
+    /// Everyday use would act in whatever folder is in front.
+    @Test func aRefusedTrialLeavesTheShortcutDead() async throws {
+        window.move(to: "file:///Users/test/Other/")
+        #expect(!manager.startFinderVoiceTrial(.init(folder: "/Users/test/Example", sentences: []), log: { _ in }))
+        press()
+        #expect(session.microphone == .off)
+        session.toggle()
+        #expect(session.microphone == .off && listener.starts == 0)
+        #expect(launches.value == 0)
+
+        startTrial(StringRecorder())
+        try await start()
+    }
+
+    @Test func theShortcutIsDeadUntilTheTrialIsReady() async throws {
+        try await start()
+        manager.keepSpeechForFinderTrial()
+        #expect(!session.isActive && !listener.isOn)
+        press()
+        #expect(session.microphone == .off && listener.starts == 1)
+        startTrial(StringRecorder())
+        try await start()
+    }
+
+    /// Whoever begins to speak is waiting for the work to be held.
+    @Test func writingItDownTakesNoSecondLook() async throws {
+        func looksAtAVoice() async throws -> Int {
+            try await start()
+            let before = window.reads
+            let voice = listener.begin()
+            let looks = window.reads - before
+            listener.finish(voice, "")
+            press()
+            return looks
+        }
+        let everyday = try await looksAtAVoice()
+        startTrial(StringRecorder())
+        #expect(try await looksAtAVoice() == everyday)
     }
 
     /// Whatever Finder cannot do stays on this Mac.

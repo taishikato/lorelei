@@ -177,6 +177,9 @@ final class CompanionManager: ObservableObject {
     private var finderCheckPlace: FinderWindowState.Place?
     /// Once set, every later check is refused until Lorelei starts again.
     private var finderCheckAbort: String?
+    /// Lorelei was started for a trial, so speech never works anywhere else,
+    /// also before the trial starts and when it is refused.
+    private var isForFinderTrial = false
     private var finderVoice: FinderVoiceTrial?
 #endif
     private let presentFinderMessage: ((String) -> Void)?
@@ -370,11 +373,14 @@ final class CompanionManager: ObservableObject {
         self.presentFinderMessage = presentFinderMessage
         // Ctrl+Shift dictation has the microphone until it is done.
         voiceSession?.canListen = { [weak self] in
+            guard let self else { return false }
 #if DEBUG
-            // A trial is over for good once its window was lost.
-            if self?.finderCheckAbort != nil { return false }
+            guard finderCheckAbort == nil else { return false }
+            if isForFinderTrial {
+                guard let finderVoice, finderRunner?.standing(of: finderVoice.place) == .same else { return false }
+            }
 #endif
-            return self?.buddyDictationManager.isDictationInProgress == false
+            return !self.buddyDictationManager.isDictationInProgress
         }
     }
 
@@ -597,8 +603,8 @@ final class CompanionManager: ObservableObject {
         _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition
     ) {
 #if DEBUG
-        if let finderVoice {
-            handleShortcutTransition(tagged, in: finderVoice)
+        if isForFinderTrial {
+            if let finderVoice { handleShortcutTransition(tagged, in: finderVoice) }
             return
         }
 #endif
@@ -905,10 +911,21 @@ final class CompanionManager: ObservableObject {
         guard finderCheckPlace == nil else { return }
         finderCheckPlace = place
         finderCheckWatch = Task { [weak self] in
+            var unreadableSince: ContinuousClock.Instant?
             while !Task.isCancelled, let self, finderCheckAbort == nil {
-                if finderRunner.standing(of: place) == .lost {
+                switch finderRunner.standing(of: place) {
+                case .same:
+                    unreadableSince = nil
+                case .lost:
                     addToFinderCheck(.lost)
                     endFinderCheck("the test window was lost")
+                // The path bar is gone for a moment while the view changes.
+                case .unknown where finderVoice != nil:
+                    let since = unreadableSince ?? .now
+                    unreadableSince = since
+                    if since.duration(to: .now) >= .seconds(1) { endFinderCheck("the test window could not be read") }
+                case .unknown:
+                    break
                 }
                 try? await Task.sleep(for: .milliseconds(25))
             }
@@ -929,16 +946,23 @@ final class CompanionManager: ObservableObject {
 
     // MARK: Finder by voice
 
-    /// From here until Lorelei quits, speech works in this one window only
-    /// and never reaches Codex.
+    /// From here until Lorelei quits, speech works in a trial or not at all.
+    func keepSpeechForFinderTrial() {
+        guard !isForFinderTrial else { return }
+        isForFinderTrial = true
+        voiceSession?.end()
+        dropSpeech()
+    }
+
+    /// Speech then works in this one window only and never reaches Codex. A
+    /// refused trial can be asked for again.
     @discardableResult
     func startFinderVoiceTrial(
         _ request: FinderVoiceTrialRequest,
         log: @escaping (String) -> Void = { LoreleiDiagLog.log($0) }
     ) -> Bool {
+        keepSpeechForFinderTrial()
         guard let finderRunner, finderVoice == nil, finderCheckAbort == nil, !isAssistantTurnActive,
-              voiceSession?.isActive != true,
-              !buddyDictationManager.isDictationInProgress,
               // Asking would open a dialog over Finder.
               !buddyDictationManager.needsInitialPermissionPrompt,
               let place = finderRunner.frontState(atPath: request.folder)?.place,
@@ -948,11 +972,11 @@ final class CompanionManager: ObservableObject {
         }
         let trial = FinderVoiceTrial(place: place, sentences: request.sentences, log: log)
         finderVoice = trial
-        finderRunner.onlyPlace = place
+        finderRunner.confine(to: place) { [weak self] in self?.endFinderCheck("the test window was lost") }
         buddyDictationManager.onNoTranscript = { trial.note("no transcript, \($0)") }
         voiceSession?.onSpeech = { trial.hear($0) }
         voiceSession?.onEvent = { [weak self] in
-            trial.noteSession($0, window: self?.windowNow(comparedWith: place) ?? "-")
+            trial.noteSession($0) { self?.windowNow(comparedWith: place) ?? "-" }
         }
         watchFinderCheck(in: place, with: finderRunner)
         trial.note("ready")
@@ -969,8 +993,11 @@ final class CompanionManager: ObservableObject {
         case .pressed:
             guard finderCheckAbort == nil else { return }
             guard !isAssistantTurnActive else { return endFinderCheck("Codex is busy") }
-            guard finderRunner.standing(of: trial.place) != .lost else {
-                return endFinderCheck("the test window was lost")
+            let standing = finderRunner.standing(of: trial.place)
+            guard standing != .lost else { return endFinderCheck("the test window was lost") }
+            guard standing == .same || voiceSession?.isActive == true else {
+                isCommandPressTaken = false
+                return trial.note("press ignored, the window cannot be read")
             }
             if let voiceSession {
                 trial.note("press \(voiceSession.isActive ? "ends" : "starts") the session")
@@ -986,6 +1013,8 @@ final class CompanionManager: ObservableObject {
             trial.note("key down", at: keys.down)
             trial.note("press \(isTaken ? "taken" : "ignored") while=\(moment)")
             handleCommandShortcutTransition(.pressed)
+            // It looked at Finder once more before it began to record.
+            if finderCheckAbort != nil { dropSpeech() }
         case .released:
             guard voiceSession == nil else { return }
             guard isCommandPressTaken else { return trial.note("ignored press released") }

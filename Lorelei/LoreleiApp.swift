@@ -186,6 +186,11 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             self?.toolbarController?.setExpanded(false)
             self?.settingsWindowController?.show()
         }
+#if DEBUG
+        // `open Lorelei.app --args -LoreleiFinderTrialOnly YES`. The shortcut
+        // does nothing until a trial is ready.
+        if UserDefaults.standard.bool(forKey: "LoreleiFinderTrialOnly") { companionManager.keepSpeechForFinderTrial() }
+#endif
         companionManager.start()
 #if DEBUG
         NSAppleEventManager.shared().setEventHandler(

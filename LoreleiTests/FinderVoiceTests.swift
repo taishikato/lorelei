@@ -302,9 +302,25 @@ struct FinderVoiceTests {
         #expect(launches.value == 0)
     }
 
-    @Test func refusesATrialInAnotherFolder() {
+    /// The press looks twice, and only the second look finds it gone.
+    @Test func doesNotRecordWhenThePressItselfLosesTheWindow() async throws {
+        #expect(startTrial())
+        window.glimpse = "file:///Users/test/Other/"
+        manager.handleShortcutTransitionForTesting(.pressed)
+        #expect(manager.finderCheckAbortForTesting != nil)
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!audio.isRunning)
+        #expect(!speech.isOpen)
+    }
+
+    @Test func refusesATrialInAnotherFolder() async throws {
         #expect(!startTrial(in: "/Users/test/Other"))
         #expect(lines.values == ["finder-voice: refused"])
+        manager.handleShortcutTransitionForTesting(.pressed)
+        release()
+        try await Task.sleep(for: .milliseconds(50))
+        #expect(!audio.isRunning)
+        #expect(launches.value == 0)
     }
 
     @Test func parsesTheTrialURL() throws {

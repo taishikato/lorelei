@@ -118,6 +118,8 @@ final class VoiceSession: ObservableObject {
         microphone = .starting
         message = nil
         refreshTarget()
+        // Looking at Finder may have ended it.
+        guard isActive else { return }
         runner.onStep = { [weak self] in
             self?.work = .changing($0)
             self?.taken.append($0)
@@ -227,8 +229,10 @@ final class VoiceSession: ObservableObject {
 
     /// Before knowing what is said: it may be 'stop'.
     private func hold(for began: ContinuousClock.Instant) {
-        note(work == .none ? "held" : "held work")
         let isFinderInFront = runner.beginListening(keepingHeld: true)
+        guard isActive else { return }
+        // Nothing more is sent from here on.
+        note(work == .none ? "held" : "held work")
         voices.append(Voice(began: began, place: runner.listeningPlace, isFinderInFront: isFinderInFront))
         waiting?.cancel()
         work = .none
@@ -294,6 +298,7 @@ final class VoiceSession: ObservableObject {
             let outcome = await outcome.value
             guard run == id else { return }
             note("ended \(outcome.debugLabel)")
+            guard run == id else { return }
             work = .none
             guard outcome != .interrupted else { return }
             spoken.settle(outcome)
@@ -382,6 +387,7 @@ final class VoiceSession: ObservableObject {
 
     private func refreshTarget() {
         let front = runner.frontPlace
+        guard isActive else { return }
         // An answer here would be about another folder.
         if isAsking, front != spokenPlace { forgetWords() }
         let folder = front?.folder.flatMap(URL.init(string:))
