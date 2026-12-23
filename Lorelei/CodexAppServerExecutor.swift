@@ -799,8 +799,7 @@ final class CodexAppServerExecutor {
         cwd: String,
         sandboxPolicy: String? = nil,
         turnTimeoutOverrideSeconds: TimeInterval? = nil,
-        extraInput: [CodexAppServerTurnInputItem] = [],
-        removeLocalImageInputsAfterRun: Bool = false
+        extraInput: [CodexAppServerTurnInputItem] = []
     ) async -> WorkspaceCommandResult {
         let threadID = await sessionStore.compatibleThreadID(for: cwd)
         let target = CodexAppServerThreadTarget(
@@ -814,8 +813,7 @@ final class CodexAppServerExecutor {
             dynamicTools: dynamicToolSpecsResolver(),
             sandboxPolicy: sandboxPolicy,
             turnTimeoutOverrideSeconds: turnTimeoutOverrideSeconds,
-            extraInput: extraInput,
-            removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun
+            extraInput: extraInput
         ).result
     }
 
@@ -826,20 +824,9 @@ final class CodexAppServerExecutor {
         sandboxPolicy: String? = nil,
         turnTimeoutOverrideSeconds: TimeInterval? = nil,
         extraInput: [CodexAppServerTurnInputItem] = [],
-        removeLocalImageInputsAfterRun: Bool = false,
         binding: CodexAppServerTurnBinding = .unbound,
         onThreadStarted: @escaping @MainActor (String) -> Void = { _ in }
     ) async -> CodexAppServerTurnOutcome {
-        defer {
-            if removeLocalImageInputsAfterRun {
-                for item in extraInput {
-                    if case .localImage(let path) = item {
-                        try? FileManager.default.removeItem(atPath: path)
-                    }
-                }
-            }
-        }
-
         guard await operationGate.acquire() else {
             emitProgress(.turnEnded, binding: binding)
             return .finished(Self.cancelledResult)

@@ -37,15 +37,16 @@ The matching is English only.
 | 2 | Contains 'status' | `git status` in the project |
 | 3 | Contains 'diff', 'changes' or 'changed' | `git diff` in the project |
 | 4 | Asks to run tests | Answers 'No test command configured.' |
-| 5 | Starts with a question word, or with a helper verb and a pronoun, such as 'do you' or 'is this' | Codex, read-only |
+| 5 | Starts with a question word, with a helper verb such as 'is', 'does' or 'isn't', or with 'do', 'don't' or 'have' and a pronoun, such as 'do you' | Codex, read-only |
 | 6 | Has a word such as 'open', 'click', 'type', 'search' or 'browser' near the start | Desktop action (3) |
 | 7 | Has a word such as 'fix', 'write', 'delete', 'install' or 'rename' near the start | Codex, workspace write |
 | 8 | Anything else | Codex, read-only |
 
 - Questions are matched before actions, so 'how do I delete this branch' runs read-only.
-- Known limit: a question in another form can still match an action.
-  'Does the update fix it' gets workspace write, and 'is my browser open' becomes a desktop action.
-- A polite opening such as 'please' or 'can you' is removed first, so 'can you open Notes' is an action.
+- 'Do', 'don't' and 'have' also start commands, such as 'do a google search', so they need a pronoun after them to count as a question.
+  Known limit: 'do the updates fix it' gets workspace write, and 'have the browser tests finished' becomes a desktop action.
+- An opening such as 'Lorelei,', 'please' or 'can you' is removed first, so 'can you open Notes' is an action.
+  'Can't you open Notes' is a question and runs read-only.
 - A command that matches nothing runs read-only.
 - Without a selected project, `git status`, `git diff`, the test command and workspace writes ask for one.
   General runs in the home folder, which must never become writable through a voice command.
@@ -77,7 +78,7 @@ The matching is English only.
 - With text selected in the frontmost app, the question is answered from the selection, and no screenshot is taken.
   The selection goes to Codex inside a fence that marks it as data, not instructions.
 - A selection that is only white space, or longer than 8000 UTF-16 units, counts as no selection.
-- With no selection, Lorelei captures the screen that holds the cursor, sends it with the question, and deletes the image file after the turn.
+- With no selection, Lorelei captures the screen that holds the cursor, sends it with the question, and deletes the image file after the turn, also when the turn could not start.
 
 ### 2.5 Approvals
 
