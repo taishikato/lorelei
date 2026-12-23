@@ -77,14 +77,16 @@ enum LoreleiDebugURLHandler {
 
 #if DEBUG
     /// Parses `lorelei://finder-voice?folder=PATH`, with one `say=...` for
-    /// each sentence the user is going to say.
+    /// each sentence the user is going to say. `words=FILE` also keeps what
+    /// was recognized, in a file that is there already.
     static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-voice",
               let folder = components.queryItems?.first(where: { $0.name == "folder" })?.value, !folder.isEmpty
         else { return nil }
         let sentences = components.queryItems?.filter { $0.name == "say" }.compactMap(\.value) ?? []
-        return FinderVoiceTrialRequest(folder: folder, sentences: sentences)
+        let wordsFile = components.queryItems?.first { $0.name == "words" }?.value
+        return FinderVoiceTrialRequest(folder: folder, sentences: sentences, wordsFile: wordsFile)
     }
 #endif
 

@@ -970,7 +970,7 @@ final class CompanionManager: ObservableObject {
             log("finder-voice: refused")
             return false
         }
-        let trial = FinderVoiceTrial(place: place, sentences: request.sentences, log: log)
+        let trial = FinderVoiceTrial(place: place, request: request, log: log)
         finderVoice = trial
         finderRunner.confine(to: place) { [weak self] in self?.endFinderCheck("the test window was lost") }
         buddyDictationManager.onNoTranscript = { trial.note("no transcript, \($0)") }

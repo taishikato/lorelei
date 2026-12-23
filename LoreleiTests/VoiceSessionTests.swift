@@ -730,6 +730,23 @@ struct VoiceSessionShortcutTests {
         #expect(window.pressed.isEmpty)
     }
 
+    @Test func aTrialKeepsTheWordsOnlyInTheFileItWasGiven() async throws {
+        let file = FileManager.default.temporaryDirectory.appending(path: "words-\(UUID().uuidString)")
+        try Data().write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let lines = StringRecorder()
+        window.move(to: Self.example)
+        #expect(manager.startFinderVoiceTrial(
+            .init(folder: "/Users/test/Example", sentences: [], wordsFile: file.path), log: { lines.record($0) }
+        ))
+        try await start()
+        say("What a lovely day")
+        say("Sort by size")
+        press()
+        #expect(try String(contentsOf: file, encoding: .utf8) == "#1 What a lovely day\n#2 Sort by size\n")
+        #expect(!lines.values.contains { $0.contains("lovely") || $0.contains("Sort") })
+    }
+
     private static let example = "file:///Users/test/Example/"
 
     private func waitForTheEnd() async throws {

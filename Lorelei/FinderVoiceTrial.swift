@@ -16,6 +16,9 @@ struct FinderVoiceTrialRequest: Equatable {
     /// What the user is going to say. Tells a misheard sentence from a
     /// misunderstood one without keeping either.
     let sentences: [String]
+    /// A file for the recognized words, only when the user agreed to it. They
+    /// go nowhere else, the log included.
+    var wordsFile: String?
 }
 
 /// The only window a trial may touch. Whoever looks and finds another one
@@ -66,7 +69,7 @@ final class FinderTrialWindow: FinderWindowControlling {
     }
 }
 
-/// One line per event, all on one clock. Never a word that was said.
+/// One line per event, all on one clock. The log never gets a word that was said.
 @MainActor
 final class FinderVoiceTrial {
     let place: FinderWindowState.Place
@@ -79,10 +82,12 @@ final class FinderVoiceTrial {
     private let sentences: [[String]]
     private let start = ContinuousClock.now
     private let log: (String) -> Void
+    private let wordsFile: String?
 
-    init(place: FinderWindowState.Place, sentences: [String], log: @escaping (String) -> Void) {
+    init(place: FinderWindowState.Place, request: FinderVoiceTrialRequest, log: @escaping (String) -> Void) {
         self.place = place
-        self.sentences = sentences.map(Self.words)
+        sentences = request.sentences.map(Self.words)
+        wordsFile = request.wordsFile
         self.log = log
     }
 
@@ -112,10 +117,18 @@ final class FinderVoiceTrial {
         case .words(let words, let began, let ended):
             utterance = (voices.firstIndex(of: began) ?? -1) + 1
             note("voice ended", at: ended)
+            if let words { keep(words) }
             note(words.map { $0.isEmpty ? "no words" : "words sentence=\(number(of: $0))" } ?? "words cut short")
         case .failed:
             note("recognizer failed")
         }
+    }
+
+    private func keep(_ words: String) {
+        guard let wordsFile, let file = FileHandle(forWritingAtPath: wordsFile) else { return }
+        file.seekToEndOfFile()
+        file.write(Data("#\(utterance) \(words)\n".utf8))
+        try? file.close()
     }
 
     /// What the session made of it. The end of a request comes after other

@@ -327,6 +327,8 @@ struct FinderVoiceTests {
         let url = try #require(URL(string: "lorelei://finder-voice?folder=/tmp/Example&say=One%20two&say=Three"))
         #expect(LoreleiDebugURLHandler.finderVoiceTrialRequest(url: url)
             == FinderVoiceTrialRequest(folder: "/tmp/Example", sentences: ["One two", "Three"]))
+        let keeping = try #require(URL(string: "lorelei://finder-voice?folder=/tmp/Example&words=/tmp/words"))
+        #expect(LoreleiDebugURLHandler.finderVoiceTrialRequest(url: keeping)?.wordsFile == "/tmp/words")
         let other = try #require(URL(string: "lorelei://finder-voice?say=One"))
         #expect(LoreleiDebugURLHandler.finderVoiceTrialRequest(url: other) == nil)
     }
