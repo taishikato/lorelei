@@ -4,8 +4,9 @@
 //
 //  Transient borderless panel for short dictation status messages.
 //
-//  Deliberately pure AppKit: this panel went through the plan 033/034 crash
-//  saga (any SwiftUI-driven sizing option keeps NSHostingView's
+//  Deliberately pure AppKit: see
+//  docs/investigations/swiftui-window-sizing-crash.md
+//  (any SwiftUI-driven sizing option keeps NSHostingView's
 //  updateConstraints extrema machinery live, which throws when a graph update
 //  lands mid-pass) and, with sizing options off, NSHostingView proposed
 //  arbitrary narrow widths to the text. A label plus a layer-backed capsule

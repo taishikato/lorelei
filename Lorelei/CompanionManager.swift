@@ -146,6 +146,7 @@ final class CompanionManager: ObservableObject {
     private let askSelectionEditor: any DictationSelectionEditing = AXDictationSelectionEditor()
     private let askSelectionProvider: (() -> (snapshot: DictationSelectionSnapshot?, appName: String?))?
     private let codexScreenRequestOverride: ((String) async -> WorkspaceCommandResult)?
+    private let screenContextRunner: CodexScreenContextRequestRunner
     private let speechOutput: SpeechOutputing
     private let audioFeedback: BuddyAudioFeedbacking
     private let historyRecorder: (String, String) -> Void
@@ -306,6 +307,7 @@ final class CompanionManager: ObservableObject {
         computerUseInstallationOverride: ComputerUsePluginInstallation?? = nil,
         askSelectionProvider: (() -> (snapshot: DictationSelectionSnapshot?, appName: String?))? = nil,
         codexScreenRequestOverride: ((String) async -> WorkspaceCommandResult)? = nil,
+        screenContextRunner: CodexScreenContextRequestRunner? = nil,
         historyRecorder: ((String, String) -> Void)? = nil,
         historyEnabled: (() -> Bool)? = nil,
         isChatGPTRunning: (@Sendable () -> Bool)? = nil,
@@ -338,6 +340,7 @@ final class CompanionManager: ObservableObject {
         self.computerUseInstallationOverride = computerUseInstallationOverride
         self.askSelectionProvider = askSelectionProvider
         self.codexScreenRequestOverride = codexScreenRequestOverride
+        self.screenContextRunner = screenContextRunner ?? CodexScreenContextRequestRunner()
         if let historyRecorder {
             self.historyRecorder = historyRecorder
         } else {
@@ -1820,7 +1823,6 @@ final class CompanionManager: ObservableObject {
                 target: prepared.target,
                 sandboxPolicy: "readOnly",
                 extraInput: extraInput,
-                removeLocalImageInputsAfterRun: false,
                 taskID: taskID,
                 selectionToken: selectionToken
             )
@@ -1837,7 +1839,6 @@ final class CompanionManager: ObservableObject {
         prompt: CodexTurnPrompt,
         sandboxPolicy: String,
         extraInput: [CodexAppServerTurnInputItem] = [],
-        removeLocalImageInputsAfterRun: Bool = false,
         taskID: UUID,
         selectionToken: UUID
     ) async -> WorkspaceCommandResult {
@@ -1856,7 +1857,6 @@ final class CompanionManager: ObservableObject {
                 target: prepared.target,
                 sandboxPolicy: sandboxPolicy,
                 extraInput: extraInput,
-                removeLocalImageInputsAfterRun: removeLocalImageInputsAfterRun,
                 taskID: taskID,
                 selectionToken: selectionToken
             )
@@ -2286,8 +2286,7 @@ final class CompanionManager: ObservableObject {
         taskID: UUID,
         selectionToken: UUID
     ) async -> WorkspaceCommandResult {
-        let runner = CodexScreenContextRequestRunner()
-        return await runner.run(
+        return await screenContextRunner.run(
             prompt: prompt,
             runTurn: { [weak self] prompt, imagePath in
                 guard let self else {
@@ -2297,7 +2296,6 @@ final class CompanionManager: ObservableObject {
                     prompt: CodexTurnPrompt(userText: prompt),
                     sandboxPolicy: "readOnly",
                     extraInput: [.localImage(path: imagePath)],
-                    removeLocalImageInputsAfterRun: true,
                     taskID: taskID,
                     selectionToken: selectionToken
                 )
@@ -2512,19 +2510,9 @@ final class CompanionManager: ObservableObject {
         target: CodexAppServerThreadTarget,
         sandboxPolicy: String,
         extraInput: [CodexAppServerTurnInputItem],
-        removeLocalImageInputsAfterRun: Bool,
         taskID: UUID,
         selectionToken: UUID
     ) async -> WorkspaceCommandResult {
-        // The manager owns the image files: a turn whose stored thread is
-        // rejected is retried with the same input.
-        defer {
-            if removeLocalImageInputsAfterRun {
-                for case .localImage(let path) in extraInput {
-                    try? FileManager.default.removeItem(atPath: path)
-                }
-            }
-        }
         guard mayTurnAct(taskID: taskID, selectionToken: selectionToken) else {
             return WorkspaceCommandResult(summary: "Codex App Server command cancelled.", status: .cancelled)
         }
@@ -2703,10 +2691,12 @@ struct CodexScreenContextRequestRunner {
                 return WorkspaceCommandResult(summary: "Screen capture cancelled.", status: .cancelled)
             }
 
+            // Kept for the whole turn: a turn whose stored thread is rejected
+            // is retried with the same image.
+            defer { try? fileManager.removeItem(at: imageURL) }
             try cursorScreenCapture.imageData.write(to: imageURL, options: .atomic)
 
             guard !isCancelled() else {
-                try? fileManager.removeItem(at: imageURL)
                 return WorkspaceCommandResult(summary: "Screen capture cancelled.", status: .cancelled)
             }
 

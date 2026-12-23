@@ -233,12 +233,13 @@ struct WorkspaceExecutorTests {
         #expect(runCounter.value == 0)
     }
 
-    @Test func screenContextRunnerFeedsCapturedImageToSharedTurn() async throws {
+    @Test func screenContextRunnerFeedsCapturedImageToSharedTurnThenDeletesIt() async throws {
         let directoryURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directoryURL) }
         let imageURL = directoryURL.appendingPathComponent("screen.jpg")
         var receivedPrompt: String?
         var receivedImagePath: String?
+        var imageExistedDuringTurn = false
         let runner = CodexScreenContextRequestRunner(
             captureCursorScreen: {
                 CompanionScreenCapture(
@@ -258,13 +259,15 @@ struct WorkspaceExecutorTests {
         let result = await runner.run(prompt: "look at my screen") { prompt, imagePath in
             receivedPrompt = prompt
             receivedImagePath = imagePath
+            imageExistedDuringTurn = FileManager.default.fileExists(atPath: imagePath)
             return WorkspaceCommandResult(summary: "Screen answer")
         }
 
         #expect(result.summary == "Screen answer")
         #expect(receivedPrompt == "look at my screen")
         #expect(receivedImagePath == imageURL.path)
-        #expect(FileManager.default.fileExists(atPath: imageURL.path))
+        #expect(imageExistedDuringTurn)
+        #expect(!FileManager.default.fileExists(atPath: imageURL.path))
     }
 
     private func makeTemporaryGitRepository() throws -> URL {

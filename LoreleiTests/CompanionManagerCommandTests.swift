@@ -856,6 +856,55 @@ struct CompanionManagerCommandTests {
         #expect(capturedPrompts == ["what's on my screen?"])
     }
 
+    @Test func screenQuestionDeletesItsScreenshotWhenTheProjectFolderIsGone() async throws {
+        let root = try makeTemporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let projectDirectory = root.appending(path: "project", directoryHint: .isDirectory)
+        try FileManager.default.createDirectory(at: projectDirectory, withIntermediateDirectories: true)
+        let projectStore = try AgentProjectStore(storageURL: root.appending(path: "agents.json"))
+        let project = try projectStore.addProject(name: "Lorelei", directoryURL: projectDirectory)
+        _ = try #require(try projectStore.select(agentID: projectStore.selectedAgentID, projectID: project.id))
+        try FileManager.default.removeItem(at: projectDirectory)
+
+        let imageURL = root.appending(path: "screen.jpg")
+        let imageURLCounter = LaunchCounter()
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            agentProjectStore: projectStore,
+            computerUseInstallationOverride: .some(nil),
+            askSelectionProvider: { (nil, nil) },
+            screenContextRunner: CodexScreenContextRequestRunner(
+                captureCursorScreen: {
+                    CompanionScreenCapture(
+                        imageData: Data([0xFF, 0xD8, 0xFF, 0xD9]),
+                        label: "user's screen (cursor is here)",
+                        isCursorScreen: true,
+                        displayWidthInPoints: 100,
+                        displayHeightInPoints: 100,
+                        displayFrame: .zero,
+                        screenshotWidthInPixels: 100,
+                        screenshotHeightInPixels: 100
+                    )
+                },
+                makeTemporaryImageURL: {
+                    imageURLCounter.increment()
+                    return imageURL
+                }
+            )
+        )
+
+        let expectedSummary = "Project directory is unavailable: \(project.directoryPath)"
+        manager.handleFinalTranscriptForTesting("what's on my screen?")
+        for _ in 0..<50 {
+            if manager.latestResultSummary == expectedSummary { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(manager.latestResultSummary == expectedSummary)
+        #expect(imageURLCounter.value == 1)
+        #expect(!FileManager.default.fileExists(atPath: imageURL.path))
+    }
+
     @Test func screenQuestionWithOversizedSelectionFallsBackToCapture() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerAskOversizedSelectionTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerAskOversizedSelectionTests")

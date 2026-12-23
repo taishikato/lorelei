@@ -107,64 +107,22 @@ Electron apps (Slack, Claude, ChatGPT, VS Code, ...) keep their accessibility tr
 
 ## How it works
 
-```
-[hotkey hold] ──→ cursor capsule: liquid glass + live waveform
-      │ release
-      ▼
-SpeechAnalyzer / DictationTranscriber (on-device STT, macOS 26)
-      │ final transcript
-      ▼
-codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned to gpt-6.1-terra)
-      │ streams deltas, tool calls, approval requests → glass toolbar
-      │ dynamic tool calls
-      ▼
-Lorelei.app executes in-process:
-  lorelei.foreground_app     bring an app or URL onscreen (handles Spaces)
-  lorelei.desktop_snapshot   read the AX tree; elements get [eN] ids
-  lorelei.desktop_action     press / focus / raise an element by id
-  lorelei.set_text           set text via AX values (IME-safe, required for non-ASCII)
-  lorelei.screenshot         PNG fallback when the AX tree is not enough
-```
+Lorelei transcribes your speech on the Mac and sends the text to a local `codex app-server` process.
+Codex then acts through the Computer Use plugin or through Lorelei's own `lorelei.*` accessibility tools.
+[ARCHITECTURE.md](ARCHITECTURE.md) describes the pipeline, and [SPEC.md](SPEC.md) describes the behavior in detail.
 
 ### Computer Use
 
-Lorelei prefers the official Codex Computer Use plugin for desktop actions when ChatGPT.app is installed and Computer Use has been enabled there at least once, so its helper and macOS permissions are available.
+Lorelei prefers the official Codex Computer Use plugin for desktop actions when ChatGPT.app is installed, Computer Use has been enabled there at least once, and the ChatGPT or Codex app is running, so its helper and macOS permissions are available.
 Lorelei never bundles or redistributes the proprietary plugin; it only points Codex at the installation managed by ChatGPT.app.
 If the plugin is absent or unavailable, Lorelei automatically falls back to its in-house `lorelei.*` accessibility tools.
 You can force that fallback with `defaults write dev.taishi.lorelei LoreleiComputerUseDisabled -bool true` and re-enable automatic selection with `defaults delete dev.taishi.lorelei LoreleiComputerUseDisabled`.
 During a Computer Use action, use the plugin's on-screen indicator or Esc, or Lorelei's Stop button, to interrupt the run.
 
-Design notes:
-
-- **Official Computer Use is primary, with an in-house fallback.** Lorelei attaches ChatGPT.app's installed plugin only to desktop-action turns and keeps its own App Server dynamic tools available when the plugin cannot be used.
-- **Text lands via clipboard paste; AX handles selection, never content.** Content keystroke simulation corrupts input through IMEs (Japanese in particular), and Electron rich editors silently drop AX text writes - so Lorelei selects the target range via accessibility and pastes through the app's normal input path.
-- **The protocol layer tracks the installed Codex version.** Run `./scripts/update-appserver-schema.sh` after upgrading the CLI and review the schema diff against `CodexAppServerProtocol.swift`.
-
-## Development
-
-Docs live in the repo:
-
-- PRD: [issue #2](https://github.com/taishikato/lorelei/issues/2)
-- App Server schema snapshot: `docs/appserver-schema/` tracks the codex app-server JSON schema. Regenerate it with `./scripts/update-appserver-schema.sh` after Codex CLI upgrades, then review the diff against `CodexAppServerProtocol.swift`.
-
-Run the tests:
-
-```bash
-xcodebuild test -project Lorelei.xcodeproj -scheme Lorelei -destination 'platform=macOS' -test-timeouts-enabled YES -default-test-execution-time-allowance 60
-```
-
-CI runs the same suite on every PR.
-The suite needs no real codex process, no microphone, and no granted permissions: transcription, the App Server protocol, and desktop actions are all seams with scripted fakes.
-The three seams to know:
-
-1. `BuddyTranscriptionProvider` - speech-to-text backends.
-2. `CodexAppServerTransporting` - the JSON-RPC line transport (tests feed scripted frames).
-3. `DesktopActionExecuting` - AX snapshots, element actions, text setting, screenshots.
-
 ## Contributing
 
 Contributions are welcome under the [MIT License](LICENSE).
-Start with [CONTRIBUTING.md](CONTRIBUTING.md) for build / test expectations and project conventions, and [ARCHITECTURE.md](ARCHITECTURE.md) for the runtime pipeline and extension points.
+Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Known limitations
 
@@ -176,7 +134,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md) for build / test expectations and 
 ## Privacy
 
 - Audio never leaves your Mac; transcription is fully on-device.
-- Transcripts, accessibility-tree text, and screenshots taken by `lorelei.screenshot` are sent to OpenAI through your Codex account, subject to its data controls.
+- Transcripts, selected text, accessibility-tree text, and screenshots are sent to OpenAI through your Codex account, subject to its data controls.
 - Release builds send anonymous usage stats (event names, counts, durations) to PostHog so I can see what's used; never transcripts, screen content, or file paths. Debug builds send nothing.
 
 ## Acknowledgements

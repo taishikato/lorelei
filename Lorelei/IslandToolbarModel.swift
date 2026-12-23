@@ -86,7 +86,7 @@ nonisolated enum IslandGeometry {
     /// The panel's height for the current state. Two fixed heights, not a
     /// content fit: sizing the window from SwiftUI content would resize it on
     /// every streaming delta, and the hosting view must never drive the window
-    /// (plan 033).
+    /// (docs/investigations/swiftui-window-sizing-crash.md).
     static func expandedPanelHeight(hasPendingApproval: Bool) -> CGFloat {
         expandedPanelSize.height + (hasPendingApproval ? approvalPanelExtraHeight : 0)
     }
