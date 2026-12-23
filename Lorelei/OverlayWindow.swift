@@ -248,8 +248,8 @@ class OverlayWindowManager: OverlayWindowManaging {
 
                 let hostingView = NSHostingView(rootView: contentView)
                 // No SwiftUI-driven window sizing: the extrema path throws
-                // inside updateConstraints on this OS (plan 033/034 crash
-                // anatomy). An earlier report that [] stopped this view from
+                // inside updateConstraints on this OS
+                // (docs/investigations/swiftui-window-sizing-crash.md). An earlier report that [] stopped this view from
                 // rendering was a misdiagnosis - the invisible waveform was
                 // the NSWindow-over-fullscreen-Space issue fixed by the
                 // NSPanel conversion above.

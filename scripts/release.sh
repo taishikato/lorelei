@@ -22,14 +22,14 @@ fail() {
 
 require_developer_id_identity() {
   if ! security find-identity -v -p codesigning | grep -F "${IDENTITY_NAME}" | grep -F "(${TEAM_ID})" >/dev/null; then
-    fail "Missing '${IDENTITY_NAME}' signing identity for team ${TEAM_ID}. Install the Developer ID Application certificate in your login keychain, then re-run this script. See docs/release.md."
+    fail "Missing '${IDENTITY_NAME}' signing identity for team ${TEAM_ID}. Install the Developer ID Application certificate in your login keychain, then re-run this script. See docs/runbooks/release.md."
   fi
 }
 
 require_notary_profile() {
   # Ask notarytool itself - keychain item naming is an implementation detail.
   if ! xcrun notarytool history --keychain-profile "${NOTARY_PROFILE}" >/dev/null 2>&1; then
-    fail "Missing notary keychain profile '${NOTARY_PROFILE}'. Recreate it with 'xcrun notarytool store-credentials ${NOTARY_PROFILE} --team-id ${TEAM_ID} --apple-id <apple-id> --password <app-specific-password>'. See docs/release.md."
+    fail "Missing notary keychain profile '${NOTARY_PROFILE}'. Recreate it with 'xcrun notarytool store-credentials ${NOTARY_PROFILE} --team-id ${TEAM_ID} --apple-id <apple-id> --password <app-specific-password>'. See docs/runbooks/release.md."
   fi
 }
 
@@ -56,7 +56,7 @@ codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
 authority="$(codesign -dv --verbose=4 "${APP_PATH}" 2>&1 | awk -F= '/^Authority=/{print $2}')"
 if ! grep -F "${IDENTITY_NAME}" <<<"${authority}" >/dev/null; then
   printf '%s\n' "${authority}" >&2
-  fail "Signature authority does not include '${IDENTITY_NAME}'. Check the Release signing settings and installed certificate. See docs/release.md."
+  fail "Signature authority does not include '${IDENTITY_NAME}'. Check the Release signing settings and installed certificate. See docs/runbooks/release.md."
 fi
 
 version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "${APP_PATH}/Contents/Info.plist")"

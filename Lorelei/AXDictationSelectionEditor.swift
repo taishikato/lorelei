@@ -191,7 +191,7 @@ final class AXDictationSelectionEditor: DictationSelectionEditing {
     /// The live selection still reads exactly as the press-time snapshot -
     /// paste can replace it directly, no re-selection or value math needed.
     /// Same-API comparison (kAXSelectedText vs kAXSelectedText) cancels
-    /// Electron's kAXValue newline-normalization differences (plan 035).
+    /// Electron's kAXValue newline-normalization differences.
     nonisolated static func selectionIsIntact(
         currentSelectedText: String?,
         snapshot: DictationSelectionSnapshot
