@@ -23,6 +23,8 @@ protocol FinderWindowControlling: AnyObject {
 nonisolated enum FinderOutcome: Equatable, Sendable {
     /// The window shows what was asked, which is the reply.
     case done
+    /// It did so before, which nobody can see from the window.
+    case already(FinderGoal)
     /// The user spoke again or pressed Stop. Whatever they did owns the UI.
     case interrupted
     case stopped
@@ -30,12 +32,15 @@ nonisolated enum FinderOutcome: Equatable, Sendable {
     /// A correction that was not understood. Neither it nor what it corrected
     /// is carried out.
     case unclear
+    /// Everything but this part is clear, and nothing is carried out yet.
+    case incomplete(FinderPart)
     case answer(String)
     case say(String)
 
     var message: String? {
         switch self {
-        case .done, .interrupted, .stopped: return nil
+        case .done, .already, .interrupted, .stopped: return nil
+        case .incomplete(let part): return SpokenRequest.Question(about: part).rawValue
         case .unsupported: return "I can't do that in Finder yet."
         case .unclear: return "I didn't get that. Try again."
         case .answer(let message), .say(let message): return message
@@ -46,6 +51,8 @@ nonisolated enum FinderOutcome: Equatable, Sendable {
     var debugLabel: String {
         switch self {
         case .done: return "done"
+        case .already: return "already"
+        case .incomplete: return "incomplete"
         case .interrupted: return "interrupted"
         case .stopped: return "stopped"
         case .unsupported: return "unsupported"
@@ -209,13 +216,9 @@ final class FinderCommandRunner {
     }
 
     /// The part that is asked about is in doubt, the other one is not.
-    func keepHeld(besides question: SpokenRequest.Question) {
+    func keepHeld(besides part: FinderPart) {
         guard let held = interrupted else { return }
-        switch question {
-        case .again: dropHeld()
-        case .sortByWhat: interrupted?.goal = Task { await held.goal.value.map { FinderGoal(view: $0.view) } }
-        case .whichView: interrupted?.goal = Task { await held.goal.value.map { FinderGoal(sort: $0.sort) } }
-        }
+        interrupted?.goal = Task { await held.goal.value?.without(part) }
     }
 
     /// The front window, when Finder is in front.
@@ -252,9 +255,15 @@ final class FinderCommandRunner {
         let interpretation = takeGuess(for: transcript)
             ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
         let goal = Task { [interrupted] () -> FinderGoal? in
-            guard case .change(let ask)? = try? await interpretation.value else { return nil }
-            guard ask.view == .unmentioned || ask.sort == .unmentioned else { return ask.goal() }
-            return ask.goal(after: await interrupted?.goal.value)
+            let ask: FinderAsk, missing: FinderPart?
+            switch try? await interpretation.value {
+            case .change(let all): (ask, missing) = (all, nil)
+            case .incomplete(let rest, let part): (ask, missing) = (rest, part)
+            default: return nil
+            }
+            var goal = ask.goal()
+            if ask.view == .unmentioned || ask.sort == .unmentioned { goal = ask.goal(after: await interrupted?.goal.value) }
+            return missing.map(goal.without) ?? goal
         }
         let request = Request(
             place: place, interpretation: interpretation, goal: goal, earlierGoal: interrupted?.goal
@@ -295,8 +304,12 @@ final class FinderCommandRunner {
             interrupted = request.earlierGoal.map {
                 Request(place: request.place, interpretation: request.interpretation, goal: $0, earlierGoal: nil)
             }
-            keepHeld(besides: .sortByWhat)
+            keepHeld(besides: .sort)
             return .unclear
+        case .incomplete(_, let part):
+            // An answer goes on from what was clear.
+            interrupted = Request(place: request.place, interpretation: request.interpretation, goal: request.goal, earlierGoal: nil)
+            return .incomplete(part)
         case .question:
             guard let state = window.read(), state.place == request.place else { return .say("That window is gone.") }
             return .answer(Self.describe(state))
@@ -334,7 +347,7 @@ final class FinderCommandRunner {
                 }
             } else {
                 guard let state else { return .say("I can't read this Finder window.") }
-                guard let step = goal.nextStep(from: state) else { return .done }
+                guard let step = goal.nextStep(from: state) else { return pressed.isEmpty ? .already(goal) : .done }
                 // Needed again after it worked: the user changed it back.
                 guard pressed.insert(step).inserted else { return .stopped }
                 guard state.available.contains(step) else {
@@ -422,6 +435,7 @@ private extension FinderRequest {
         case .stop: return .stop
         case .unsupported: return .unsupported
         case .unclear: return .unclear
+        case .incomplete: return .incomplete
         }
     }
 }

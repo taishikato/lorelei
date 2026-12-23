@@ -28,7 +28,7 @@ nonisolated enum FinderCheckPlace: String, Sendable {
 /// flickered through a wrong sort order, or be right by accident.
 nonisolated struct FinderCheckReport: Sendable {
     enum Understood: String, Sendable {
-        case change, question, stop, unsupported, unclear, failed
+        case change, question, stop, unsupported, unclear, incomplete, failed
     }
 
     /// How the words were turned into a request.

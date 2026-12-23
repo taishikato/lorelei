@@ -126,7 +126,7 @@ struct FinderCommandRunnerTests {
         let window = FakeFinderWindow(view: .list, sort: .size)
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
         _ = runner.beginListening()
-        #expect(await runner.start(request).value == .done)
+        #expect(await runner.start(request).value == .already(FinderGoal(view: .list, sort: .size)))
         #expect(window.pressed.isEmpty)
     }
 

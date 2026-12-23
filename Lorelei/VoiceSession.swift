@@ -29,6 +29,10 @@ final class VoiceSession: ObservableObject {
     /// The folder a request would act on. Nil when Finder is not in front.
     @Published private(set) var target: String?
     @Published private(set) var message: String?
+    /// More about the message, such as the words that were heard.
+    @Published private(set) var detail: String?
+    /// The message says that the window is as wanted.
+    @Published private(set) var isDone = false
 
     var isActive: Bool { microphone != .off }
     var level: Float { microphone == .listening ? listener.level : 0 }
@@ -52,6 +56,8 @@ final class VoiceSession: ObservableObject {
     private let absences: [Absence]
     private let messageDuration: Duration
     private let doneDuration = Duration.milliseconds(1500)
+    /// Nothing moved in the window, so this is all there is to notice.
+    private let unchangedDuration = Duration.milliseconds(2500)
 
     private struct Voice {
         let began: ContinuousClock.Instant
@@ -256,23 +262,24 @@ final class VoiceSession: ObservableObject {
         case .nothing:
             // Nothing is taken up again by itself. 'Stop' has been heard as
             // no words at all.
-            if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words") } else { note("ignored") }
+            if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words", heard: words) } else { note("ignored") }
         case .unclear:
             note("misunderstood, a correction")
             waiting?.cancel()
             if let question = spoken.question {
-                runner.keepHeld(besides: question)
-                ask(question)
+                ask(question, heard: words)
             } else {
                 runner.dropHeld()
-                show(SpokenRequest.Question.again.rawValue)
+                show(SpokenRequest.Question.again.rawValue, detail: Self.quoted(words))
             }
         case .unfinished:
             note("unfinished")
             if !isMoreComing { waitForTheRest() }
         case .stop:
             note("stop")
+            let wasWorking = runner.isHolding
             endWork()
+            if wasWorking { show("Stopped", for: doneDuration) }
         case .endSession:
             note("end")
             end()
@@ -281,12 +288,12 @@ final class VoiceSession: ObservableObject {
         case .goOn:
             note("go on")
             if !isMoreComing, runner.isHolding {
-                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed, saidBy: voice)
+                carryOut(lastRequest.text, isAddressed: lastRequest.isAddressed, saidBy: voice, goingOn: true)
             }
         }
     }
 
-    private func carryOut(_ text: String, isAddressed: Bool, saidBy voice: Voice) {
+    private func carryOut(_ text: String, isAddressed: Bool, saidBy voice: Voice, goingOn: Bool = false) {
         guard voice.isFinderInFront else {
             note("no finder")
             if isAddressed { show("Go to a Finder window first.") }
@@ -299,7 +306,7 @@ final class VoiceSession: ObservableObject {
         let id = UUID()
         run = id
         work = .understanding
-        taken = []
+        if !goingOn { taken = [] }
         let outcome = runner.start(text, saidIn: voice.place)
         Task {
             let outcome = await outcome.value
@@ -311,13 +318,25 @@ final class VoiceSession: ObservableObject {
             spoken.settle(outcome)
             switch outcome {
             case .unclear:
-                ask(spoken.askAgain(after: earlier.isEmpty ? text : earlier))
-            case .unsupported, .answer:
+                ask(spoken.askAgain(after: earlier.isEmpty ? text : earlier), heard: text)
+            case .incomplete(let part):
+                ask(SpokenRequest.Question(about: part), heard: text)
+            case .unsupported:
+                // The words tell what Finder cannot do from what was misheard.
+                if isAddressed, let message = outcome.message { show(message, detail: Self.quoted(text)) }
+            case .answer:
                 if isAddressed, let message = outcome.message { show(message) }
-            case .done:
-                // The change itself takes a blink. This says what was
-                // understood, also when the window was like that already.
-                show(taken.isEmpty ? "Already like that" : taken.map(Self.label).joined(separator: ", "), for: doneDuration)
+            case .already(let goal) where taken.isEmpty:
+                show(
+                    goal.view.map { "Already in \($0.label) view" } ?? "Already sorted",
+                    detail: goal.sort.map { Self.label(for: .sort($0)) }, for: unchangedDuration, isDone: true
+                )
+            case .done, .already:
+                // The change itself takes a blink. This says what was understood.
+                let labels = taken.map(Self.label)
+                show(labels[0], detail: labels.dropFirst().last, for: doneDuration, isDone: true)
+            case .stopped where taken.isEmpty:
+                show("Nothing changed", for: unchangedDuration)
             default:
                 if let message = outcome.message { show(message) }
             }
@@ -331,7 +350,6 @@ final class VoiceSession: ObservableObject {
             guard !Task.isCancelled else { return }
             // Outside Finder there is nothing to ask about.
             if let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding), spokenPlace != nil {
-                runner.keepHeld(besides: question)
                 ask(question)
             } else if runner.isHolding {
                 misunderstand("no rest")
@@ -340,11 +358,11 @@ final class VoiceSession: ObservableObject {
     }
 
     /// Something was said over a request and it is not known what.
-    private func misunderstand(_ reason: String) {
+    private func misunderstand(_ reason: String, heard words: String = "") {
         note("misunderstood, \(reason)")
         let wasHolding = runner.isHolding
         forgetWords()
-        if wasHolding, lastRequest.isAddressed { show(SpokenRequest.Question.again.rawValue) }
+        if wasHolding, lastRequest.isAddressed { show(SpokenRequest.Question.again.rawValue, detail: Self.quoted(words)) }
     }
 
     private func forgetSpeech() {
@@ -364,29 +382,45 @@ final class VoiceSession: ObservableObject {
 
     // MARK: What is shown
 
-    private func ask(_ question: SpokenRequest.Question) {
+    /// What was held stays for the answer, except for what is asked about.
+    private func ask(_ question: SpokenRequest.Question, heard words: String = "") {
         note("asked")
-        show(question.rawValue, for: messageDuration * 2, isQuestion: true)
+        if let part = question.part { runner.keepHeld(besides: part) } else { runner.dropHeld() }
+        show(question.rawValue, detail: Self.quoted(words), for: messageDuration * 2, isQuestion: true)
+    }
+
+    private static func quoted(_ words: String) -> String? {
+        let words = words.trimmingCharacters(in: .whitespaces.union(.punctuationCharacters))
+        return words.isEmpty ? nil : "'\(words)'"
     }
 
     private func hideMessage() {
         hiding?.cancel()
+        clearMessage()
+    }
+
+    private func clearMessage() {
         message = nil
+        detail = nil
+        isDone = false
         isAsking = false
     }
 
-    private func show(_ text: String, for duration: Duration? = nil, isQuestion: Bool = false) {
+    private func show(
+        _ text: String, detail: String? = nil, for duration: Duration? = nil, isDone: Bool = false, isQuestion: Bool = false
+    ) {
         hideMessage()
         if !isQuestion { spoken.dropQuestion() }
         isAsking = isQuestion
         message = text
+        self.detail = detail
+        self.isDone = isDone
         hiding = Task {
             try? await Task.sleep(for: duration ?? messageDuration)
             // Someone may be answering it.
             while !voices.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
             guard !Task.isCancelled else { return }
-            message = nil
-            isAsking = false
+            clearMessage()
             spoken.dropQuestion()
             if work == .none, voices.isEmpty { runner.dropHeld() }
         }

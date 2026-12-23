@@ -50,11 +50,19 @@ struct VoiceSessionTray: View {
                 .frame(width: 26, height: 26)
 
             VStack(alignment: .leading, spacing: 1) {
-                Text(session.title)
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(DS.Colors.textPrimary)
-                    .contentTransition(.opacity)
-                if session.isActive {
+                HStack(spacing: 5) {
+                    Text(session.title).contentTransition(.opacity)
+                    if session.isDone { Image(systemName: "checkmark") }
+                }
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(DS.Colors.textPrimary)
+                if let detail = session.detail {
+                    Text(detail)
+                        .font(.system(size: 11))
+                        .foregroundStyle(DS.Colors.textSecondary)
+                        // The misheard word may be the one in the middle.
+                        .lineLimit(2)
+                } else if session.isActive {
                     Label(session.place, systemImage: session.target == nil ? "macwindow" : "folder")
                         .labelStyle(VoiceSessionPlaceStyle())
                 }

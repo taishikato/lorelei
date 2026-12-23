@@ -42,12 +42,15 @@ nonisolated struct FinderAnswer: Equatable {
         case .question: return .question
         case .leave: return .stop
         case .change:
-            guard extra == .no, view != .unlisted, sort != .unlisted else { return .unsupported }
+            guard extra == .no else { return .unsupported }
+            var unlisted: Set<FinderPart> = []
+            if view == .unlisted { unlisted.insert(.view) }
+            if sort == .unlisted { unlisted.insert(.sort) }
             let goal = FinderGoal(
                 view: FinderView(rawValue: view.rawValue),
                 sort: FinderSort(rawValue: sort.rawValue)
             )
-            return goal.isEmpty ? .unsupported : FinderEvidence.request(goal, from: transcript)
+            return FinderEvidence.request(goal, unlisted: unlisted, from: transcript)
         }
     }
 }

@@ -22,6 +22,14 @@ nonisolated struct FinderGoal: Equatable, Sendable {
     var sort: FinderSort?
 
     var isEmpty: Bool { view == nil && sort == nil }
+
+    func without(_ part: FinderPart) -> FinderGoal {
+        FinderGoal(view: part == .view ? nil : view, sort: part == .sort ? nil : sort)
+    }
+}
+
+nonisolated enum FinderPart: Sendable {
+    case view, sort
 }
 
 /// What one utterance says about the view, or about the sort order. The
@@ -96,6 +104,9 @@ nonisolated enum FinderRequest: Equatable, Sendable {
     case change(FinderAsk)
     case question
     case stop
+    /// A view or an order was asked for and it is not clear which one. The
+    /// rest is clear, so one more word is enough.
+    case incomplete(FinderAsk, FinderPart)
     /// Something Lorelei cannot do in Finder. Nothing is changed, not even
     /// the part it could do.
     case unsupported
@@ -223,8 +234,9 @@ nonisolated enum FinderEvidence {
         "smallest", "oldest", "newest", "latest",
         "(small|larg|big|heav|old|new|recent|earl)\\w* (\\w+ )?(first|last|to)\\b"
     ].joined(separator: "|")
-    /// Finder has no order by count. 'Opened' alone would pass for a date.
-    private static let count = "how many|how often|number of|count|frequent|(most|least) (?!recent)"
+    /// Finder has no order by count. 'Opened' alone would pass for a date, and
+    /// 'as a lift' is a misheard list.
+    private static let count = "how many|how often|number of|count|frequent|(?<!\\ba )(most|least) (?!recent)"
     private static let otherAction = "delete|remove|rename|copy|duplicate|trash|close|hide|email|send|share|zip"
         + "|compress|eject|print|move|undo|open (the|it|this|that)\\b|new folder|(side|tool|path|status|tab) ?bar"
     /// Words that take back everything, wherever they stand.
@@ -239,12 +251,20 @@ nonisolated enum FinderEvidence {
         + "(?= ?(,|$)| (and|then|but|just|instead|please|actually|now|show|switch|make|change|give|use|go|i|id|lets|can|could"
         + "|(sort|order|arrange|put) (it|them|this|these|by|everything))\\b)"
     private static let correction = "\\b(actually|wait|hold on|sorry|i mean|no(?= ,))\\b"
+    /// 'As a lift' can only be a view. 'In a minute' is none.
+    private static let lostView = "\\b(show|view|see|display|put|make|turn|switch|change|set) .*\\b(as|in|into|to) an? "
+        + "(?!([a-z]+ ){0,2}(\(anyView)))(?!([a-z]+ )?(order|way|sequence|hurry|minute|second|moment)\\b)[a-z]+"
     private static let filler = "um|uh|hey|ok|okay|please|now|just|go|ahead|lorelei|can|could|would|you|so"
     private static let question = "^((um|uh|hey|so|ok|okay|,) )*(did|is|are|was|were|does|do you|which|when|where"
         + "|what is|whats|what view|how (do|does|can|could|would|should|is|are)|can you see|do i|am i)\\b"
 
     /// The request the user's words support, given what the model made of it.
-    static func request(_ claimed: FinderGoal, from transcript: String) -> FinderRequest {
+    /// `unlisted` is what the model says they want and Finder has not.
+    static func request(
+        _ claimed: FinderGoal, unlisted: Set<FinderPart> = [], from transcript: String
+    ) -> FinderRequest {
+        var missing = unlisted
+        if missing.contains(.sort), !has("\\b(\(anySort)|by)", in: normalized(transcript)) { return .unsupported }
         let text = normalized(transcript)
         if has(question, in: text) { return .question }
         guard !has("\\b(\(direction)|\(count)|\(otherAction))", in: text) else { return .unsupported }
@@ -279,15 +299,18 @@ nonisolated enum FinderEvidence {
             case .said: ask.sort = .set(sort)
             case .calledOff: ask.sort = .calledOff
             case .kept: ask.sort = .unmentioned
-            case .missing: return .unsupported
+            case .missing:
+                // The model makes one up for 'as a lift'.
+                if has("\\b(\(anySort)|by\\b)", in: rest) || !has(lostView, in: rest) { missing.insert(.sort) }
             }
         } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: rest) {
+            missing.remove(.sort)
             ask.sort = .calledOff
         } else if keepsSort {
             ask.sort = .unmentioned
         } else if has("\\b(\(sorting)|by\\b)", in: rest) {
             // An order the model could not name.
-            return .unsupported
+            missing.insert(.sort)
         }
         if let view = claimed.view, let words = views[view], has("\\b(\(words))", in: rest) {
             let others = views.values.filter { $0 != words }.joined(separator: "|")
@@ -299,29 +322,38 @@ nonisolated enum FinderEvidence {
         } else if has("\\b(\(anyView))", in: rest) {
             if has("\\bkeep\\b", in: rest) {
                 ask.view = .unmentioned
-            } else if has("\\b(\(callingOff)|no) ([a-z]+ ){0,2}(\(anyView))", in: rest) {
+            } else if has("\\b((dont|do not) ([a-z]+ ){0,6}|(\(callingOff)|no) ([a-z]+ ){0,2})(\(anyView))", in: rest) {
                 ask.view = .calledOff
+                missing.remove(.view)
             } else {
                 // They spoke of a view and the model missed it: half a
                 // change is wrong.
-                return .unsupported
+                missing.insert(.view)
             }
+        } else if has(lostView, in: rest) {
+            missing.insert(.view)
         }
 
         let goal = ask.goal()
-        guard !goal.isEmpty else { return .stop }
+        // An order alone that Finder has not is better refused than asked
+        // for. There are only four views to choose from.
+        if missing.count > 1 || missing == [.sort] && goal.view == nil { return .unsupported }
+        guard !goal.isEmpty || !missing.isEmpty else { return .stop }
         // 'Sort by name and open the first one': a part that names nothing in
         // the goal asks for something else.
         let wanted = [goal.view.flatMap { views[$0] }, goal.sort.flatMap { sorts[$0] }].compactMap { $0 }
             .joined(separator: "|")
+        func namesWanted(_ part: some StringProtocol) -> Bool { !wanted.isEmpty && has("\\b(\(wanted))", in: part) }
         let parts = rest.replacingOccurrences(of: "\\b(and|then|also|plus)\\b", with: "&", options: .regularExpression)
             .split(separator: "&")
         guard parts.allSatisfy({
-            has("\\b(\(wanted))", in: $0)
+            namesWanted($0)
                 || has("\\b(\(callingOff)|keep)\\b.*\\b(\(anyView)|\(anySort))", in: $0)
                 || has("^((\(filler)|,)? ?)*$", in: $0)
+                || missing == [.view] && (has(lostView, in: $0) || has("\\b(\(anyView))", in: $0))
+                || missing == [.sort] && has("\\b(\(anySort)|by)\\b", in: $0)
         }) else { return .unsupported }
-        return .change(ask)
+        return missing.first.map { .incomplete(ask, $0) } ?? .change(ask)
     }
 
     /// After 'actually' or 'no wait' only the rest can say what is wanted.

@@ -31,6 +31,17 @@ nonisolated struct SpokenRequest: Sendable {
         case sortByWhat = "Sort by what?"
         case whichView = "Which view?"
         case again = "Say that again?"
+
+        init(about part: FinderPart) { self = part == .view ? .whichView : .sortByWhat }
+
+        /// The part of a request it is about. Nil when it is about all of it.
+        var part: FinderPart? {
+            switch self {
+            case .whichView: .view
+            case .sortByWhat: .sort
+            case .again: nil
+            }
+        }
     }
 
     /// Words that wait for the rest of their sentence, for a while.
@@ -117,7 +128,7 @@ nonisolated struct SpokenRequest: Sendable {
             return .unfinished
         }
         // Talk is no answer, and its second half could pass for one.
-        if question != nil, !Self.isAnswer(spoken) { dropQuestion() }
+        if let question, !Self.isAnswer(spoken, to: question) { dropQuestion() }
         if isThanks { return .goOn }
 
         var text = words, before: String? = ""
@@ -180,6 +191,7 @@ nonisolated struct SpokenRequest: Sendable {
         if question == .sortByWhat, Self.matches(Self.sortAnswer, spoken) {
             text = "sort by " + spoken.replacingOccurrences(of: "^(by|my) ", with: "", options: .regularExpression)
         }
+        if question == .whichView, let name = spoken.firstMatch(of: Self.viewAnswer)?.output.name { text = "\(name) view" }
         // 'No, sort by date' and 'no sort' sound the same. Only one says how.
         text = text.replacingOccurrences(
             of: "(^|\\b(actually|wait|oh|sorry),? )no (?=(sort|order|arrange|show|make|put|switch|use|change)\\b.*\\b(by|as|to|in)\\b)",
@@ -226,8 +238,9 @@ nonisolated struct SpokenRequest: Sendable {
     /// 'I can't do that in Finder yet.' is an answer.
     mutating func settle(_ outcome: FinderOutcome) {
         switch outcome {
-        case .done: last?.isTopic = true
+        case .done, .already: last?.isTopic = true
         case .unclear, .stopped: last?.isTopic = false
+        case .incomplete(let part): question = Question(about: part)
         default: if last?.isAddressed == false { last?.isTopic = false }
         }
     }
@@ -238,6 +251,11 @@ nonisolated struct SpokenRequest: Sendable {
         if let question { return question }
         let text = Self.plain(unfinished?.text ?? "")
         let isSort = Self.matches("\(Self.lead)(\(Self.wrapper) )?(sort|sorting|order|ordering|arrange|organize)\\b", text)
+        if Self.matches(Self.viewToCome, text) {
+            unfinished?.until = .now + .seconds(60)
+            question = .whichView
+            return question
+        }
         guard isSort || Self.matches("\\bby( file| date)?$", text),
               isCorrecting || isSort
                 || Self.matches("\\b(actually|wait|instead)\\b", text) && last != nil else { return nil }
@@ -377,8 +395,9 @@ nonisolated struct SpokenRequest: Sendable {
         return text[lead.upperBound...].trimmingCharacters(in: .whitespaces)
     }
 
-    private static func isAnswer(_ text: String) -> Bool {
+    private static func isAnswer(_ text: String, to question: Question) -> Bool {
         isOpen(text) || matches(sortAnswer, text)
+            || question == .whichView && (text.contains(viewAnswer) || matches("^([a-z']+ ){1,3}view$", text))
             || (matches(exactName, text) || matches("\(lead)(by|as|in|into|to)\\b", text) && FinderEvidence.namesAnything(in: text))
                 && !matches("\(lead)(\(story))\\b", text)
     }
@@ -462,8 +481,14 @@ nonisolated struct SpokenRequest: Sendable {
         "\\b(finder|(this|these|the|my) (folder|files?|window|items))\\b",
         "\\b(the|this) (view|sort|sorting|order)\\b",
         "\\b(newest|oldest|latest|biggest|largest|smallest)\\b.*\\b(first|last|top)\\b",
-        "\\b(sorting|sort (it|this|these|them))\\b"
+        "\\b(sorting|sort (it|this|these|them))\\b",
+        // 'Switch to I can view', 'show this as a lift'. A view, whichever it is.
+        "\\b(to|as|in|into) ([a-z']+ ){1,3}view$", "\\b(show|view|display) (this|these|it|them|everything) as an? \\w+$"
     ]
+    /// 'Switch to' or 'show this folder as a', and then nothing.
+    private static let viewToCome = "\(lead)(\(wrapper) )?((switch|change|flip)( (it|this|the view|(this|the) (folder|window)))? (to|into)"
+        + "|(show|view|display|put) (me )?(this|the|these|my) (folder|files?|window) (as|in|into))( an?| the)?$"
+    private static let viewAnswer = /^(?:(?:as|in|into|to|the|an|a|just|maybe) )*(?<name>icons?|list|columns?|gallery)(?: view)?(?: please| instead)*$/
 
     private static func isAddressed(_ text: String) -> Bool {
         matches(

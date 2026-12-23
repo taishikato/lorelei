@@ -81,10 +81,8 @@ struct FinderEvidenceTests {
         ("Sort everything here by how many times I've opened it.", FinderGoal(sort: .dateLastOpened)),
         ("Sort by most used.", FinderGoal(sort: .dateLastOpened)),
         // Only half of it.
-        ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified)),
-        ("Show this as a list, ordered by popularity.", FinderGoal(view: .list)),
-        ("Show this as a list by popularity.", FinderGoal(view: .list)),
         ("Keep the list and order by popularity.", FinderGoal(view: .list, sort: .name)),
+        ("Show this as a tree, ordered by popularity.", FinderGoal()),
         // Something else as well.
         ("Sort by name and show the path bar.", FinderGoal(sort: .name)),
         ("Sort by name and open the first one.", FinderGoal(sort: .name)),
@@ -92,6 +90,7 @@ struct FinderEvidenceTests {
         ("Sort by name and change the label to red.", FinderGoal(sort: .name)),
         ("Sort by name, delete the first one.", FinderGoal(sort: .name)),
         ("Switch to list view and sort by download count.", FinderGoal(view: .list)),
+        ("Switch to I can view and open the first one.", FinderGoal(view: .icons)),
         // A direction.
         ("Sort by size, smallest first.", FinderGoal(sort: .size)),
         ("Sort by size in reverse.", FinderGoal(sort: .size)),
@@ -106,6 +105,33 @@ struct FinderEvidenceTests {
     ])
     func refuses(_ transcript: String, _ claimed: FinderGoal) {
         #expect(FinderEvidence.request(claimed, from: transcript) == .unsupported)
+    }
+
+    /// One half was misheard or Finder has no such thing. Half a change is
+    /// wrong, and so is refusing all of it.
+    @Test(arguments: [
+        ("Show this folder as a lift and sort by size.", FinderGoal(sort: .size), FinderPart.view, FinderGoal(sort: .size)),
+        ("Show this folder as a lift sorted by kind", FinderGoal(sort: .kind), .view, FinderGoal(sort: .kind)),
+        ("Show this folder as a lift.", FinderGoal(sort: .size), .view, FinderGoal()),
+        ("Switch to I can view.", FinderGoal(view: .icons), .view, FinderGoal()),
+        ("switch to eye view", FinderGoal(), .view, FinderGoal()),
+        ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified), .view, FinderGoal(sort: .dateModified)),
+        ("Show this in columns, sorted by popularity.", FinderGoal(view: .columns), .sort, FinderGoal(view: .columns)),
+        ("Show this as a list, ordered by popularity.", FinderGoal(view: .list), .sort, FinderGoal(view: .list)),
+        ("Show this as a list by popularity.", FinderGoal(view: .list), .sort, FinderGoal(view: .list))
+    ])
+    func asksForTheHalfThatIsMissing(_ transcript: String, _ claimed: FinderGoal, _ part: FinderPart, _ rest: FinderGoal) {
+        guard case .incomplete(let ask, let missing) = FinderEvidence.request(claimed, from: transcript) else {
+            Issue.record("'\(transcript)' is half clear")
+            return
+        }
+        #expect(missing == part)
+        #expect(ask.goal() == rest)
+    }
+
+    @Test(arguments: ["Don't show this as a list.", "Do not show this folder as a list.", "Please don't switch this over to icon view."])
+    func aRefusalMissesNothing(_ transcript: String) {
+        #expect(FinderEvidence.request(FinderGoal(), from: transcript) == .stop)
     }
 
     @Test(arguments: [
@@ -216,7 +242,8 @@ struct FinderEvidenceTests {
         let text = "Show this as a list."
         #expect(FinderAnswer(kind: .change, view: .list, sort: .unlisted, extra: .no).request(from: text) == .unsupported)
         #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .yes).request(from: text) == .unsupported)
-        #expect(FinderAnswer(kind: .change, view: .none, sort: .none, extra: .no).request(from: text) == .unsupported)
+        #expect(FinderAnswer(kind: .change, view: .none, sort: .none, extra: .no).request(from: text) == .incomplete(FinderAsk(), .view))
+        #expect(FinderAnswer(kind: .change, view: .none, sort: .unlisted, extra: .no).request(from: "Sort by color.") == .unsupported)
         #expect(FinderAnswer(kind: .change, view: .list, sort: .none, extra: .no).request(from: text)
             == .change(FinderAsk(view: .set(.list))))
     }

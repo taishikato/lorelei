@@ -112,9 +112,9 @@ struct VoiceSessionTests {
 
     /// Finished, still going on, or waiting for an answer.
     @Test(arguments: ["done", "running", "asked"], [
-        ("Never mind the list.", ""), ("No icons.", "Which view?"), ("No, icons.", "Which view?"),
-        ("Forget it, no tags.", "Sort by what?"), ("Never mind the size", "")
-    ]) func takingSomethingBackChangesNothing(_ state: String, _ said: (words: String, reply: String)) async throws {
+        ("Never mind the list.", nil), ("No icons.", "Which view?"), ("No, icons.", "Which view?"),
+        ("Forget it, no tags.", "Sort by what?"), ("Never mind the size", nil)
+    ]) func takingSomethingBackChangesNothing(_ state: String, _ said: (words: String, question: String?)) async throws {
         try await start()
         var voice: ContinuousClock.Instant?
         if state == "running" { window.afterPress = { [listener] _ in if voice == nil { voice = listener.begin() } } }
@@ -133,7 +133,7 @@ struct VoiceSessionTests {
         try await Task.sleep(for: .milliseconds(80))
         #expect(window.pressed == before)
         #expect(session.work == .none)
-        #expect((session.message ?? "") == said.reply)
+        #expect(session.message == said.question ?? (state == "running" ? "Stopped" : nil))
         say("What a lovely day")
         try await Task.sleep(for: .milliseconds(80))
         #expect(window.pressed == before)
@@ -161,6 +161,63 @@ struct VoiceSessionTests {
         say("Icons.")
         try await settle()
         #expect(window.pressed == [.view(.list), .view(.icons), .sort(.size)])
+    }
+
+    /// The view was misheard. Nothing is done by halves, and one word is enough.
+    @Test(arguments: ["List.", "As a list", "the list, please"]) func asksOnlyForWhatWasMisheard(_ answer: String) async throws {
+        let words = "Show this folder as a lift and sort by size."
+        interpreter.answers[words] = .incomplete(FinderAsk(sort: .set(.size)), .view)
+        try await start()
+        say(words)
+        try await wait("the question") { session.message == "Which view?" }
+        #expect(session.detail == "'Show this folder as a lift and sort by size'")
+        #expect(window.pressed.isEmpty)
+        say(answer)
+        try await settle()
+        #expect(window.pressed == [.view(.list), .sort(.size)])
+    }
+
+    @Test func aRequestThatBreaksOffIsAskedAbout() async throws {
+        interpreter.answers["Switch to I can view."] = .incomplete(FinderAsk(), .view)
+        try await start()
+        say("Switch to")
+        try await wait("the question") { session.message == "Which view?" }
+        say("I can view.")
+        try await wait("the question again") { session.message == "Which view?" && session.detail == "'Switch to I can view'" }
+        say("Columns.")
+        try await settle()
+        #expect(window.pressed == [.view(.columns)])
+        say("I'll switch to")
+        say("the other lane")
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(session.message != "Which view?")
+    }
+
+    /// Nothing moves in the window, so it has to be said.
+    @Test func saysWhatWasLikeThatAlready() async throws {
+        try await start()
+        say("Sort by kind")
+        try await settle()
+        #expect(window.pressed.isEmpty)
+        #expect(session.message == "Already sorted" && session.detail == "Sorted by kind" && session.isDone)
+        say("Show this as a list and sort by size")
+        try await settle()
+        #expect(session.message == "List view" && session.detail == "Sorted by size" && session.isDone)
+        say("Show this as a list and sort by size")
+        try await settle()
+        #expect(session.message == "Already in list view" && session.detail == "Sorted by size")
+    }
+
+    @Test func showsTheWordsItCannotCarryOut() async throws {
+        interpreter.answers["Sort these files by color."] = .unsupported
+        try await start()
+        say("Sort these files by color.")
+        try await settle()
+        #expect(session.message == "I can't do that in Finder yet.")
+        #expect(session.detail == "'Sort these files by color'" && !session.isDone)
+        say("Sort by name")
+        try await settle()
+        #expect(session.message == "Sorted by name" && session.detail == nil)
     }
 
     /// Nothing may be sent once someone speaks, long before the words come.
