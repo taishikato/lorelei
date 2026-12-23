@@ -147,7 +147,9 @@ The matching is English only.
 
 ## 6. Feedback
 
-- The toolbar at the top of the screen shows the state, and a capsule beside the cursor shows the waveform while Lorelei listens.
+- While nothing runs, Lorelei shows only its icon in the menu bar, so that it takes no room on the screen.
+  Its menu opens the conversation panel, the history and the settings, and picks the project.
+- During a run the toolbar at the top of the screen shows the state, and a capsule beside the cursor shows the waveform while Lorelei listens.
 - A sound marks the start and end of listening, success, failure, and an approval request.
 - Lorelei speaks the first sentence of a result, up to 120 characters.
   **Read responses aloud** makes it speak the whole answer.

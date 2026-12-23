@@ -9,7 +9,8 @@ Hold `Control + Option` and speak to control your Mac, or hold `Control + Shift`
 Speech recognition runs on-device, and the transcript goes to [OpenAI Codex](https://developers.openai.com/codex) (`codex app-server`, gpt-6.1-terra) on your existing ChatGPT subscription.
 No separate API bill, no cloud middleman of Lorelei's own.
 
-Everything happens through a small liquid-glass toolbar at the top of your screen and a waveform capsule next to your cursor.
+While nobody talks to it, Lorelei is only an icon in the menu bar.
+While it works, a small toolbar at the top of your screen shows what it does, and a waveform capsule sits next to your cursor while it listens.
 There is no chat window to babysit.
 
 ## Modes
@@ -29,7 +30,7 @@ See [Talking to Lorelei](#talking-to-lorelei) for the full reference, Stop / app
 - Release the key. Your words are transcribed fully on-device and sent to Codex immediately. No confirmation dialog.
 - A glass capsule at the top-center of your screen shows live status: `Ready`, `Listening…`, `Transcribing…`, the tool currently running, or `Needs approval`.
 - Click the capsule to expand it: you see the live response stream, current tool activity, a Stop button, and approval buttons when Codex asks for one.
-- The expanded toolbar is a chat-style conversation panel: your requests and Lorelei's answers appear as message bubbles, and a text field at the bottom lets you type a request instead of speaking.
+- The expanded toolbar is a chat-style conversation panel, which you open from the menu bar with **Agent > Open Agent Window…**: your requests and Lorelei's answers appear as message bubbles, and a text field at the bottom lets you type a request instead of speaking.
 - Hover the latest user message between turns to edit it inline and resend, without repeating yourself out loud.
 - Completion and failure are announced with a sound cue and a one-sentence spoken summary.
 
@@ -71,7 +72,7 @@ Debug builds are signed with your Apple Development certificate so that macOS pe
 ### First-run setup
 
 Fresh installs walk through a first-run onboarding flow: welcome -> permissions -> an optional first project.
-Afterwards, permissions and settings live in the Lorelei Settings window, opened from the gear button in the expanded floating toolbar.
+Afterwards, permissions and settings live in the Lorelei Settings window, opened from the Lorelei icon in the menu bar.
 The settings window also opens automatically if permissions go missing.
 
 Lorelei needs these permissions and approvals, all granted to the single Lorelei app:
@@ -96,7 +97,7 @@ General runs in your home folder and is meant for desktop tasks and questions.
 - 'What's on my screen?' style questions capture the screen and answer.
   With text selected, questions like 'what does this mean?' are answered about the selection instead - no screenshot taken.
 - Git and coding requests ('what changed?', 'update the readme') run in the selected project's folder; git status, diff, tests and edits ask you to select a project when General is selected.
-- Prefer typing? The expanded toolbar has a text field; press Return to send the message through the same pipeline as voice.
+- Prefer typing? Open the conversation panel from the menu bar with **Agent > Open Agent Window…**. It has a text field; press Return to send the message through the same pipeline as voice.
 - Turn on **Conversation history** in Settings to save transcripts and answers to a local file (`~/Library/Application Support/Lorelei/history/`); the View button opens a history window with past conversations.
 - Press **Stop** in the expanded toolbar to interrupt a run. The toolbar shows 'Stopping…' until Codex has ended the turn; anything you say meanwhile runs right after it.
 - When Codex flags an action as risky, the toolbar auto-expands with Accept / Decline buttons and announces 'Needs approval'. That approval bridge is the only gate; routine commands run without confirmation.

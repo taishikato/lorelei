@@ -8,13 +8,8 @@
 import CoreGraphics
 import Foundation
 
-nonisolated enum IslandSide: Equatable, Sendable {
-    case left
-    case right
-}
-
 nonisolated enum IslandActivity: Equatable, Sendable {
-    case idlePeek
+    case idle
     case listening
     case transcribing
     case working
@@ -24,7 +19,7 @@ nonisolated enum IslandActivity: Equatable, Sendable {
     static func activity(for status: LoreleiRunStatus) -> IslandActivity {
         switch status {
         case .idle:
-            .idlePeek
+            .idle
         case .listening:
             .listening
         case .transcribing:
@@ -48,35 +43,16 @@ nonisolated enum IslandActivity: Equatable, Sendable {
         return activity(for: status)
     }
 
-    var showsTray: Bool {
-        switch self {
-        case .listening, .transcribing, .working, .needsApproval:
-            true
-        case .idlePeek, .finished:
-            false
-        }
-    }
-
-    var showsHead: Bool {
-        switch self {
-        case .idlePeek, .finished:
-            true
-        case .listening, .transcribing, .working, .needsApproval:
-            false
-        }
-    }
+    /// With nothing to tell, only the menu bar shows that Lorelei runs.
+    var isShown: Bool { self != .idle }
 }
 
 nonisolated enum IslandGeometry {
-    static let headSize = CGSize(width: 34, height: 21)
     static let trayWidth: CGFloat = 132
     static let trayHeight: CGFloat = 40
     static let trayCornerRadius: CGFloat = 17
     static let islandBottomRadius: CGFloat = 14
-    /// How far the head capsule protrudes past the island flank at rest.
-    static let headRestProtrusion: CGFloat = 22
-    /// Extra lean-out on hover.
-    static let headHoverExtra: CGFloat = 4
+    static let shadowMargin: CGFloat = 12
     static let expandedPanelSize = CGSize(width: 460, height: 268)
     /// Extra room while an approval is pending. The approval block costs about
     /// 100pt with its spacing, which on a compact panel would leave the
@@ -122,35 +98,9 @@ nonisolated enum IslandGeometry {
         return CGSize(width: notchWidth + edgeOverhang * 2, height: height)
     }
 
-    /// One fixed window that fits the island plus head flanks on both sides
-    /// and the tray drop below - never resized by SwiftUI state.
+    /// One fixed window that fits the island, its shadow on both sides and
+    /// the tray drop below - never resized by SwiftUI state.
     static func windowSize(islandSize: CGSize) -> CGSize {
-        let flank = headRestProtrusion + headHoverExtra
-        let width = islandSize.width + (flank * 2)
-        let height = islandSize.height + trayHeight
-        return CGSize(width: width, height: height)
-    }
-}
-
-nonisolated struct IslandSideScheduler: Sendable {
-    private let random: @Sendable (ClosedRange<TimeInterval>) -> TimeInterval
-
-    init(random: @escaping @Sendable (ClosedRange<TimeInterval>) -> TimeInterval = { range in
-        TimeInterval.random(in: range)
-    }) {
-        self.random = random
-    }
-
-    mutating func nextSwitchDelay() -> TimeInterval {
-        random(20...60)
-    }
-
-    mutating func sideAfterReturnToIdle(current: IslandSide) -> IslandSide {
-        switch current {
-        case .left:
-            .right
-        case .right:
-            .left
-        }
+        CGSize(width: islandSize.width + shadowMargin * 2, height: islandSize.height + trayHeight)
     }
 }

@@ -2,8 +2,8 @@
 //  LoreleiApp.swift
 //  Lorelei
 //
-//  Accessory companion app. The always-visible floating buddy is the primary
-//  entry point, and its toolbar opens a standard macOS settings window.
+//  Accessory companion app. It waits in the menu bar, whose menu opens the
+//  agent panel and a standard macOS settings window.
 //
 
 import AppKit
@@ -136,7 +136,7 @@ struct LoreleiApp: App {
         }
         .commands {
             // The real settings live in an AppKit window opened from the
-            // floating toolbar's gear button. Remove the default "Settings…"
+            // menu bar. Remove the default "Settings…"
             // menu item (and its Cmd-, shortcut) so the placeholder SwiftUI
             // Settings scene is never surfaced when the app is .regular.
             CommandGroup(replacing: .appSettings) { }
@@ -144,7 +144,7 @@ struct LoreleiApp: App {
     }
 }
 
-/// Manages the companion lifecycle: creates the floating buddy, settings
+/// Manages the companion lifecycle: creates the menu bar item, settings
 /// window controller, and companion voice pipeline on launch.
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
@@ -152,6 +152,8 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
     private var voiceSessionPanelController: VoiceSessionPanelController?
+    private var menuBarController: LoreleiMenuBarController?
+    private lazy var historyWindowController = HistoryWindowController()
     private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
@@ -188,12 +190,19 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController = SettingsWindowController(companionManager: companionManager)
         onboardingWindowController = OnboardingWindowController(companionManager: companionManager)
         toolbarController = LoreleiToolbarController(companionManager: companionManager)
-        toolbarController?.onOpenSettings = { [weak self] in
-            // Collapse the floating panel so it doesn't sit over the settings
-            // window the user just opened from it.
-            self?.toolbarController?.setExpanded(false)
-            self?.settingsWindowController?.show()
+        toolbarController?.onOpenSettings = { [weak self] in self?.openSettings() }
+        voiceSessionPanelController = companionManager.voiceSession.map {
+            VoiceSessionPanelController(session: $0) {
+                guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                else { return }
+                NSWorkspace.shared.open(url)
+            }
         }
+        menuBarController = LoreleiMenuBarController(companionManager: companionManager, actions: .init(
+            openAgent: { [weak self] in self?.toolbarController?.setExpanded(true) },
+            openHistory: { [weak self] in self?.historyWindowController.show() },
+            openSettings: { [weak self] in self?.openSettings() }
+        ))
 #if DEBUG
         // `open Lorelei.app --args -LoreleiFinderTrialOnly YES`. The shortcut
         // does nothing until a trial is ready.
@@ -208,14 +217,8 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             andEventID: AEEventID(kAEGetURL)
         )
 #endif
-        voiceSessionPanelController = companionManager.voiceSession.map {
-            VoiceSessionPanelController(session: $0) {
-                guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
-                else { return }
-                NSWorkspace.shared.open(url)
-            }
-        }
         toolbarController?.show()
+        menuBarController?.show()
         // Guide fresh installs through a first-run flow before falling back
         // to auto-opening settings when permissions are missing or revoked.
         if LoreleiOnboarding.shouldShow() {
@@ -223,6 +226,12 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         } else if !companionManager.allPermissionsGranted {
             settingsWindowController?.show()
         }
+    }
+
+    private func openSettings() {
+        // Collapse the floating panel so it doesn't sit over the window.
+        toolbarController?.setExpanded(false)
+        settingsWindowController?.show()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

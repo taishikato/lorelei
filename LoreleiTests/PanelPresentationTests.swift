@@ -56,8 +56,8 @@ struct PanelPresentationTests {
             windowSize: windowSize
         )
 
-        #expect(windowSize == CGSize(width: 250, height: 72))
-        #expect(frame == CGRect(x: 631, y: 910, width: 250, height: 72))
+        #expect(windowSize == CGSize(width: 222, height: 72))
+        #expect(frame == CGRect(x: 645, y: 910, width: 222, height: 72))
         #expect(frame.maxY == 982)
     }
 

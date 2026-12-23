@@ -11,7 +11,7 @@ import Testing
 struct IslandToolbarModelTests {
 
     @Test func activityMapsEveryRunStatus() {
-        #expect(IslandActivity.activity(for: .idle) == .idlePeek)
+        #expect(IslandActivity.activity(for: .idle) == .idle)
         #expect(IslandActivity.activity(for: .listening) == .listening)
         #expect(IslandActivity.activity(for: .transcribing) == .transcribing)
         #expect(IslandActivity.activity(for: .working("lorelei.set_text")) == .working)
@@ -55,13 +55,11 @@ struct IslandToolbarModelTests {
         }
     }
 
-    @Test func activityVisibilityFlags() {
-        #expect(IslandActivity.idlePeek.showsHead)
-        #expect(!IslandActivity.idlePeek.showsTray)
-        #expect(!IslandActivity.listening.showsHead)
-        #expect(IslandActivity.listening.showsTray)
-        #expect(IslandActivity.finished(success: true).showsHead)
-        #expect(!IslandActivity.finished(success: true).showsTray)
+    @Test func onlyIdleShowsNothing() {
+        #expect(!IslandActivity.idle.isShown)
+        for activity in [IslandActivity.listening, .transcribing, .working, .needsApproval, .finished(success: true), .finished(success: false)] {
+            #expect(activity.isShown)
+        }
     }
 
     @Test func notchWidthUsesBothAuxiliaryAreasAndClamps() {
@@ -123,29 +121,21 @@ struct IslandToolbarModelTests {
         #expect(flat == CGSize(width: expectedWidth, height: IslandGeometry.flatScreenIslandHeight))
     }
 
-    @Test func windowSizeFitsHeadFlanksAndTray() {
-        let island = CGSize(width: 190, height: 32)
-        let window = IslandGeometry.windowSize(islandSize: island)
-        let flank = IslandGeometry.headRestProtrusion + IslandGeometry.headHoverExtra
-        #expect(window.width == island.width + flank * 2)
-        #expect(window.height == island.height + IslandGeometry.trayHeight)
+    @MainActor @Test func theVoiceSessionTakesThePlaceOfTheActivity() {
+        let state = LoreleiToolbarExpansionState()
+        #expect(state.showsIsland(during: .working) && !state.showsIsland(during: .idle))
+        state.isVoiceSessionShown = true
+        #expect(!state.showsIsland(during: .working))
+        // An approval opens the panel.
+        state.isExpanded = true
+        #expect(state.showsIsland(during: .needsApproval))
     }
 
-    @Test func sideSchedulerUsesInjectedRandomAndFlipsOnIdleReturn() {
-        final class CallBox: @unchecked Sendable {
-            var ranges: [ClosedRange<TimeInterval>] = []
-        }
-        let box = CallBox()
-        var scheduler = IslandSideScheduler { range in
-            box.ranges.append(range)
-            return 42
-        }
-
-        #expect(scheduler.nextSwitchDelay() == 42)
-        #expect(box.ranges.count == 1)
-        #expect(box.ranges[0] == 20...60)
-        #expect(scheduler.sideAfterReturnToIdle(current: IslandSide.left) == IslandSide.right)
-        #expect(scheduler.sideAfterReturnToIdle(current: IslandSide.right) == IslandSide.left)
+    @Test func windowSizeFitsShadowAndTray() {
+        let island = CGSize(width: 190, height: 32)
+        let window = IslandGeometry.windowSize(islandSize: island)
+        #expect(window.width == island.width + IslandGeometry.shadowMargin * 2)
+        #expect(window.height == island.height + IslandGeometry.trayHeight)
     }
 
     @Test func approvalGivesThePanelExtraHeight() {

@@ -23,9 +23,6 @@ struct LoreleiToolbarView: View {
     let beginTextEditing: @MainActor @Sendable () -> Void
     let endTextEditing: @MainActor @Sendable () -> Void
 
-    @State private var isHeadHovered = false
-    @State private var headSide: IslandSide = .left
-    @State private var sideScheduler = IslandSideScheduler()
     @State private var composerText = ""
     @State private var editingEntryID: UUID?
     @State private var editingText = ""
@@ -62,19 +59,16 @@ struct LoreleiToolbarView: View {
         }
     }
 
-    /// The island is permanent; everything else slides out from under it -
-    /// the side-peeking head while idle, the activity tray while active, and
-    /// the conversation panel while expanded. One grammar, one clip, and the
-    /// window itself never animates (it is transparent - AppKit frame
-    /// animation plus SwiftUI transitions double-animating was the visibly
-    /// broken expansion).
+    /// Everything slides out from under the island: the activity tray while
+    /// Lorelei is busy, and the conversation panel while expanded. The window
+    /// itself never animates (it is transparent - AppKit frame animation plus
+    /// SwiftUI transitions double-animating was the visibly broken expansion).
     private var islandView: some View {
         GeometryReader { proxy in
-            let flank = IslandGeometry.headRestProtrusion + IslandGeometry.headHoverExtra
             let publishedIsland = expansionState.islandSize
             let islandWidth = publishedIsland.width > 0
                 ? min(publishedIsland.width, proxy.size.width)
-                : max(proxy.size.width - (flank * 2), 1)
+                : max(proxy.size.width - IslandGeometry.shadowMargin * 2, 1)
             let islandHeight = publishedIsland.height > 0
                 ? publishedIsland.height
                 : max(proxy.size.height - IslandGeometry.trayHeight, 1)
@@ -82,29 +76,14 @@ struct LoreleiToolbarView: View {
             VStack(spacing: 0) {
                 Button(action: { deferredAction { toggleExpansion() } }) {
                     islandBody(width: islandWidth, height: islandHeight)
-                        .overlay(alignment: headSide == .left ? .bottomLeading : .bottomTrailing) {
-                            if showsIdleHead {
-                                islandHead(height: islandHeight)
-                                    .offset(x: headProtrusionOffset, y: 0)
-                                    .animation(.snappy(duration: 0.2), value: headSide)
-                                    .animation(.snappy(duration: 0.18), value: isHeadHovered)
-                            }
-                        }
                         .frame(width: islandWidth, height: islandHeight)
                         .frame(maxWidth: .infinity)
-                        .contentShape(IslandHitShape(
-                            islandWidth: islandWidth,
-                            showsHead: showsIdleHead,
-                            headSide: headSide
-                        ))
+                        .contentShape(IslandHitShape(islandWidth: islandWidth))
                 }
                 .buttonStyle(.plain)
                 .help(Self.statusLabel(for: companionManager.runStatus))
                 .accessibilityLabel(Self.statusLabel(for: companionManager.runStatus))
                 .pointerCursor()
-                .onHover { hovering in
-                    isHeadHovered = hovering
-                }
 
                 ZStack(alignment: .top) {
                     if expansionState.isExpanded {
@@ -124,7 +103,7 @@ struct LoreleiToolbarView: View {
                                 removal: .scale(scale: 0.02, anchor: .top)
                                     .combined(with: .opacity)
                             ))
-                    } else if activity.showsTray {
+                    } else if activity.isShown {
                         // The tray is a button too: tapping the activity
                         // readout opens the panel (owner report: the tray
                         // face was dead after the tray moved out of the
@@ -144,16 +123,10 @@ struct LoreleiToolbarView: View {
             }
             .frame(width: proxy.size.width, height: proxy.size.height, alignment: .top)
         }
+        .opacity(expansionState.showsIsland(during: activity) ? 1 : 0)
+        .animation(.snappy(duration: 0.22), value: expansionState.isVoiceSessionShown)
         .animation(.snappy(duration: 0.25), value: expansionState.isExpanded)
         .animation(.snappy(duration: 0.22), value: activity)
-        .onChange(of: companionManager.runStatus) { oldStatus, newStatus in
-            let wasIdle = IslandActivity.activity(for: oldStatus) == .idlePeek
-            let isIdle = IslandActivity.activity(for: newStatus) == .idlePeek
-            guard isIdle, !wasIdle else { return }
-            var scheduler = sideScheduler
-            headSide = scheduler.sideAfterReturnToIdle(current: headSide)
-            sideScheduler = scheduler
-        }
         .onChange(of: companionManager.runStatus) { _, newStatus in
             // Speaking always wins over a half-typed message.
             if case .listening = newStatus {
@@ -179,134 +152,17 @@ struct LoreleiToolbarView: View {
                 releaseTextEditing()
             }
         }
-        .task(id: activity == .idlePeek) {
-            guard activity == .idlePeek else { return }
-            while !Task.isCancelled {
-                var scheduler = sideScheduler
-                let delay = scheduler.nextSwitchDelay()
-                sideScheduler = scheduler
-                do {
-                    try await Task.sleep(for: .seconds(delay))
-                } catch {
-                    return
-                }
-                guard !Task.isCancelled else { return }
-                guard IslandActivity.activity(for: companionManager.runStatus) == .idlePeek else {
-                    continue
-                }
-                withAnimation(.snappy(duration: 0.22)) {
-                    headSide = headSide == .left ? .right : .left
-                }
-            }
-        }
-    }
-
-    private var showsIdleHead: Bool {
-        !expansionState.isExpanded && activity.showsHead
     }
 
     private func islandBody(width: CGFloat, height: CGFloat) -> some View {
-        // The bottom corner goes SQUARE on the side the head is peeking
-        // from: the head continues the island's bottom line past the edge,
-        // and a rounded corner there lifts away from that line, exposing a
-        // wallpaper wedge under the curve (owner-observed gap).
-        let headOut = showsIdleHead
-        return UnevenRoundedRectangle(
-            bottomLeadingRadius: headOut && headSide == .left
-                ? 0 : IslandGeometry.islandBottomRadius,
-            bottomTrailingRadius: headOut && headSide == .right
-                ? 0 : IslandGeometry.islandBottomRadius,
+        UnevenRoundedRectangle(
+            bottomLeadingRadius: IslandGeometry.islandBottomRadius,
+            bottomTrailingRadius: IslandGeometry.islandBottomRadius,
             style: .continuous
         )
         .fill(DS.Colors.islandSurface)
         .frame(width: width, height: height)
         .shadow(color: .black.opacity(0.35), radius: 10, x: 0, y: 4)
-    }
-
-    /// Rounded only on the side facing AWAY from the island: the junction
-    /// side stays square so the head's bottom edge continues the island's
-    /// bottom line with no wedge of wallpaper at the seam (owner feedback).
-    private var headShape: UnevenRoundedRectangle {
-        switch headSide {
-        case .left:
-            UnevenRoundedRectangle(
-                topLeadingRadius: 10.5,
-                bottomLeadingRadius: 12,
-                bottomTrailingRadius: 0,
-                topTrailingRadius: 0,
-                style: .continuous
-            )
-        case .right:
-            UnevenRoundedRectangle(
-                topLeadingRadius: 0,
-                bottomLeadingRadius: 0,
-                bottomTrailingRadius: 12,
-                topTrailingRadius: 10.5,
-                style: .continuous
-            )
-        }
-    }
-
-    private func islandHead(height: CGFloat) -> some View {
-        ZStack {
-            // Seamless with the island: identical fill, no hairline, no
-            // gradient - the head must read as the same black object
-            // (owner direction), with its bottom edge flush with the island's.
-            headShape
-                .fill(DS.Colors.islandSurface)
-
-            // Dedicated tiny face: the toolbar faceView has its own layout
-            // size and overflowed the head capsule. Fixed geometry only.
-            islandHeadFace
-                // Keep the face on the protruding side so the island's edge
-                // never clips an eye.
-                .offset(x: headSide == .left ? -4 : 4)
-        }
-        .frame(width: IslandGeometry.headSize.width, height: height)
-        .clipShape(headShape)
-        .shadow(color: .black.opacity(0.22), radius: 4, x: 0, y: 2)
-    }
-
-    private var islandHeadFace: some View {
-        let expression = LoreleiFaceExpression.expression(for: companionManager.runStatus)
-        return VStack(spacing: 2.5) {
-            HStack(spacing: 7) {
-                Circle().fill(.white).frame(width: 4.5, height: 4.5)
-                Circle().fill(.white).frame(width: 4.5, height: 4.5)
-            }
-            .modifier(IslandBlink())
-
-            switch expression {
-            case .happy:
-                RoundedRectangle(cornerRadius: 2)
-                    .stroke(.white.opacity(0.85), lineWidth: 1.4)
-                    .frame(width: 9, height: 4)
-                    .mask(Rectangle().frame(height: 3).offset(y: 1.5))
-            case .sad:
-                RoundedRectangle(cornerRadius: 2)
-                    .stroke(.white.opacity(0.85), lineWidth: 1.4)
-                    .frame(width: 9, height: 4)
-                    .mask(Rectangle().frame(height: 3).offset(y: -1.5))
-            default:
-                Capsule().fill(.white.opacity(0.8))
-                    .frame(width: 8, height: 1.6)
-            }
-        }
-    }
-
-    /// Horizontal shift from the island's edge alignment: the head is
-    /// edge-anchored (bottomLeading/bottomTrailing), so a positive protrusion
-    /// slides it outward past the flank while the rest stays hidden behind
-    /// the island body.
-    private var headProtrusionOffset: CGFloat {
-        let protrusion = IslandGeometry.headRestProtrusion
-            + (isHeadHovered ? IslandGeometry.headHoverExtra : 0)
-        switch headSide {
-        case .left:
-            return -protrusion
-        case .right:
-            return protrusion
-        }
     }
 
     private var islandTray: some View {
@@ -351,7 +207,11 @@ struct LoreleiToolbarView: View {
             IslandScanningEyesView()
                 .opacity(0.55)
                 .modifier(IslandApprovalPulseModifier())
-        case .idlePeek, .finished:
+        case .finished(let success):
+            Image(systemName: success ? "checkmark" : "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(.white.opacity(0.92))
+        case .idle:
             EmptyView()
         }
     }
@@ -950,62 +810,13 @@ func deferredAction(_ action: @escaping @MainActor @Sendable () -> Void) {
 }
 
 
-/// Periodic eye blink for the island head: brief vertical squash every few
-/// seconds, with a randomized pause so restarts do not sync.
-private struct IslandBlink: ViewModifier {
-    @State private var isBlinking = false
-
-    func body(content: Content) -> some View {
-        content
-            .scaleEffect(y: isBlinking ? 0.12 : 1, anchor: .center)
-            .animation(.easeInOut(duration: 0.09), value: isBlinking)
-            .task {
-                while !Task.isCancelled {
-                    let pause = TimeInterval.random(in: 3.2...6.0)
-                    try? await Task.sleep(for: .seconds(pause))
-                    guard !Task.isCancelled else { return }
-                    isBlinking = true
-                    try? await Task.sleep(for: .milliseconds(110))
-                    isBlinking = false
-                }
-            }
-    }
-}
-
-
 /// Hit-test region for the island button (the island band only - the drop
-/// zone below is outside the button entirely): the island bar plus the
-/// peeking head while visible. The empty flank corners of the fixed-width
-/// window must NOT be clickable.
+/// zone below is outside the button entirely). The empty sides of the
+/// fixed-width window must NOT be clickable.
 private struct IslandHitShape: Shape {
     let islandWidth: CGFloat
-    let showsHead: Bool
-    let headSide: IslandSide
 
     func path(in rect: CGRect) -> Path {
-        var path = Path()
-        let flank = max((rect.width - islandWidth) / 2, 0)
-        path.addRect(CGRect(x: flank, y: 0, width: islandWidth, height: rect.height))
-
-        if showsHead {
-            let protrusion = IslandGeometry.headRestProtrusion + IslandGeometry.headHoverExtra
-            switch headSide {
-            case .left:
-                path.addRect(CGRect(
-                    x: max(flank - protrusion, 0),
-                    y: 0,
-                    width: IslandGeometry.headSize.width,
-                    height: rect.height
-                ))
-            case .right:
-                path.addRect(CGRect(
-                    x: rect.width - flank + protrusion - IslandGeometry.headSize.width,
-                    y: 0,
-                    width: IslandGeometry.headSize.width,
-                    height: rect.height
-                ))
-            }
-        }
-        return path
+        Path(CGRect(x: max((rect.width - islandWidth) / 2, 0), y: 0, width: islandWidth, height: rect.height))
     }
 }

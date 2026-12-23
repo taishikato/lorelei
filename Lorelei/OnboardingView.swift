@@ -185,7 +185,7 @@ struct OnboardingView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("You can change permissions and add, rename or archive projects later in Settings, from the gear icon on the floating toolbar.")
+            Text("You can change permissions and add, rename or archive projects later in Settings, from the Lorelei icon in the menu bar.")
                 .font(.system(size: 11, weight: .regular))
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
