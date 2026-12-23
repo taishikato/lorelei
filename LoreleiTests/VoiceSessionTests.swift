@@ -1279,6 +1279,73 @@ struct SpokenRequestTests {
         #expect(hear("Sort by kind", "Stop.", together: "Sort by kind stock.") == .stop)
     }
 
+    /// What may change once a request was carried out and this was heard.
+    private func changes(_ first: String, _ second: String, together: String) -> FinderGoal? {
+        guard case .request(let text, _) = hear(first, second, together: together, isMoreComing: false) else { return nil }
+        if let goal = FinderPhraseParser.parse(text) { return goal }
+        // The model at its worst wants everything that was named.
+        let all = FinderGoal(view: text.lowercased().contains("icon") ? .icons : nil, sort: text.contains("tags") ? .tags : .name)
+        guard case .change(let ask) = FinderEvidence.request(all, from: text) else { return nil }
+        return ask.goal()
+    }
+
+    @Test(arguments: ["no", "not", "don't use", "never"], ["And", "But", "Then", ""])
+    func whatOneReadingRefusesIsNotDoneOnTheWordOfTheOther(_ negation: String, _ joiner: String) {
+        let refused = "\(joiner) \(negation) icons.", asked = "\(joiner) icons."
+        #expect(changes("Sort by name.", refused, together: "Sort by name \(asked)")?.view == nil)
+        #expect(changes("Sort by name.", asked, together: "Sort by name \(refused)")?.view == nil)
+        let refusedTags = "\(joiner) \(negation) tags.", askedTags = "\(joiner) by tags."
+        #expect(changes("Switch to icon view.", refusedTags, together: "Switch to icon view \(askedTags)")?.sort == nil)
+        #expect(changes("Switch to icon view.", askedTags, together: "Switch to icon view \(refusedTags)")?.sort == nil)
+    }
+
+    /// The name was misheard as well, so only the 'no' tells.
+    @Test func aRefusalOfSomethingMisheardCounts() {
+        #expect(changes("Sort by name.", "And no lift.", together: "Sort by name and list.")?.view == nil)
+        #expect(changes("Sort by name.", "Icons.", together: "Sort by name, don't eye cons.")?.view == nil)
+    }
+
+    @Test func readingsThatRefuseDifferentThingsAreAskedAbout() {
+        #expect(hear("Sort by name.", "And icons, no tags.", together: "Sort by name and tags, no icons.", isMoreComing: false) == .unclear)
+    }
+
+    /// Alone, 'make this a list' passes for talk.
+    @Test func aRefusalCountsAfterWhatPassedForTalk() {
+        #expect(changes("Make this a list.", "And by tags.", together: "Make this a list and no tags.")?.sort == nil)
+        #expect(changes("Make this a list.", "And no tags.", together: "Make this a list and by tags.")?.sort == nil)
+        #expect(hear("Make this a list.", "And arrange it by", together: "Make this a list and arrange it by kind.", isMoreComing: false)
+            == .request("Make this a list and arrange it by kind.", isAddressed: true))
+    }
+
+    /// Only the whole has the 'no'. It takes nothing back but what was done,
+    /// and needs no model.
+    @Test(arguments: [
+        ("By name.", "No, by name."), ("By name.", "no by name."), ("Sort by name.", "No, sort by name."),
+        ("I meant name.", "No, I meant name."), ("Sorry, by name.", "No, sorry, by name."), ("By name instead.", "No, by name instead.")
+    ])
+    func aCorrectionIsNoRefusal(_ second: String, _ heardAsOne: String) {
+        guard case .request(let text, _) = hear("Sort by size.", second, together: "Sort by size. \(heardAsOne)", isMoreComing: false) else {
+            Issue.record("no request")
+            return
+        }
+        #expect(FinderPhraseParser.parse(text) == FinderGoal(sort: .name))
+    }
+
+    @Test func aNoThatMayBeEitherIsAskedAbout() {
+        #expect(hear("Switch to list view.", "Icon view.", together: "Switch to list view. No, icon view.", isMoreComing: false) == .unclear)
+    }
+
+    /// 'Stop' is easily a misheard 'sort', and that part was carried out.
+    @Test func aMisheardSortRefusesNothing() {
+        #expect(hear("Sort by size.", "By name.", together: "Stop by size by name.", isMoreComing: false) == .request("By name.", isAddressed: true))
+    }
+
+    @Test func aNoThatAsksForSomethingElseStillWorks() {
+        #expect(changes("Sort by name.", "And no, icons instead.", together: "Sort by name and icons instead.")?.view == .icons)
+        #expect(changes("Sort by name.", "And no, by size.", together: "Sort by name and by size.")?.sort == .size)
+        #expect(changes("Sort by name.", "And icons.", together: "Sort by name and icons.") == FinderGoal(view: .icons, sort: .name))
+    }
+
     @Test func theReadingWithMoreOfFinderInItCounts() {
         #expect(hear("Organize these by", "type and show them in a list.", together: "Organize these by Ty and show them in a list.")
             == .request("Organize these by type and show them in a list.", isAddressed: false))

@@ -227,7 +227,23 @@ nonisolated enum FinderEvidence {
     static func asksForMore(in transcript: String) -> Bool {
         has("\\b(\(direction)|\(count)|\(otherAction))", in: normalized(transcript))
     }
-    private static let callingOff = "never mind|nevermind|forget|dont|do not|not|stop|skip|cancel|drop|leave|without"
+    /// What the words ask for, and what they say not to do.
+    static func steps(in transcript: String) -> (wanted: Set<FinderStep>, refused: Set<FinderStep>) {
+        let text = normalized(transcript)
+        var wanted: Set<FinderStep> = [], refused: Set<FinderStep> = []
+        func sort(_ step: FinderStep, _ words: String, topic: String, among all: [String]) {
+            let others = all.filter { $0 != words }.joined(separator: "|")
+            switch evidence(for: words, topic: topic, others: others, in: text) {
+            case .said: wanted.insert(step)
+            case .calledOff: refused.insert(step)
+            case .kept, .missing: break
+            }
+        }
+        for (view, words) in views { sort(.view(view), words, topic: "view", among: Array(views.values)) }
+        for (order, words) in sorts { sort(.sort(order), words, topic: sorting, among: Array(sorts.values)) }
+        return (wanted, refused)
+    }
+    private static let callingOff = "never mind|nevermind|forget|dont|do not|not|never|stop|skip|cancel|drop|leave|without"
     /// Finder's own direction is all Lorelei can give.
     private static let direction = [
         "reverse", "backwards", "ascending", "descending", "z to a", "on top", "at the top",
@@ -322,7 +338,7 @@ nonisolated enum FinderEvidence {
         } else if has("\\b(\(anyView))", in: rest) {
             if has("\\bkeep\\b", in: rest) {
                 ask.view = .unmentioned
-            } else if has("\\b((dont|do not) ([a-z]+ ){0,6}|(\(callingOff)|no) ([a-z]+ ){0,2})(\(anyView))", in: rest) {
+            } else if has("\\b((dont|do not|never) ([a-z]+ ){0,6}|(\(callingOff)|no) ([a-z]+ ){0,2})(\(anyView))", in: rest) {
                 ask.view = .calledOff
                 missing.remove(.view)
             } else {
@@ -381,9 +397,9 @@ nonisolated enum FinderEvidence {
         guard has("\\b(\(words))", in: text) else { return .missing }
         if has("\\bkeep ([a-z]+ ){0,3}(\(topic)|\(words))", in: text) { return .kept }
         let object = "(\(topic)|\(words))[a-z]*\\b(?! ((it|them|this|these|the|my|files|folder) ){0,3}by (?!([a-z]+ ){0,2}(\(words))))"
-        let refused = "(dont|do not|not)( (use|show|view|put|make|turn|switch|change|display|have|it|them|this|these|the|my|files?"
+        let refused = "(dont|do not|not|never)( (use|show|view|put|make|turn|switch|change|display|have|it|them|this|these|the|my|files?"
             + "|folder|window|as|an?|in|into|to|over|by|about|date|last))* "
-        let calledOff = "\\b(\(refused)|(\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no )\(object)"
+        let calledOff = "\\b(\(refused)|(\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no (date (last )?)?)\(object)"
             + "( (it|them|this|these|the|my|files|folder)){0,3}( by( [a-z]+){1,2})?"
         var rest = text[...]
         while let match = rest.range(of: calledOff, options: .regularExpression) {

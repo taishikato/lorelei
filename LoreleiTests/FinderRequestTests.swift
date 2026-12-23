@@ -131,7 +131,8 @@ struct FinderEvidenceTests {
     @Test(arguments: [
         ("Don't show this as a list.", FinderGoal(view: .list)), ("Do not show this folder as a list.", FinderGoal(view: .list)),
         ("Please don't switch this over to icon view.", FinderGoal(view: .icons)), ("Not as a list.", FinderGoal(view: .list)),
-        ("Don't sort these by date modified.", FinderGoal(sort: .dateModified)), ("Not by date modified.", FinderGoal(sort: .dateModified))
+        ("Don't sort these by date modified.", FinderGoal(sort: .dateModified)), ("Not by date modified.", FinderGoal(sort: .dateModified)),
+        ("No date modified.", FinderGoal(sort: .dateModified)), ("Never show this as a list.", FinderGoal(view: .list))
     ])
     func aRefusalMissesNothing(_ transcript: String, _ claimed: FinderGoal) {
         #expect(FinderEvidence.request(FinderGoal(), from: transcript) == .stop)

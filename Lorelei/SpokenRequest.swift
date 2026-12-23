@@ -60,7 +60,7 @@ nonisolated struct SpokenRequest: Sendable {
     /// Gone once someone talks about something else.
     private var last: (text: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isForFinder: Bool, isTopic: Bool)?
     /// What was said to someone else, which 'and ...' goes on with.
-    private var talk: (text: String, ended: ContinuousClock.Instant)?
+    private var talk: (text: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant)?
     private(set) var question: Question?
     private var stopped: ContinuousClock.Instant?
 
@@ -146,16 +146,29 @@ nonisolated struct SpokenRequest: Sendable {
             before = Self.open(unfinished.text) + pause
             text = Self.open(unfinished.text) + pause + words
             // Heard as one, 'no' has no pause after it.
-            if let together, together.began == unfinished.began, !isCorrecting,
-               Self.isBetter(unfinished.before + together.words, than: text) {
-                text = unfinished.before + together.words
-                before = nil
+            if let together, together.began == unfinished.began, !isCorrecting {
+                switch Self.better(whole: unfinished.before + together.words, parts: text) {
+                case .whole:
+                    text = unfinished.before + together.words
+                    before = nil
+                case .parts: break
+                case .neither: return askAgain()
+                }
             }
         } else if let together, let last, together.began == last.began,
-                  isLostNegation || Self.matches("^(and|then|also|but)\\b", spoken), Self.isBetter(together.words, than: last.text + " " + words) {
-            // 'Sort by name' was carried out and 'but don't' only began.
-            text = together.words
-            before = nil
+                  case let parts = last.text + " " + words, case let better = Self.better(whole: together.words, parts: parts),
+                  better != .parts,
+                  case let isLost = Self.hasLostNegation(parts, in: Self.withoutCorrections(together.words))
+                      || Self.refuses(Self.withoutCorrections(together.words), whatIsWantedIn: words),
+                  isLost || Self.matches("^(and|then|also|but)\\b", spoken) {
+            if better == .neither { return askAgain() }
+            if isLost, let doubt = Self.doubt(endingIn: together.words) {
+                text = doubt
+            } else {
+                // 'Sort by name' was carried out and 'but don't' only began.
+                text = together.words
+                before = nil
+            }
         } else if let last, isSameBreath, Self.matches("^view\\b", spoken),
                   Self.matches("\\b(icons?|list|columns?|gallery)$", Self.plain(last.text)) {
             // 'Show this as a list', 'view and sort it by size'.
@@ -171,6 +184,15 @@ nonisolated struct SpokenRequest: Sendable {
         if let talk, talk.ended.duration(to: began) < Self.sameBreath, Self.matches("^(and|or|but|then|so)\\b", Self.plain(text)) {
             text = Self.open(talk.text) + " " + text
             before = before.map { Self.open(talk.text) + " " + $0 }
+            if let together, together.began == talk.began {
+                switch Self.better(whole: together.words, parts: text) {
+                case .whole:
+                    text = together.words
+                    before = nil
+                case .parts: break
+                case .neither: return askAgain()
+                }
+            }
         }
         talk = nil
         let hasTopic = question != nil
@@ -223,7 +245,7 @@ nonisolated struct SpokenRequest: Sendable {
                 return .unclear
             }
             last = nil
-            talk = (text, ended)
+            talk = (text, began, ended)
             return .nothing
         }
         question = nil
@@ -273,6 +295,13 @@ nonisolated struct SpokenRequest: Sendable {
             ? .sortByWhat : .again
         question = next
         return next
+    }
+
+    /// The two readings of what was said contradict each other.
+    private mutating func askAgain() -> Meaning {
+        forget()
+        question = .again
+        return .unclear
     }
 
     /// The question is no longer on screen.
@@ -336,13 +365,54 @@ nonisolated struct SpokenRequest: Sendable {
             && !matches("\\b(\(negation)|actually|wait|instead|sorry)\\b", text) && !requestShapes.contains { matches($0, text) }
     }
 
-    /// Two readings of the same sound. Either may lose a 'not', and the one
-    /// with more words for Finder has misheard fewer of them.
-    private static func isBetter(_ reading: String, than other: String) -> Bool {
-        let (reading, other) = (plain(reading), plain(other))
-        guard isNegated(reading) == isNegated(other) else { return isNegated(reading) }
-        func names(_ text: String) -> Int { text.matches(of: try! Regex(exactName)).count }
-        return names(reading) >= names(other)
+    private enum Reading { case whole, parts, neither }
+
+    /// Two readings of the same sound. Either may lose a 'no', and what one
+    /// refuses is never done on the word of the other. Otherwise the one with
+    /// more words for Finder has misheard fewer of them.
+    private static func better(whole: String, parts: String) -> Reading {
+        func misses(_ reading: String, _ other: String) -> Bool {
+            hasLostNegation(reading, in: other) || refuses(other, whatIsWantedIn: reading)
+        }
+        switch (misses(parts, whole), misses(whole, parts)) {
+        case (true, true): return .neither
+        case (true, false): return .whole
+        case (false, true): return .parts
+        case (false, false): break
+        }
+        func names(_ text: String) -> Int { plain(text).matches(of: try! Regex(exactName)).count }
+        return names(whole) >= names(parts) ? .whole : .parts
+    }
+
+    /// What is refused may be misheard, so that only the 'no' tells. 'Stop'
+    /// tells nothing here: it may be a misheard 'sort'.
+    private static func hasLostNegation(_ reading: String, in other: String) -> Bool {
+        func isNegated(_ text: String) -> Bool { matches("\\b(don't|do not|not|never|without|no)\\b", plain(text)) }
+        return isNegated(other) && !isNegated(reading)
+    }
+
+    private static func refuses(_ text: String, whatIsWantedIn other: String) -> Bool {
+        let instead = "\\bno (?=(\\w+ ){1,3}instead\\b)"
+        let refused = FinderEvidence.steps(in: plain(text).replacingOccurrences(of: instead, with: "", options: .regularExpression)).refused
+        return !refused.isDisjoint(with: FinderEvidence.steps(in: plain(other)).wanted)
+    }
+
+    /// Without the 'no' of 'no, by name' and 'no, sort by name', which asks
+    /// for the name. 'No icons' keeps it.
+    private static func withoutCorrections(_ text: String) -> String {
+        plain(text).replacingOccurrences(
+            of: "\\bno (?=(by|as|in|the|that|this|a|an|no|wait|sorry|actually|i mean|i meant)\\b|(\\w+ ){1,3}instead\\b"
+                + "|(sort|order|arrange|show|make|put|switch|use|change)\\b.*\\b(by|as|to|in)\\b)",
+            with: "", options: .regularExpression
+        )
+    }
+
+    /// The end of 'sort by name, no icons', if it may also be 'no, icons'.
+    private static func doubt(endingIn text: String) -> String? {
+        let text = plain(text)
+        guard let no = text.range(of: "\\bno (?!.*\\bno )", options: .regularExpression),
+              case .doubtful = correction(in: String(text[no.lowerBound...])) else { return nil }
+        return String(text[no.lowerBound...])
     }
 
     private static func isNegated(_ text: String) -> Bool {
