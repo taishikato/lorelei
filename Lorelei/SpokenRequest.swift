@@ -21,6 +21,7 @@ nonisolated struct SpokenRequest: Sendable {
         /// nothing back.
         case goOn
         /// It takes something back, and what it wants instead is not clear.
+        /// Asked again, one can answer with 'by tags' alone.
         case unclear
         case stop
         case endSession
@@ -136,7 +137,12 @@ nonisolated struct SpokenRequest: Sendable {
         guard goesOn || Self.isInstruction(sentence)
                 || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
-            if isCorrecting, let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting { return .unclear }
+            if Self.takesBack(sentence), let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting {
+                forget()
+                // After a misheard 'do not ...', 'by size' may be what is not wanted.
+                if !Self.isNegated(sentence) { question = .again }
+                return .unclear
+            }
             last = nil
             talk = (text, ended)
             return .nothing
@@ -144,7 +150,7 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
         let isAddressed = isSameBreath || Self.isAddressed(sentence)
         // 'Do not sort these' is no reason to sort them by what is said next.
-        last = (text, ended, isAddressed, !Self.matches("\\b(don't|do not|not|never|without|stop)\\b", sentence))
+        last = (text, ended, isAddressed, !Self.isNegated(sentence))
         return .request(text, isAddressed: isAddressed)
     }
 
@@ -243,6 +249,18 @@ nonisolated struct SpokenRequest: Sendable {
             && !matches("\\b(\(negation)|actually|wait|instead|sorry)\\b", text) && !requestShapes.contains { matches($0, text) }
     }
 
+    private static func isNegated(_ text: String) -> Bool {
+        matches("\\b(don't|do not|not|never|without|stop)\\b", text)
+    }
+
+    /// 'Actually no, sword by tags'. 'No, I told him' is said to someone else.
+    private static func takesBack(_ text: String) -> Bool {
+        let text = text + " "
+        guard let lead = text.range(of: Self.lead, options: .regularExpression) else { return false }
+        let rest = String(text[lead.upperBound...])
+        return matches("\\b(\(cue)) ", String(text[lead])) && !rest.isEmpty && !matches("^(\(story))\\b", rest)
+    }
+
     private static func isAnswer(_ text: String) -> Bool {
         isOpen(text) || matches(sortAnswer, text) || FinderEvidence.namesAnything(in: text) && !matches("\(lead)(\(story))\\b", text)
     }
@@ -275,9 +293,10 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     /// Said before getting to the point.
-    private static let lead = "^((\(fillers)|and|then|also|but|now|please|finder"
-        + "|actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|never mind|nevermind|scratch that|forget it|you know|just"
-        + "|maybe|on second thought|instead|let's see) )*"
+    private static let lead = "^((\(fillers)|\(cue)|and|then|also|but|now|please|finder|you know|just|maybe|let's see) )*"
+    /// The part of it that takes back what was said before.
+    private static let cue = "actually|no|nope|wait|hold on|hang on|sorry|i mean|i meant|never mind|nevermind|scratch that"
+        + "|forget it|on second thought|instead"
     /// The part of it that says nothing at all.
     private static let fillers = "um|uh|hmm|oh|ah|er|ok|okay|hey|alright|all right|right|so|well|lorelei|yeah|yes|great|good|perfect"
         + "|cool|nice|thanks|thank you"

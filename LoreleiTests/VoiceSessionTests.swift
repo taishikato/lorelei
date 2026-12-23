@@ -311,6 +311,10 @@ struct VoiceSessionTests {
         say("I meant dig modified")
         #expect(session.message == "Say that again?")
         #expect(window.pressed == [.sort(.size)])
+        say("By tags.")
+        try await settle()
+        #expect(window.pressed == [.sort(.size), .sort(.tags)])
+        #expect(session.message == "Sorted by tags")
     }
 
     @Test func hesitationIsNoAnswer() async throws {
@@ -980,6 +984,26 @@ struct SpokenRequestTests {
         #expect(hear([(0, "Sort by date created"), (400, "sorry"), (400, "I meant dig modified")]).last == .unclear)
         #expect(hear([(0, "What a day"), (400, "sorry"), (400, "I meant dig modified")]).last == .nothing)
         #expect(hear([(0, "Sort by date created"), (6_000, "wait"), (400, "the dog is out")]).last == .nothing)
+    }
+
+    @Test(arguments: ["Actually no, sword by tags.", "Oh wait, sword my tags", "Sorry, I meant dig modified"])
+    func aCorrectionLostInOneBreathIsAskedFor(_ words: String) {
+        #expect(hear([(0, "Sort by size."), (600, words)]).last == .unclear)
+        #expect(hear([(0, "Sort by size."), (600, words), (2_000, "By tags.")]).last
+            == .request("By tags.", isAddressed: false))
+        #expect(hear([(0, "Sort by size."), (600, words), (2_000, "What a day"), (400, "by tags")]).last == .nothing)
+        #expect(hear([(0, "What a day"), (600, words)]).last == .nothing)
+    }
+
+    /// 'By size' after a misheard 'do not' may be what is not wanted.
+    @Test func aLostNegationIsNoTopic() {
+        #expect(hear([(0, "Sort by name."), (600, "Actually don't sword these up"), (2_000, "By size.")]).suffix(2)
+            == [.unclear, .nothing])
+    }
+
+    @Test(arguments: ["No, I told him already", "Wait, the dog is out", "Actually, did you eat?", "No, thanks.", "Okay, lunch time"])
+    func talkRightAfterARequestIsNoLostCorrection(_ words: String) {
+        #expect(hear([(0, "Sort by size."), (600, words)]).last != .unclear)
     }
 
     @Test func umInsideARequestIsNothing() {
