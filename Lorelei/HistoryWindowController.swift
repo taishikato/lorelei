@@ -10,6 +10,9 @@ import SwiftUI
 
 @MainActor
 final class HistoryWindowController: NSObject, NSWindowDelegate {
+    /// The menu bar and the settings open the same window.
+    static let shared = HistoryWindowController()
+
     private let store: ConversationHistoryStore
     private var window: NSWindow?
 

@@ -153,7 +153,6 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var toolbarController: LoreleiToolbarController?
     private var voiceSessionPanelController: VoiceSessionPanelController?
     private var menuBarController: LoreleiMenuBarController?
-    private lazy var historyWindowController = HistoryWindowController()
     private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
@@ -200,7 +199,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         }
         menuBarController = LoreleiMenuBarController(companionManager: companionManager, actions: .init(
             openAgent: { [weak self] in self?.toolbarController?.setExpanded(true) },
-            openHistory: { [weak self] in self?.historyWindowController.show() },
+            openHistory: { HistoryWindowController.shared.show() },
             openSettings: { [weak self] in self?.openSettings() }
         ))
 #if DEBUG

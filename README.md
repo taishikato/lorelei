@@ -28,7 +28,7 @@ See [Talking to Lorelei](#talking-to-lorelei) for the full reference, Stop / app
 
 - Hold `Control + Option` and speak. A glass capsule with a live waveform appears next to your cursor while Lorelei listens.
 - Release the key. Your words are transcribed fully on-device and sent to Codex immediately. No confirmation dialog.
-- A glass capsule at the top-center of your screen shows live status: `Ready`, `Listening…`, `Transcribing…`, the tool currently running, or `Needs approval`.
+- A glass capsule at the top-center of your screen shows live status during a run: `Listening…`, `Transcribing…`, the tool currently running, or `Needs approval`.
 - Click the capsule to expand it: you see the live response stream, current tool activity, a Stop button, and approval buttons when Codex asks for one.
 - The expanded toolbar is a chat-style conversation panel, which you open from the menu bar with **Agent > Open Agent Window…**: your requests and Lorelei's answers appear as message bubbles, and a text field at the bottom lets you type a request instead of speaking.
 - Hover the latest user message between turns to edit it inline and resend, without repeating yourself out loud.
