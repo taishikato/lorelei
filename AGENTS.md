@@ -38,7 +38,9 @@ Before you finish a task, name each fact that a later agent would need and could
 - Git history and PR descriptions record what changed, so no document here is a changelog.
 - `docs/` is an allowlist in `.gitignore`.
   Specs and plans that a tool writes to `docs/superpowers/` are local drafts, so never add them with `git add -f`.
-- Keep agent instructions in this file and do not add a `CLAUDE.md`, because Claude Code reads that file instead of this one.
+- Keep agent instructions in this file.
+  Do not add a `CLAUDE.md`, `.claude/CLAUDE.md` or `CLAUDE.local.md`, because Claude Code then reads that file instead of this one.
+  Claude Code reads `AGENTS.md` from version 2.1.277.
 - Do not put a Markdown file inside `Lorelei/` or `LoreleiTests/`, because Xcode adds every file there to the target.
 
 ### Local plans

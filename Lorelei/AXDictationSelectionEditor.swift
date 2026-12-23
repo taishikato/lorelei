@@ -248,7 +248,8 @@ final class AXDictationSelectionEditor: DictationSelectionEditing {
 
     /// Select the plan range, then trust only the SELECTION readback: the
     /// selection must read back as exactly the text we are about to replace.
-    /// AX text sets lie in Electron rich editors (031 field data); AX
+    /// AX text sets lie in Electron rich editors
+    /// (docs/adr/0005-insert-text-by-paste.md); AX
     /// selection reads are the same primitive readSelection already trusts.
     /// The set status is deliberately ignored: if the range-set no-ops while
     /// the user's original selection is still active, the readback still

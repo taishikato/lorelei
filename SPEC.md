@@ -33,7 +33,7 @@ The matching is English only.
 
 | Order | Command | Route |
 | --- | --- | --- |
-| 1 | Contains a phrase such as 'on my screen', 'screenshot', 'what is this' or 'explain that' | Screen question (2.4) |
+| 1 | Contains a phrase such as 'what's on my screen', 'screenshot' or 'explain that', or ends with 'what is this' or 'is this right' | Screen question (2.4) |
 | 2 | Contains 'status' | `git status` in the project |
 | 3 | Contains 'diff', 'changes' or 'changed' | `git diff` in the project |
 | 4 | Asks to run tests | Answers 'No test command configured.' |
@@ -95,7 +95,8 @@ The matching is English only.
 - When the plugin is installed but neither app is running, Lorelei says that Computer Use is off.
 - The turn's Codex sandbox is read-only, so a shell command can write files only after the user accepts an approval.
 - The prompt forbids driving the UI through shell commands or AppleScript.
-- When Codex gives a bundle identifier, only the app with that identifier is used.
+- When Codex gives a bundle identifier, only the app with that identifier is matched or opened.
+  Known limit: when that app is not installed, a URL in the same call still opens in the default browser.
 - Otherwise a running app matches when its name equals the requested name or ends with it as whole words, so 'Safari' does not match Safari Technology Preview.
 - An app that is not running is opened by its exact file name.
   A name that contains 'chrome' also tries Google Chrome.

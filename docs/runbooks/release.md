@@ -17,12 +17,12 @@ The script checks both before it builds, and it names the team in its error mess
 ## Release
 
 1. Set `MARKETING_VERSION` in the Xcode project to the new version, for every target, and merge the change.
-2. Run `./scripts/release.sh` from the repository root.
+2. Check out the merged commit, and run `./scripts/release.sh` from the repository root.
 	It ends with `Release artifacts:` and the paths of `dist/Lorelei-<version>.dmg` and `dist/Lorelei-<version>.zip`.
-3. Create the tag and the release, with both files:
+3. From the same commit, create the tag and the release, with both files:
 
 	```bash
-	gh release create v<version> dist/Lorelei-<version>.dmg dist/Lorelei-<version>.zip --title 'Lorelei v<version>'
+	gh release create v<version> dist/Lorelei-<version>.dmg dist/Lorelei-<version>.zip --title 'Lorelei v<version>' --target "$(git rev-parse HEAD)"
 	```
 
 **Check for Updates** compares the tag of the latest release with the app's version, so the tag must be the version, with a leading `v` by convention.

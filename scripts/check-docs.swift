@@ -55,7 +55,7 @@ func proseLines(of markdown: String) -> [(number: Int, text: String)] {
     var fence: Substring?
     var lines: [(Int, String)] = []
     for (index, line) in markdown.split(separator: "\n", omittingEmptySubsequences: false).enumerated() {
-        let trimmed = line.drop { $0 == " " }
+        let trimmed = line.drop { $0 == " " || $0 == "\t" }
         if let open = fence {
             if trimmed.hasPrefix(open) { fence = nil }
             continue
@@ -111,7 +111,8 @@ var referenceCount = 0
 
 let reference = #/\bSPEC(?:\.md)?`? (\d+(?:\.\d+)?(?:(?:,? and |,? or |, )\d+(?:\.\d+)?)*)/#
 let docPath = #/(?:^|[^\w\/.-])(docs\/[\w\/.-]+\.md)\b/#
-let link = #/!?\[[^\]]*\]\(\s*(<[^>]*>|[^)\s]+)(?:\s+"[^"]*")?\s*\)|^ {0,3}\[[^\]]+\]:\s+(\S+)/#
+// It starts at `](`, so an image inside a link does not hide the link's own target.
+let link = #/\]\(\s*(<[^>]*>|(?:[^()\s]|\([^()\s]*\))+)(?:\s+(?:"[^"]*"|'[^']*'))?\s*\)|^ {0,3}\[(?!\^)[^\]]+\]:\s+(\S+)/#
 
 for path in files where !path.hasPrefix("docs/appserver-schema/") {
     guard let contents = text(of: path) else { continue }

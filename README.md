@@ -113,7 +113,7 @@ Codex then acts through the Computer Use plugin or through Lorelei's own `lorele
 
 ### Computer Use
 
-Lorelei prefers the official Codex Computer Use plugin for desktop actions when ChatGPT.app is installed and Computer Use has been enabled there at least once, so its helper and macOS permissions are available.
+Lorelei prefers the official Codex Computer Use plugin for desktop actions when ChatGPT.app is installed, Computer Use has been enabled there at least once, and the ChatGPT or Codex app is running, so its helper and macOS permissions are available.
 Lorelei never bundles or redistributes the proprietary plugin; it only points Codex at the installation managed by ChatGPT.app.
 If the plugin is absent or unavailable, Lorelei automatically falls back to its in-house `lorelei.*` accessibility tools.
 You can force that fallback with `defaults write dev.taishi.lorelei LoreleiComputerUseDisabled -bool true` and re-enable automatic selection with `defaults delete dev.taishi.lorelei LoreleiComputerUseDisabled`.
@@ -134,7 +134,7 @@ Start with [CONTRIBUTING.md](CONTRIBUTING.md).
 ## Privacy
 
 - Audio never leaves your Mac; transcription is fully on-device.
-- Transcripts, accessibility-tree text, and screenshots taken by `lorelei.screenshot` are sent to OpenAI through your Codex account, subject to its data controls.
+- Transcripts, selected text, accessibility-tree text, and screenshots are sent to OpenAI through your Codex account, subject to its data controls.
 - Release builds send anonymous usage stats (event names, counts, durations) to PostHog so I can see what's used; never transcripts, screen content, or file paths. Debug builds send nothing.
 
 ## Acknowledgements
