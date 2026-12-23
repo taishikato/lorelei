@@ -161,7 +161,7 @@ final class LoreleiCursorOrbManager: DesktopActionVisualizing {
             context.duration = 0
             window.animator().alphaValue = 1
         }
-        window.orderFrontRegardless()
+        if !UnitTestHost.isActive { window.orderFrontRegardless() }
     }
 
     private func discardWindowDeferred() {

@@ -81,7 +81,7 @@ final class DictationHUD {
             panel.setFrameOrigin(origin)
         }
 
-        panel.orderFrontRegardless()
+        if !UnitTestHost.isActive { panel.orderFrontRegardless() }
 
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(durationSeconds))

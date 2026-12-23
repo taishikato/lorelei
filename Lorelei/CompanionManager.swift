@@ -47,6 +47,7 @@ final class SpeechOutputClient: SpeechOutputing {
         if let voice = Self.voice(forText: text) {
             utterance.voice = voice
         }
+        guard !UnitTestHost.isActive else { return }
         synthesizer.speak(utterance)
     }
 

@@ -265,7 +265,7 @@ class OverlayWindowManager: OverlayWindowManaging {
 
         for window in overlayWindows {
             window.alphaValue = 1
-            window.orderFrontRegardless()
+            if !UnitTestHost.isActive { window.orderFrontRegardless() }
         }
         isOverlayVisible = true
     }
