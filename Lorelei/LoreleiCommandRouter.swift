@@ -249,19 +249,20 @@ struct LoreleiCommandRouter {
         // "do", "have" and "don't" also start imperatives ("do a google
         // search", "have Notes open", "don't open it"), so they need a subject
         // pronoun after them ("do you see...").
-        let personalSubjects: Set<String> = ["you", "i", "we", "they", "he", "she"]
-        let subjects = personalSubjects.union(["it", "this", "that", "these", "those", "there", "lorelei"])
-        let following = commandTokens.dropFirst()
+        let subjects: Set<String> = [
+            "you", "i", "we", "they", "he", "she", "it",
+            "this", "that", "these", "those", "there", "lorelei"
+        ]
+        let auxiliaryLength: Int
         switch firstToken {
-        case "do":
-            return following.first.map(subjects.contains) ?? false
-        case "have":
-            return following.first.map(personalSubjects.contains) ?? false
-        case "don":
-            return following.first == "t" && following.dropFirst().first.map(personalSubjects.contains) ?? false
+        case "do", "have":
+            auxiliaryLength = 1
+        case "don" where commandTokens.dropFirst().first == "t":
+            auxiliaryLength = 2
         default:
             return false
         }
+        return commandTokens.dropFirst(auxiliaryLength).first.map(subjects.contains) ?? false
     }
 
     private func isStatusRequest(_ command: String) -> Bool {

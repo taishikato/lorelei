@@ -174,13 +174,16 @@ struct CommandRouterTests {
             "have we set up CI",
             "haven't you launched it yet",
             "don't we delete the temp file here",
+            "Have those browser tabs closed?",
+            "have these files been deleted",
+            "don't those tabs open in the browser",
             "Lorelei, does the update fix it?",
             "Hey, is my browser open?",
             "Hey Lorelei, is my browser open?"
         ] {
             #expect(router.route(question) == .codexReadOnly(question))
         }
-        // 'have' and 'don't' start imperatives too, unless a person follows.
+        // 'have' and 'don't' start imperatives too, unless a pronoun follows.
         #expect(router.route("have Notes open") == .codexDesktopAction("have Notes open"))
         #expect(router.route("don't open the browser") == .codexDesktopAction("don't open the browser"))
         // The recognizer's punctuation does not hide a polite prefix.
