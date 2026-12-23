@@ -220,9 +220,9 @@ final class VoiceSession: ObservableObject {
         case .voiceBegan(let time):
             guard time >= deafUntil, microphone == .listening || microphone == .starting else { return }
             hold(for: time)
-        case .words(let words, let began, let ended):
+        case .words(let words, let began, let ended, let together):
             guard let index = voices.firstIndex(where: { $0.began == began }) else { return }
-            take(words, from: voices.remove(at: index), ended: ended)
+            take(words, together: together, from: voices.remove(at: index), ended: ended)
         case .failed:
             end()
             show("I stopped hearing you. Start again.")
@@ -240,13 +240,13 @@ final class VoiceSession: ObservableObject {
         refreshTarget()
     }
 
-    private func take(_ words: String?, from voice: Voice, ended: ContinuousClock.Instant) {
+    private func take(_ words: String?, together: HeardSpeech.Together?, from voice: Voice, ended: ContinuousClock.Instant) {
         // A place that cannot be told may be another one.
         if voice.place?.folder == nil || voice.place != spokenPlace { forgetWords() }
         spokenPlace = voice.place
         guard let words else { return misunderstand("cut short") }
         let isMoreComing = !voices.isEmpty
-        let meaning = spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing)
+        let meaning = spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing, together: together)
         if isAsking, !spoken.isAsking { hideMessage() }
         switch meaning {
         case .nothing where words.isEmpty && spoken.asksAt != nil && !runner.isHolding:

@@ -34,10 +34,20 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     /// Words that wait for the rest of their sentence, for a while.
-    private var unfinished: (text: String, asks: ContinuousClock.Instant, until: ContinuousClock.Instant)?
+    private var unfinished: Unfinished?
+    private struct Unfinished {
+        var text = ""
+        /// `text` without the last voice, and when that voice began. Nil when
+        /// it was put together some other way.
+        var before = ""
+        var began: ContinuousClock.Instant?
+        var asks: ContinuousClock.Instant
+        var until: ContinuousClock.Instant
+    }
+
     /// The last request, which short words such as 'by name' can go on from.
     /// Gone once someone talks about something else.
-    private var last: (text: String, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
+    private var last: (text: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
     /// What was said to someone else, which 'and ...' goes on with.
     private var talk: (text: String, ended: ContinuousClock.Instant)?
     private(set) var question: Question?
@@ -62,11 +72,15 @@ nonisolated struct SpokenRequest: Sendable {
     /// When to ask for the rest of an unfinished sentence.
     var asksAt: ContinuousClock.Instant? { unfinished?.asks }
 
+    /// `together` is this voice and the one before it, heard as one. It is
+    /// the better reading of the two when they are one sentence.
     mutating func hear(
-        _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false
+        _ words: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isMoreComing: Bool = false,
+        together: HeardSpeech.Together? = nil
     ) -> Meaning {
         let spoken = Self.plain(words)
-        guard !spoken.isEmpty else { return .nothing }
+        let isLostNegation = spoken.isEmpty && Self.isNegated(Self.plain(together?.words ?? ""))
+        guard !spoken.isEmpty || isLostNegation else { return .nothing }
         // 'Stop' may have been obeyed already, before 'listening' was said.
         let isRestOfStop = stopped.map { $0.duration(to: began) < Self.sameBreath } ?? false
         stopped = nil
@@ -75,7 +89,9 @@ nonisolated struct SpokenRequest: Sendable {
             return .endSession
         }
         // Said right after a request, it is heard as one sentence with it.
-        if Self.stops.contains(spoken) || Self.matches("\\b(stop|cancel that|never ?mind|forget it)( please)?$", spoken) {
+        if Self.stops.contains(spoken) || [spoken, Self.plain(together?.words ?? "")].contains(where: {
+            Self.matches("\\b(stop|cancel that|never ?mind|forget it)( please)?$", $0)
+        }) {
             forget()
             stopped = ended
             return .stop
@@ -94,38 +110,56 @@ nonisolated struct SpokenRequest: Sendable {
         // 'Oh.' is no change of topic, and what follows may correct it.
         if Self.matches("^((\(Self.fillers)) )+$", spoken + " "), !isThanks {
             let until = max(unfinished?.until ?? ended, ended + patience)
-            unfinished = (unfinished?.text ?? "", ended + patience, until)
+            var waiting = unfinished ?? Unfinished(asks: until, until: until)
+            waiting.asks = ended + patience
+            waiting.until = until
+            unfinished = waiting
             return .unfinished
         }
         // Talk is no answer, and its second half could pass for one.
         if question != nil, !Self.isAnswer(spoken) { dropQuestion() }
         if isThanks { return .goOn }
 
-        var text = words
+        var text = words, before: String? = ""
         // 'Sort by' and then 'no, icons' does not sort by anything.
         let startsOver = unfinished.map { question != nil || Self.isBegun(Self.plain($0.text)) && !Self.isNegated(Self.plain($0.text)) } ?? false
             && Self.correction(in: spoken) != nil
         // 'No.' and 'Icons.' ask for icons, and 'no icons' does not.
         let isCorrecting = unfinished.map { Self.matches("\(Self.lead)$", Self.plain($0.text) + " ") } ?? false
         if let unfinished, !unfinished.text.isEmpty, !startsOver {
-            let before = Self.plain(unfinished.text)
+            let first = Self.plain(unfinished.text)
             // 'No' and then a pause is not 'no icons'. The recognizer's
             // commas do not tell the two apart, a pause does.
-            let pause = isCorrecting && Self.matches("\\b(\(Self.doubtful))$", before) ? " wait, "
-                : Self.matches("\\b(no|wait|actually|sorry)$", before) ? ", " : " "
+            let pause = isCorrecting && Self.matches("\\b(\(Self.doubtful))$", first) ? " wait, "
+                : Self.matches("\\b(no|wait|actually|sorry)$", first) ? ", " : " "
+            before = Self.open(unfinished.text) + pause
             text = Self.open(unfinished.text) + pause + words
+            // Heard as one, 'no' has no pause after it.
+            if let together, together.began == unfinished.began, !isCorrecting,
+               Self.isBetter(unfinished.before + together.words, than: text) {
+                text = unfinished.before + together.words
+                before = nil
+            }
+        } else if let together, let last, together.began == last.began,
+                  isLostNegation || Self.matches("^(and|then|also|but)\\b", spoken), Self.isBetter(together.words, than: last.text + " " + words) {
+            // 'Sort by name' was carried out and 'but don't' only began.
+            text = together.words
+            before = nil
         } else if let last, isSameBreath, Self.matches("^view\\b", spoken),
                   Self.matches("\\b(icons?|list|columns?|gallery)$", Self.plain(last.text)) {
             // 'Show this as a list', 'view and sort it by size'.
             text = Self.open(last.text) + " " + words
+            before = nil
         } else if let last, isSameBreath, Self.matches("\\b(\(Self.negation))\\b", Self.plain(last.text)),
                   FinderEvidence.namesAnything(in: spoken), !Self.isInstruction(spoken),
                   !Self.matches("\(Self.lead)(\(Self.story))\\b", spoken) {
             // 'Do not sort these', 'by size'. Alone the rest says the opposite.
             text = Self.open(last.text) + " " + words
+            before = nil
         }
         if let talk, talk.ended.duration(to: began) < Self.sameBreath, Self.matches("^(and|or|but|then|so)\\b", Self.plain(text)) {
             text = Self.open(talk.text) + " " + text
+            before = before.map { Self.open(talk.text) + " " + $0 }
         }
         talk = nil
         let hasTopic = question != nil
@@ -153,13 +187,16 @@ nonisolated struct SpokenRequest: Sendable {
         )
         let sentence = Self.plain(text)
         if isMoreComing || Self.isOpen(sentence) {
-            unfinished = (text, ended + patience, ended + (Self.isBegun(sentence) ? patience * 3 : patience))
+            unfinished = Unfinished(
+                text: text, before: before ?? "", began: before == nil ? nil : began,
+                asks: ended + patience, until: ended + (Self.isBegun(sentence) ? patience * 3 : patience)
+            )
             return .unfinished
         }
         unfinished = nil
 
         // 'And open the first one', right after a request, is one as well.
-        let goesOn = isSameBreath && Self.matches("^(and|then|also|but)\\b", sentence)
+        let goesOn = isSameBreath && [sentence, spoken].contains { Self.matches("^(and|then|also|but)\\b", $0) }
         guard goesOn || Self.isInstruction(sentence)
                 || hasTopic && (Self.isShort(sentence) || isCorrecting && Self.isShort(spoken)) || Self.isQuestion(sentence)
         else {
@@ -180,7 +217,7 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
         let isAddressed = isSameBreath || Self.isAddressed(sentence)
         // 'Do not sort these' is no reason to sort them by what is said next.
-        last = (text, ended, isAddressed, !Self.isNegated(sentence))
+        last = (text, began, ended, isAddressed, !Self.isNegated(sentence))
         return .request(text, isAddressed: isAddressed)
     }
 
@@ -277,6 +314,15 @@ nonisolated struct SpokenRequest: Sendable {
     private static func isReason(_ text: String) -> Bool {
         matches("^(so|so that|because) (i|we) (can|could|need|want|have)\\b", text)
             && !matches("\\b(\(negation)|actually|wait|instead|sorry)\\b", text) && !requestShapes.contains { matches($0, text) }
+    }
+
+    /// Two readings of the same sound. Either may lose a 'not', and the one
+    /// with more words for Finder has misheard fewer of them.
+    private static func isBetter(_ reading: String, than other: String) -> Bool {
+        let (reading, other) = (plain(reading), plain(other))
+        guard isNegated(reading) == isNegated(other) else { return isNegated(reading) }
+        func names(_ text: String) -> Int { text.matches(of: try! Regex(exactName)).count }
+        return names(reading) >= names(other)
     }
 
     private static func isNegated(_ text: String) -> Bool {

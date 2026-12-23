@@ -114,11 +114,14 @@ final class FinderVoiceTrial {
             voices.append(began)
             utterance = voices.count
             note("voice began", at: began)
-        case .words(let words, let began, let ended):
+        case .words(let words, let began, let ended, let together):
             utterance = (voices.firstIndex(of: began) ?? -1) + 1
             note("voice ended", at: ended)
             if let words { keep(words) }
-            note(words.map { $0.isEmpty ? "no words" : "words sentence=\(number(of: $0))" } ?? "words cut short")
+            if let together { keep("with the one before: \(together.words)") }
+            note(words.map {
+                $0.isEmpty ? "no words" : "words sentence=\([$0, together?.words ?? ""].map(number(of:)).max()!)"
+            } ?? "words cut short")
         case .failed:
             note("recognizer failed")
         }

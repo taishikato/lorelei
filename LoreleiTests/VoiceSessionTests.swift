@@ -1184,6 +1184,58 @@ struct SpokenRequestTests {
             == [.unclear, .nothing])
     }
 
+    /// Two voices 300 ms apart, and what they are when heard as one.
+    private func hear(_ first: String, _ second: String, together: String, isMoreComing: Bool = true) -> SpokenRequest.Meaning {
+        var spoken = SpokenRequest()
+        let next = start + .milliseconds(1_300)
+        _ = spoken.hear(first, began: start, ended: start + .seconds(1), isMoreComing: isMoreComing)
+        return spoken.hear(second, began: next, ended: next + .seconds(1), together: .init(words: together, began: start))
+    }
+
+    @Test func aSentenceWithAShortPauseIsReadAsAWhole() {
+        #expect(hear("Show this folder as a", "lift and sort by size.", together: "Show this folder as a list and sort by size.")
+            == .request("Show this folder as a list and sort by size.", isAddressed: true))
+        #expect(hear("Show this in columns.", "And sort by dig modified.", together: "Show this in columns and sort by date modified.", isMoreComing: false)
+            == .request("Show this in columns and sort by date modified.", isAddressed: true))
+    }
+
+    /// Only the quick reading has the pause, and either may lose a 'not'.
+    @Test func whatTakesSomethingBackCountsInEitherReading() {
+        #expect(hear("Don't sort these", "by size.", together: "Sort these by size.") == .request("Don't sort these by size.", isAddressed: true))
+        #expect(hear("Sort these by name", "switch to icons.", together: "Sort these by name but don't switch to icons.")
+            == .request("Sort these by name but don't switch to icons.", isAddressed: true))
+        #expect(hear("Sort by kind", "Stock.", together: "Sort by kind, stop.") == .stop)
+        #expect(hear("Sort by kind", "Stop.", together: "Sort by kind stock.") == .stop)
+    }
+
+    @Test func theReadingWithMoreOfFinderInItCounts() {
+        #expect(hear("Organize these by", "type and show them in a list.", together: "Organize these by Ty and show them in a list.")
+            == .request("Organize these by type and show them in a list.", isAddressed: false))
+    }
+
+    /// 'Sort by name' was carried out before 'but don't' was heard.
+    @Test(arguments: ["But", "But don't", ""]) func aNegationThatBeginsLateReachesTheRest(_ second: String) {
+        var spoken = SpokenRequest()
+        let times = [0, 1_300, 2_600].map { start + .milliseconds($0) }
+        _ = spoken.hear("Sort by name.", began: times[0], ended: times[0] + .seconds(1))
+        #expect(spoken.hear(
+            second, began: times[1], ended: times[1] + .seconds(1),
+            together: .init(words: "Sort these by name, but don't", began: times[0])
+        ) == .unfinished)
+        #expect(spoken.hear("switch to icons.", began: times[2], ended: times[2] + .seconds(1))
+            == .request("Sort these by name, but don't switch to icons.", isAddressed: true))
+    }
+
+    @Test func aReadingOfOtherVoicesDoesNotCount() {
+        var spoken = SpokenRequest()
+        _ = spoken.hear("Sort by", began: start, ended: start + .seconds(1))
+        let meaning = spoken.hear(
+            "name", began: start + .milliseconds(2_300), ended: start + .seconds(3),
+            together: .init(words: "noise name", began: start + .milliseconds(1_900))
+        )
+        #expect(meaning == .request("Sort by name", isAddressed: true))
+    }
+
     @Test func umInsideARequestIsNothing() {
         #expect(hear([(0, "Could you, uh, sort everything in here by tags?")])
             == [.request("Could you, uh, sort everything in here by tags?", isAddressed: false)])
@@ -1292,7 +1344,7 @@ struct SpeechPartsTests {
     private let now = ContinuousClock.now
 
     private func words(_ heard: [HeardSpeech]) -> [String?] {
-        heard.map { if case .words(let words, _, _) = $0 { words } else { "?" } }
+        heard.map { if case .words(let words, _, _, _) = $0 { words } else { "?" } }
     }
 
     private func word(_ text: String, _ start: Int64, _ end: Int64) -> SpeechParts.Word {
@@ -1352,6 +1404,15 @@ struct SpeechPartsTests {
         #expect(words(parts.finish(through: 24_000)) == ["new"])
     }
 
+    @Test func aPairHasNothingFromBeforeIt() {
+        var pairs = SpeechParts()
+        pairs.add(word("what a day", 0, 8_000))
+        pairs.add(word("sort by", 10_000, 14_000))
+        pairs.pause(at: 24_000, from: 9_600, began: now, ended: now)
+        pairs.add(word("name", 18_000, 22_000))
+        #expect(words(pairs.finish(through: 24_000)) == ["sort by name"])
+    }
+
     @Test func droppedSpeechNeverComesBack() {
         var parts = SpeechParts()
         parts.drop(through: 1_000)
@@ -1359,6 +1420,38 @@ struct SpeechPartsTests {
         parts.pause(at: 2_000, began: now, ended: now)
         parts.add(word("sort by name", 1_040, 1_900))
         #expect(words(parts.finish(through: 2_000)) == ["sort by name"])
+    }
+}
+
+struct SpeechQueueTests {
+    private let first = ContinuousClock.now
+    private var second: ContinuousClock.Instant { first + .seconds(1) }
+
+    @Test func wordsWaitForThePairAndKeepTheirOrder() {
+        var queue = SpeechQueue()
+        let third = first + .seconds(2)
+        queue.expect(second, togetherWith: first)
+        queue.add("sort", began: first, ended: first)
+        #expect(queue.next() == [.words("sort", began: first, ended: first)])
+        queue.add("bye name", began: second, ended: second)
+        queue.add("stop", began: third, ended: third)
+        #expect(queue.next().isEmpty)
+        queue.settle(second, together: "sort by name")
+        #expect(queue.next() == [
+            .words("bye name", began: second, ended: second, together: .init(words: "sort by name", began: first)),
+            .words("stop", began: third, ended: third)
+        ])
+    }
+
+    @Test(arguments: [true, false]) func aPairThatNeverComesHoldsNothingUp(_ isEarly: Bool) {
+        var queue = SpeechQueue()
+        queue.expect(second, togetherWith: first)
+        if isEarly { queue.settle(second, together: nil) }
+        queue.add("by name", began: second, ended: second)
+        if !isEarly { queue.settle(second, together: nil) }
+        #expect(queue.next() == [.words("by name", began: second, ended: second)])
+        queue.settle(second, together: "too late")
+        #expect(queue.next().isEmpty)
     }
 }
 
@@ -1389,7 +1482,7 @@ struct SpeechEngineTests {
         for await speech in heard {
             switch speech {
             case .voiceBegan: kinds.append("began")
-            case .words(let words, _, _): kinds.append(words ?? "not heard")
+            case .words(let words, _, _, _): kinds.append(words ?? "not heard")
             case .failed: kinds.append("failed")
             }
         }
