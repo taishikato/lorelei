@@ -153,10 +153,29 @@ struct CommandRouterTests {
         // leading-token window instead of falling through to read-only.
         #expect(router.route("I need you to fix the failing test") == .codexWorkspaceWrite("I need you to fix the failing test"))
         #expect(router.route("I want you to open chrome") == .codexDesktopAction("I want you to open chrome"))
-        // A leading auxiliary is a question only with a subject after it -
-        // imperative 'do ...' commands must keep routing to their action.
+        // 'do' also starts imperatives, so it is a question only with a
+        // subject pronoun after it.
         #expect(router.route("do a google search for swift concurrency") == .codexDesktopAction("do a google search for swift concurrency"))
         #expect(router.route("do you see any bugs here?") == .codexReadOnly("do you see any bugs here?"))
+        // Every other auxiliary starts a question whatever its subject is.
+        for question in [
+            "Does the update fix it",
+            "is my browser open",
+            "did the install finish",
+            "are the search results cached",
+            "can the browser open local files",
+            "will the refactor remove the old API",
+            "should someone update the readme",
+            "has the browser finished loading",
+            "isn't the browser open",
+            "doesn’t the update fix it"
+        ] {
+            #expect(router.route(question) == .codexReadOnly(question))
+        }
+        // Polite requests still act, including one that wraps 'do ...'.
+        #expect(router.route("can you open Notes") == .codexDesktopAction("can you open Notes"))
+        #expect(router.route("can you do a google search for cats?") == .codexDesktopAction("can you do a google search for cats?"))
+        #expect(router.route("could you please update the readme?") == .codexWorkspaceWrite("could you please update the readme?"))
     }
 
     @Test func workspaceWritePromptIncludesNoCommitGuard() async throws {

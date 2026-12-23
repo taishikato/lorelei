@@ -228,24 +228,27 @@ struct LoreleiCommandRouter {
             return true
         }
 
-        // A leading auxiliary only reads as a question when a subject
-        // follows ("do you see...", "should i add..."). Without one it is
-        // an imperative ("do a google search...") and must keep routing.
-        let auxiliaries: Set<String> = [
-            "should", "shall", "would", "could", "can",
-            "do", "does", "did", "is", "are", "was", "were", "am", "will"
+        // These auxiliaries never start an imperative, so whatever follows is
+        // a question. Polite requests ("can you open...") lost their prefix in
+        // normalizeCommand. The last rows are what the tokenizer leaves of
+        // "isn't", "doesn't" and the like.
+        let questionOnlyAuxiliaries: Set<String> = [
+            "should", "shall", "would", "could", "can", "will",
+            "does", "did", "is", "are", "was", "were", "am", "has", "had",
+            "shouldn", "wouldn", "couldn", "won",
+            "doesn", "didn", "isn", "aren", "wasn", "weren", "hasn", "hadn"
         ]
+        if questionOnlyAuxiliaries.contains(firstToken) {
+            return true
+        }
+
+        // "do" also starts imperatives ("do a google search..."), so it needs
+        // a subject pronoun after it ("do you see...").
         let subjects: Set<String> = [
             "you", "i", "we", "they", "he", "she", "it",
             "this", "that", "these", "those", "there", "lorelei"
         ]
-        guard auxiliaries.contains(firstToken) else {
-            return false
-        }
-        guard commandTokens.count > 1 else {
-            return true
-        }
-        return subjects.contains(commandTokens[1])
+        return firstToken == "do" && commandTokens.count > 1 && subjects.contains(commandTokens[1])
     }
 
     private func isStatusRequest(_ command: String) -> Bool {
