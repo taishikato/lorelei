@@ -37,7 +37,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         // Fixed-size AppKit window with a plain NSHostingView.
         // Do NOT use NSHostingController, WindowFittingHostingView, or any
         // SwiftUI-driven window sizing - that machinery crashes on this OS
-        // (plan 033/034 crash doctrine). Leave hosting-view size options empty.
+        // (docs/investigations/swiftui-window-sizing-crash.md).
+        // Leave hosting-view size options empty.
         let hostingView = NSHostingView(
             rootView: HistoryView(store: store)
         )

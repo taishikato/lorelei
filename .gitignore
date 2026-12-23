@@ -3,8 +3,13 @@
 xcuserdata/
 DerivedData/
 dist/
+# docs/ is an allowlist, so a local draft is never committed by accident.
 docs/*
+!docs/adr/
 !docs/appserver-schema/
+!docs/investigations/
+!docs/runbooks/
+!docs/topics/
 .claude/
 .agents/
 skills-lock.json

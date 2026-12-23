@@ -4,7 +4,7 @@
 //
 //  Electron keeps its accessibility tree dormant until an assistive client
 //  announces itself; the documented wake-up is setting AXManualAccessibility
-//  = true on the application element (plans/027-findings.md). This helper
+//  = true on the application element (docs/investigations/electron-accessibility.md). This helper
 //  owns that wake: strictly on-demand (only after a focused-element read
 //  fails with a dormant-tree status), single bounded retry, no loops.
 //

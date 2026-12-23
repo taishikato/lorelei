@@ -293,7 +293,7 @@ final class LoreleiToolbarController {
         )
         let hostingView = IslandClickRegionHostingView(rootView: rootView)
         // Manual window sizing: the hosting view must never drive the window
-        // (see plan 033 crash anatomy).
+        // (docs/investigations/swiftui-window-sizing-crash.md).
         hostingView.sizingOptions = []
         hostingView.frame = NSRect(origin: .zero, size: size)
         hostingView.clickRegionEnabled = !expansionState.isExpanded
