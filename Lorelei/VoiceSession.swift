@@ -133,6 +133,8 @@ final class VoiceSession: ObservableObject {
                 return
             }
             guard self.epoch == epoch else { return }
+            // Asking takes a while.
+            guard canListen() else { return end() }
             do {
                 try await listener.start(vocabulary: Self.vocabulary) { [weak self] in self?.hear($0, in: epoch) }
                 guard self.epoch == epoch else { return }

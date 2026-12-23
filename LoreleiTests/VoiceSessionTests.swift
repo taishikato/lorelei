@@ -573,12 +573,18 @@ struct VoiceSessionTests {
     }
 }
 
+@MainActor
+private final class ScriptedAccess {
+    var beforeAnswer: (() -> Void)?
+}
+
 /// The session behind the real shortcut handling.
 @MainActor
 struct VoiceSessionShortcutTests {
     private let window = FakeFinderWindow(sort: .kind)
     private let interpreter = FakeFinderInterpreter()
     private let listener = ScriptedListener()
+    private let access = ScriptedAccess()
     private let launches = LaunchCounter()
     private let dictation: BuddyDictationManager
     private let session: VoiceSession
@@ -594,7 +600,10 @@ struct VoiceSessionShortcutTests {
             audioCapture: SilentAudioCapture()
         )
         let runner = makeFinderRunner(window, interpreter)
-        session = VoiceSession(runner: runner, listener: listener)
+        session = VoiceSession(runner: runner, listener: listener, requestAccess: { [access] in
+            access.beforeAnswer?()
+            return true
+        })
         manager = CompanionManager(
             buddyDictationManager: dictation,
             speechOutput: SilentSpeechOutput(),
@@ -800,6 +809,27 @@ struct VoiceSessionShortcutTests {
         try await Task.sleep(for: .milliseconds(50))
         #expect(listener.starts == 0)
         try await waitForTheEnd()
+    }
+
+    /// Asking for the microphone takes a while, and the window can go
+    /// meanwhile. Off again right after is too late.
+    @Test(arguments: ["file:///Users/test/Other/", nil])
+    func aTrialLooksAgainBeforeItOpensTheMicrophone(_ folder: String?) async throws {
+        startTrial(StringRecorder())
+        access.beforeAnswer = { [window] in window.move(to: folder) }
+        press()
+        #expect(session.microphone == .starting)
+        try await waitForTheEnd()
+        #expect(listener.starts == 0)
+    }
+
+    @Test func dictationThatBeganMeanwhileKeepsTheMicrophone() async throws {
+        var isDictating = false
+        session.canListen = { !isDictating }
+        access.beforeAnswer = { isDictating = true }
+        press()
+        try await waitForTheEnd()
+        #expect(listener.starts == 0)
     }
 
     /// Finder may not tell its folder for a moment.
