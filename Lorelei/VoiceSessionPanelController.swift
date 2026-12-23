@@ -34,6 +34,7 @@ final class VoiceSessionPanelController {
     private var screen: NSScreen?
     private var changes: AnyCancellable?
     private var screenChanges: AnyCancellable?
+    private var fieldRequests: AnyCancellable?
 
     init(session: VoiceSession, openMicrophoneSettings: @escaping @MainActor @Sendable () -> Void) {
         self.session = session
@@ -45,6 +46,7 @@ final class VoiceSessionPanelController {
         screenChanges = NotificationCenter.default
             .publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.moveToScreenOfPointer() } }
+        fieldRequests = session.fieldRequests.sink { [weak self] in self?.takeKeyboard() }
         // Made ahead, so that the first session appears like any other.
         panel = makePanel()
     }
@@ -115,12 +117,16 @@ final class VoiceSessionPanelController {
         guard panel.isTyping != isTyping else { return }
         panel.isTyping = isTyping
         if isTyping {
-            if !UnitTestHost.isActive { panel.makeKey() }
+            takeKeyboard()
         } else if panel.isKeyWindow {
             // A panel cannot hand the keyboard back. Leaving the screen does.
             panel.orderOut(nil)
             panel.orderFrontRegardless()
         }
+    }
+
+    private func takeKeyboard() {
+        if !UnitTestHost.isActive { panel?.makeKey() }
     }
 
     private func moveToScreenOfPointer() {
@@ -146,7 +152,6 @@ final class VoiceSessionPanelController {
         panel.hasShadow = false
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        panel.becomesKeyOnlyIfNeeded = true
         // `ignoresMouseEvents` stays unset. Even setting it to false would
         // make the clear parts take clicks.
 

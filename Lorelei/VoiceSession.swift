@@ -38,7 +38,11 @@ final class VoiceSession: ObservableObject {
     /// The work takes long enough to be worth reading about. Anything quicker
     /// would only flash.
     @Published private(set) var isSlow = false
+    /// Stays while the user looks at another app. Their words are kept, and
+    /// the microphone does not come back on by itself.
     @Published private(set) var isTyping = false
+    /// The open field was asked for again, from wherever the keyboard is now.
+    let fieldRequests = PassthroughSubject<Void, Never>()
     /// The folder a request would act on. Nil when Finder is not in front.
     @Published private(set) var target: String?
     @Published private(set) var message: String?
@@ -261,8 +265,9 @@ final class VoiceSession: ObservableObject {
 
     /// Opens the field. The microphone waits, and a question stays.
     func beginTyping() {
+        guard !isTyping else { return fieldRequests.send() }
         if !isActive { begin(as: .muted) }
-        guard isActive, !isTyping else { return }
+        guard isActive else { return }
         isTyping = true
         guard microphone == .listening || microphone == .starting else { return }
         if microphone == .listening { listener.mute() }

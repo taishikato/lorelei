@@ -179,6 +179,19 @@ struct VoiceSessionViewTests {
         #expect(session.status == "Listening" && listener.isOn && window.pressed.isEmpty)
     }
 
+    /// Someone types because they cannot talk right now.
+    @Test func theFieldStaysOpenUntilItIsSentOrLeft() async throws {
+        let session = makeSession()
+        try await start(session)
+        session.beginTyping()
+        var requests = 0
+        let watch = session.fieldRequests.sink { requests += 1 }
+        session.beginTyping()
+        watch.cancel()
+        #expect(requests == 1 && session.isTyping)
+        #expect(session.status == "Paused" && !listener.isOn)
+    }
+
     @Test func aMuteOutlivesTyping() async throws {
         let session = makeSession()
         try await start(session)
