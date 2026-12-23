@@ -89,6 +89,7 @@ final class FinderVoiceTrial {
         sentences = request.sentences.map(Self.words)
         wordsFile = request.wordsFile
         self.log = log
+        if let wordsFile, FileManager.default.isWritableFile(atPath: wordsFile) { note("keeps words") }
     }
 
     func beginUtterance() {

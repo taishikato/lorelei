@@ -319,8 +319,8 @@ final class VoiceSession: ObservableObject {
             switch outcome {
             case .unclear:
                 ask(spoken.askAgain(after: earlier.isEmpty ? text : earlier), heard: text)
-            case .incomplete(let part):
-                ask(SpokenRequest.Question(about: part), heard: text)
+            case .incomplete:
+                if let question = spoken.question { ask(question, heard: text) } else { runner.dropHeld() }
             case .unsupported:
                 // The words tell what Finder cannot do from what was misheard.
                 if isAddressed, let message = outcome.message { show(message, detail: Self.quoted(text)) }

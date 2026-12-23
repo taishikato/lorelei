@@ -234,8 +234,8 @@ nonisolated enum FinderEvidence {
         "smallest", "oldest", "newest", "latest",
         "(small|larg|big|heav|old|new|recent|earl)\\w* (\\w+ )?(first|last|to)\\b"
     ].joined(separator: "|")
-    /// Finder has no order by count. 'Opened' alone would pass for a date, and
-    /// 'as a lift' is a misheard list.
+    /// Finder has no order by count. 'Opened' alone would pass for a date.
+    /// With 'a' before it, 'least' counts nothing.
     private static let count = "how many|how often|number of|count|frequent|(?<!\\ba )(most|least) (?!recent)"
     private static let otherAction = "delete|remove|rename|copy|duplicate|trash|close|hide|email|send|share|zip"
         + "|compress|eject|print|move|undo|open (the|it|this|that)\\b|new folder|(side|tool|path|status|tab) ?bar"
@@ -300,7 +300,7 @@ nonisolated enum FinderEvidence {
             case .calledOff: ask.sort = .calledOff
             case .kept: ask.sort = .unmentioned
             case .missing:
-                // The model makes one up for 'as a lift'.
+                // The model can make one up when only the view was misheard.
                 if has("\\b(\(anySort)|by\\b)", in: rest) || !has(lostView, in: rest) { missing.insert(.sort) }
             }
         } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: rest) {
@@ -381,7 +381,9 @@ nonisolated enum FinderEvidence {
         guard has("\\b(\(words))", in: text) else { return .missing }
         if has("\\bkeep ([a-z]+ ){0,3}(\(topic)|\(words))", in: text) { return .kept }
         let object = "(\(topic)|\(words))[a-z]*\\b(?! ((it|them|this|these|the|my|files|folder) ){0,3}by (?!([a-z]+ ){0,2}(\(words))))"
-        let calledOff = "\\b((\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no )\(object)"
+        let refused = "(dont|do not|not)( (use|show|view|put|make|turn|switch|change|display|have|it|them|this|these|the|my|files?"
+            + "|folder|window|as|an?|in|into|to|over|by|about|date|last))* "
+        let calledOff = "\\b(\(refused)|(\(callingOff)) ((?!(\(others)))[a-z]+ ){0,2}|no )\(object)"
             + "( (it|them|this|these|the|my|files|folder)){0,3}( by( [a-z]+){1,2})?"
         var rest = text[...]
         while let match = rest.range(of: calledOff, options: .regularExpression) {

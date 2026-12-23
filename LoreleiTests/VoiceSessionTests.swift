@@ -208,6 +208,19 @@ struct VoiceSessionTests {
         #expect(session.message == "Already in list view" && session.detail == "Sorted by size")
     }
 
+    /// A word overheard next would complete it.
+    @Test func halfARequestInAConversationIsNotAskedAbout() async throws {
+        let talk = "Put everyone's lunch orders in a list before you go."
+        interpreter.answers[talk] = .incomplete(FinderAsk(view: .set(.list)), .sort)
+        try await start()
+        say(talk)
+        try await settle()
+        #expect(session.message == nil)
+        say("By name")
+        try await Task.sleep(for: .milliseconds(80))
+        #expect(window.pressed.isEmpty)
+    }
+
     @Test func showsTheWordsItCannotCarryOut() async throws {
         interpreter.answers["Sort these files by color."] = .unsupported
         try await start()
@@ -854,6 +867,7 @@ struct VoiceSessionShortcutTests {
         say("Sort by size")
         press()
         #expect(try String(contentsOf: file, encoding: .utf8) == "#1 What a lovely day\n#2 Sort by size\n")
+        #expect(lines.values.first?.hasSuffix("keeps words") == true)
         #expect(!lines.values.contains { $0.contains("lovely") || $0.contains("Sort") })
     }
 
@@ -1250,8 +1264,8 @@ struct SpokenRequestTests {
     }
 
     @Test func aSentenceWithAShortPauseIsReadAsAWhole() {
-        #expect(hear("Show this folder as a", "lift and sort by size.", together: "Show this folder as a list and sort by size.")
-            == .request("Show this folder as a list and sort by size.", isAddressed: true))
+        #expect(hear("Show this folder as a", "lift and sort by tags.", together: "Show this folder as a list and sort by tags.")
+            == .request("Show this folder as a list and sort by tags.", isAddressed: true))
         #expect(hear("Show this in columns.", "And sort by dig modified.", together: "Show this in columns and sort by date modified.", isMoreComing: false)
             == .request("Show this in columns and sort by date modified.", isAddressed: true))
     }

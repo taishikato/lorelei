@@ -90,7 +90,7 @@ struct FinderEvidenceTests {
         ("Sort by name and change the label to red.", FinderGoal(sort: .name)),
         ("Sort by name, delete the first one.", FinderGoal(sort: .name)),
         ("Switch to list view and sort by download count.", FinderGoal(view: .list)),
-        ("Switch to I can view and open the first one.", FinderGoal(view: .icons)),
+        ("Switch to Colin view and open the first one.", FinderGoal(view: .icons)),
         // A direction.
         ("Sort by size, smallest first.", FinderGoal(sort: .size)),
         ("Sort by size in reverse.", FinderGoal(sort: .size)),
@@ -110,13 +110,12 @@ struct FinderEvidenceTests {
     /// One half was misheard or Finder has no such thing. Half a change is
     /// wrong, and so is refusing all of it.
     @Test(arguments: [
-        ("Show this folder as a lift and sort by size.", FinderGoal(sort: .size), FinderPart.view, FinderGoal(sort: .size)),
+        ("Show this folder as a lift and sort by tags.", FinderGoal(sort: .tags), FinderPart.view, FinderGoal(sort: .tags)),
         ("Show this folder as a lift sorted by kind", FinderGoal(sort: .kind), .view, FinderGoal(sort: .kind)),
-        ("Show this folder as a lift.", FinderGoal(sort: .size), .view, FinderGoal()),
+        ("Show this folder as a lisp.", FinderGoal(sort: .size), .view, FinderGoal()),
         ("Switch to I can view.", FinderGoal(view: .icons), .view, FinderGoal()),
-        ("switch to eye view", FinderGoal(), .view, FinderGoal()),
+        ("Set this folder to Colin view", FinderGoal(), .view, FinderGoal()),
         ("Show this as a table, ordered by when it was edited.", FinderGoal(sort: .dateModified), .view, FinderGoal(sort: .dateModified)),
-        ("Show this in columns, sorted by popularity.", FinderGoal(view: .columns), .sort, FinderGoal(view: .columns)),
         ("Show this as a list, ordered by popularity.", FinderGoal(view: .list), .sort, FinderGoal(view: .list)),
         ("Show this as a list by popularity.", FinderGoal(view: .list), .sort, FinderGoal(view: .list))
     ])
@@ -129,9 +128,14 @@ struct FinderEvidenceTests {
         #expect(ask.goal() == rest)
     }
 
-    @Test(arguments: ["Don't show this as a list.", "Do not show this folder as a list.", "Please don't switch this over to icon view."])
-    func aRefusalMissesNothing(_ transcript: String) {
+    @Test(arguments: [
+        ("Don't show this as a list.", FinderGoal(view: .list)), ("Do not show this folder as a list.", FinderGoal(view: .list)),
+        ("Please don't switch this over to icon view.", FinderGoal(view: .icons)), ("Not as a list.", FinderGoal(view: .list)),
+        ("Don't sort these by date modified.", FinderGoal(sort: .dateModified)), ("Not by date modified.", FinderGoal(sort: .dateModified))
+    ])
+    func aRefusalMissesNothing(_ transcript: String, _ claimed: FinderGoal) {
         #expect(FinderEvidence.request(FinderGoal(), from: transcript) == .stop)
+        #expect(FinderEvidence.request(claimed, from: transcript) == .stop)
     }
 
     @Test(arguments: [

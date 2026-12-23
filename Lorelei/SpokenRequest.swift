@@ -58,7 +58,7 @@ nonisolated struct SpokenRequest: Sendable {
 
     /// The last request, which short words such as 'by name' can go on from.
     /// Gone once someone talks about something else.
-    private var last: (text: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isAddressed: Bool, isTopic: Bool)?
+    private var last: (text: String, began: ContinuousClock.Instant, ended: ContinuousClock.Instant, isForFinder: Bool, isTopic: Bool)?
     /// What was said to someone else, which 'and ...' goes on with.
     private var talk: (text: String, ended: ContinuousClock.Instant)?
     private(set) var question: Question?
@@ -216,7 +216,7 @@ nonisolated struct SpokenRequest: Sendable {
             let isAboutFinder = Self.matches(Self.exactName, sentence)
                 && Self.matches("\\b(by|my|as|view|instead|i (mean|meant))\\b", sentence)
             if isCorrecting || isAboutFinder, Self.takesBack(sentence),
-               let last, last.isAddressed, last.ended.duration(to: began) < Self.correcting {
+               let last, last.isForFinder, last.ended.duration(to: began) < Self.correcting {
                 forget()
                 // After a misheard 'do not ...', 'by size' may be what is not wanted.
                 if isAboutFinder, !Self.isNegated(sentence) { question = .again }
@@ -229,7 +229,7 @@ nonisolated struct SpokenRequest: Sendable {
         question = nil
         let isAddressed = isSameBreath || Self.isAddressed(sentence)
         // 'Do not sort these' is no reason to sort them by what is said next.
-        last = (text, began, ended, isAddressed, !Self.isNegated(sentence))
+        last = (text, began, ended, goesOn || Self.isAddressed(sentence), !Self.isNegated(sentence))
         return .request(text, isAddressed: isAddressed)
     }
 
@@ -240,8 +240,10 @@ nonisolated struct SpokenRequest: Sendable {
         switch outcome {
         case .done, .already: last?.isTopic = true
         case .unclear, .stopped: last?.isTopic = false
-        case .incomplete(let part): question = Question(about: part)
-        default: if last?.isAddressed == false { last?.isTopic = false }
+        // 'Put the lunch orders in a list' is half a request as well, and a
+        // word overheard next would complete it.
+        case .incomplete(let part) where last?.isForFinder == true: question = Question(about: part)
+        default: if last?.isForFinder == false { last?.isTopic = false }
         }
     }
 
@@ -482,9 +484,11 @@ nonisolated struct SpokenRequest: Sendable {
         "\\b(the|this) (view|sort|sorting|order)\\b",
         "\\b(newest|oldest|latest|biggest|largest|smallest)\\b.*\\b(first|last|top)\\b",
         "\\b(sorting|sort (it|this|these|them))\\b",
-        // 'Switch to I can view', 'show this as a lift'. A view, whichever it is.
-        "\\b(to|as|in|into) ([a-z']+ ){1,3}view$", "\\b(show|view|display) (this|these|it|them|everything) as an? \\w+$"
+        misheardView
     ]
+    /// 'Switch to I can view', 'show this as a lift'. A view, whichever it is.
+    private static let misheardView = "\\b(to|as|in|into) ([a-z']+ ){1,3}view$"
+        + "|\\b(show|view|display) (this|these|it|them|everything) as an? \\w+$"
     /// 'Switch to' or 'show this folder as a', and then nothing.
     private static let viewToCome = "\(lead)(\(wrapper) )?((switch|change|flip)( (it|this|the view|(this|the) (folder|window)))? (to|into)"
         + "|(show|view|display|put) (me )?(this|the|these|my) (folder|files?|window) (as|in|into))( an?| the)?$"
@@ -493,7 +497,7 @@ nonisolated struct SpokenRequest: Sendable {
     private static func isAddressed(_ text: String) -> Bool {
         matches(
             "\\b(finder|the view|(this|my) (folder|window)|(this|these|my) files?|(list|icons?|columns?|gallery) view"
-                + "|as (a list|icons|columns)|(sort|sorted|order|ordered|arrange|arranged) (\\w+ )?by)\\b",
+                + "|as (a list|icons|columns)|(sort|sorted|order|ordered|arrange|arranged) (\\w+ )?by)\\b|\(misheardView)",
             text
         )
     }
