@@ -115,16 +115,18 @@ struct WorkspaceExecutorTests {
         let directoryURL = try makeTemporaryDirectory()
         defer { try? FileManager.default.removeItem(at: directoryURL) }
         let launchCounter = LaunchCounter()
+        let (aboutToLaunch, reached) = AsyncStream<Void>.makeStream()
+        let cancelled = DispatchSemaphore(value: 0)
         let executor = WorkspaceCommandExecutor(
             commandTimeoutSeconds: 5,
             testCommandOverride: WorkspaceCommandTestHook(
                 executableURL: URL(fileURLWithPath: "/bin/sleep"),
                 arguments: ["1"],
-                // Generous, not knife-edge: the 50ms pre-cancel sleep below
-                // can overshoot under parallel-suite load, and the cancel
-                // must land before this delay elapses or the process
-                // launches and the assertion cannot hold.
-                prelaunchDelay: 1.5,
+                // Runs on the runner's own queue, so it may block.
+                beforeLaunch: {
+                    reached.finish()
+                    cancelled.wait()
+                },
                 onLaunch: {
                     launchCounter.increment()
                 }
@@ -134,8 +136,9 @@ struct WorkspaceExecutorTests {
         let task = Task {
             await executor.run(.gitStatus, workspacePath: directoryURL.path)
         }
-        try await Task.sleep(for: .milliseconds(50))
+        for await _ in aboutToLaunch {}
         task.cancel()
+        cancelled.signal()
 
         let result = await task.value
 

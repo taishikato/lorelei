@@ -248,8 +248,26 @@ enum CodexAppServerTestError: Error {
     case sendFailed
 }
 
+/// Where a fake transport waits for a line or its end. Like a read from the
+/// real pipe, the wait outlives the cancellation of its task. Do not poll with
+/// `try? await Task.sleep` instead: a cancelled task never sleeps, so the loop
+/// keeps a thread of the shared pool busy for good.
+struct Arrival {
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+
+    mutating func wait(_ continuation: CheckedContinuation<Void, Never>) {
+        waiting.append(continuation)
+    }
+
+    mutating func wake() {
+        waiting.forEach { $0.resume() }
+        waiting = []
+    }
+}
+
 actor HangingCodexAppServerTransport: CodexAppServerTransporting {
     private var terminated = false
+    private var arrival = Arrival()
 
     var didTerminate: Bool {
         terminated
@@ -259,13 +277,14 @@ actor HangingCodexAppServerTransport: CodexAppServerTransporting {
 
     func nextLine() async throws -> String? {
         while !terminated {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         return nil
     }
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 
@@ -274,6 +293,7 @@ actor HangingAfterLinesCodexAppServerTransport: CodexAppServerTransporting {
     private var initialLinesRemaining: Int
     private var recordedSentLines: [String] = []
     private var terminated = false
+    private var arrival = Arrival()
     private let onInitialLinesDrained: (@Sendable () -> Void)?
     private let onSend: (@Sendable (String) -> Void)?
 
@@ -317,13 +337,14 @@ actor HangingAfterLinesCodexAppServerTransport: CodexAppServerTransporting {
         }
 
         while !terminated {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         return nil
     }
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 
@@ -333,6 +354,7 @@ actor InterruptCompletingCodexAppServerTransport: CodexAppServerTransporting {
     private var interruptCompletionLines: [String]
     private var recordedSentLines: [String] = []
     private var terminated = false
+    private var arrival = Arrival()
     private let onInitialLinesDrained: (@Sendable () -> Void)?
 
     init(
@@ -367,6 +389,7 @@ actor InterruptCompletingCodexAppServerTransport: CodexAppServerTransporting {
 
         lines.append(contentsOf: interruptCompletionLines)
         interruptCompletionLines = []
+        arrival.wake()
     }
 
     func nextLine() async throws -> String? {
@@ -382,7 +405,7 @@ actor InterruptCompletingCodexAppServerTransport: CodexAppServerTransporting {
         }
 
         while !terminated && lines.isEmpty {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         guard !terminated else { return nil }
         return lines.removeFirst()
@@ -390,6 +413,7 @@ actor InterruptCompletingCodexAppServerTransport: CodexAppServerTransporting {
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 
@@ -432,6 +456,7 @@ actor SleepGate {
 
 actor ThrowingAfterTerminateCodexAppServerTransport: CodexAppServerTransporting {
     private var terminated = false
+    private var arrival = Arrival()
 
     var didTerminate: Bool {
         terminated
@@ -441,13 +466,14 @@ actor ThrowingAfterTerminateCodexAppServerTransport: CodexAppServerTransporting 
 
     func nextLine() async throws -> String? {
         while !terminated {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         throw CodexAppServerProtocolError.invalidJSON
     }
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 
@@ -512,6 +538,7 @@ actor BlockingCodexAppServerTransport: CodexAppServerTransporting {
     private var lines: [String]
     private var recordedSentLines: [String] = []
     private var terminated = false
+    private var arrival = Arrival()
 
     init(lines: [String]) {
         self.lines = lines
@@ -527,6 +554,7 @@ actor BlockingCodexAppServerTransport: CodexAppServerTransporting {
 
     func enqueue(_ line: String) {
         lines.append(line)
+        arrival.wake()
     }
 
     func send(line: String) async throws {
@@ -535,7 +563,7 @@ actor BlockingCodexAppServerTransport: CodexAppServerTransporting {
 
     func nextLine() async throws -> String? {
         while lines.isEmpty && !terminated {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         guard !terminated else { return nil }
         return lines.removeFirst()
@@ -543,6 +571,7 @@ actor BlockingCodexAppServerTransport: CodexAppServerTransporting {
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 
@@ -685,6 +714,7 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
     private var recordedMethods: [String] = []
     private var turnCount = 0
     private var terminated = false
+    private var arrival = Arrival()
 
     init(
         threadReadResult: String,
@@ -710,6 +740,7 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
         holdsReads = false
         lines.append(contentsOf: heldReadLines)
         heldReadLines.removeAll()
+        arrival.wake()
     }
 
     func send(line: String) async throws {
@@ -722,6 +753,7 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
         guard let id = root["id"] as? Int else {
             return
         }
+        defer { arrival.wake() }
         let params = root["params"] as? [String: Any]
         switch method {
         case "initialize":
@@ -749,7 +781,7 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
 
     func nextLine() async throws -> String? {
         while lines.isEmpty && !terminated {
-            try? await Task.sleep(for: .milliseconds(5))
+            await withCheckedContinuation { arrival.wait($0) }
         }
         guard !terminated else { return nil }
         return lines.removeFirst()
@@ -757,6 +789,7 @@ actor RespondingCodexAppServerTransport: CodexAppServerTransporting {
 
     func terminate() async {
         terminated = true
+        arrival.wake()
     }
 }
 

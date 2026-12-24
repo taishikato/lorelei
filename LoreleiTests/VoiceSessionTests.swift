@@ -30,14 +30,13 @@ final class ScriptedListener: SpeechListening {
     func unmute() throws { isOn = true }
     func stop() { isOn = false }
 
-    func begin() -> ContinuousClock.Instant {
-        let voice = ContinuousClock.now
+    func begin(at voice: ContinuousClock.Instant = .now) -> ContinuousClock.Instant {
         onHeard?(.voiceBegan(voice))
         return voice
     }
 
-    func finish(_ voice: ContinuousClock.Instant, _ words: String?) {
-        onHeard?(.words(words, began: voice, ended: .now))
+    func finish(_ voice: ContinuousClock.Instant, _ words: String?, ended: ContinuousClock.Instant = .now) {
+        onHeard?(.words(words, began: voice, ended: ended))
     }
 
     func fail() { onHeard?(.failed) }
@@ -526,10 +525,11 @@ struct VoiceSessionTests {
 
     @Test func stopListeningInTwoPartsEndsTheSession() async throws {
         try await start()
-        say("Stop")
+        let stop = listener.begin()
+        listener.finish(stop, "Stop", ended: stop)
         #expect(session.microphone == .listening)
-        try await Task.sleep(for: .milliseconds(20))
-        say("listening")
+        let rest = listener.begin(at: stop + .milliseconds(20))
+        listener.finish(rest, "listening", ended: rest)
         #expect(session.microphone == .off && !listener.isOn)
     }
 

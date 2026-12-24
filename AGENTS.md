@@ -81,6 +81,8 @@ swift scripts/check-docs.swift
 
 - The tests need no real Codex process, microphone or macOS permission.
   Speech recognition, the App Server connection and desktop actions are protocols that the tests replace, for example with `FakeCodexAppServerTransport`.
+- A fake that waits must suspend, on a continuation or a gate such as `Arrival` or `SleepGate`.
+  Never poll with `try? await Task.sleep` in a loop that ignores cancellation: it spins in a cancelled task and can stop the whole suite on CI ([investigation](docs/investigations/ci-test-stall.md)).
 - Tests run inside the app, so guard code that shows a window or makes a sound with `UnitTestHost.isActive`.
 - A suite that touches `UserDefaults` uses its own suite name and calls `removePersistentDomain`.
 - New behavior gets tests in the style of the suites around it.

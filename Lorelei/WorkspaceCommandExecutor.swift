@@ -135,7 +135,7 @@ struct WorkspaceCommandExecutor {
                 currentDirectoryURL: URL(fileURLWithPath: workspacePath),
                 emptySuccessSummary: emptySuccessSummary,
                 timeoutSeconds: commandTimeoutSeconds,
-                prelaunchDelay: testCommandOverride.prelaunchDelay,
+                beforeLaunch: testCommandOverride.beforeLaunch,
                 onLaunch: testCommandOverride.onLaunch
             )
         }
@@ -157,7 +157,7 @@ struct WorkspaceCommandExecutor {
         currentDirectoryURL: URL,
         emptySuccessSummary: String,
         timeoutSeconds: TimeInterval,
-        prelaunchDelay: TimeInterval = 0,
+        beforeLaunch: (@Sendable () -> Void)? = nil,
         onLaunch: (@Sendable () -> Void)? = nil
     ) async -> WorkspaceCommandResult {
         let runner = WorkspaceProcessRunner()
@@ -166,7 +166,7 @@ struct WorkspaceCommandExecutor {
             arguments: arguments,
             currentDirectoryURL: currentDirectoryURL,
             timeoutSeconds: timeoutSeconds,
-            prelaunchDelay: prelaunchDelay,
+            beforeLaunch: beforeLaunch,
             onLaunch: onLaunch
         )
 
@@ -219,18 +219,18 @@ struct WorkspaceCommandExecutor {
 struct WorkspaceCommandTestHook: Sendable {
     let executableURL: URL
     let arguments: [String]
-    let prelaunchDelay: TimeInterval
+    let beforeLaunch: (@Sendable () -> Void)?
     let onLaunch: (@Sendable () -> Void)?
 
     init(
         executableURL: URL,
         arguments: [String],
-        prelaunchDelay: TimeInterval = 0,
+        beforeLaunch: (@Sendable () -> Void)? = nil,
         onLaunch: (@Sendable () -> Void)? = nil
     ) {
         self.executableURL = executableURL
         self.arguments = arguments
-        self.prelaunchDelay = prelaunchDelay
+        self.beforeLaunch = beforeLaunch
         self.onLaunch = onLaunch
     }
 }
@@ -270,7 +270,7 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
         arguments: [String],
         currentDirectoryURL: URL,
         timeoutSeconds: TimeInterval,
-        prelaunchDelay: TimeInterval = 0,
+        beforeLaunch: (@Sendable () -> Void)? = nil,
         onLaunch: (@Sendable () -> Void)? = nil,
         environment: [String: String]? = nil
     ) async -> WorkspaceProcessExecution {
@@ -283,7 +283,7 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
                         currentDirectoryURL: currentDirectoryURL,
                         timeoutSeconds: timeoutSeconds,
                         continuation: continuation,
-                        prelaunchDelay: prelaunchDelay,
+                        beforeLaunch: beforeLaunch,
                         onLaunch: onLaunch,
                         environment: environment
                     )
@@ -354,7 +354,7 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
         currentDirectoryURL: URL,
         timeoutSeconds: TimeInterval,
         continuation: CheckedContinuation<WorkspaceProcessExecution, Never>,
-        prelaunchDelay: TimeInterval = 0,
+        beforeLaunch: (@Sendable () -> Void)? = nil,
         onLaunch: (@Sendable () -> Void)? = nil,
         environment: [String: String]? = nil
     ) {
@@ -408,9 +408,7 @@ final class WorkspaceProcessRunner: @unchecked Sendable {
             }
         }
 
-        if prelaunchDelay > 0 {
-            Thread.sleep(forTimeInterval: prelaunchDelay)
-        }
+        beforeLaunch?()
 
         guard !isCancellationRequested() else {
             finishOnQueue(reason: .cancelled)
