@@ -20,6 +20,18 @@ protocol BuddyAudioCapturing: AnyObject {
     func stop()
 }
 
+/// The first use of audio in a process waits until macOS has listed its audio
+/// plug-ins. That can take 2 s, so it must not happen on the main thread.
+nonisolated enum AudioPlugIns {
+    private static let listing = Task.detached(priority: .userInitiated) {
+        var any = AudioComponentDescription()
+        _ = AudioComponentCount(&any)
+    }
+
+    /// Lists them once, however often it is called.
+    static func list() async { await listing.value }
+}
+
 @MainActor
 final class BuddyMicrophoneCapture: BuddyAudioCapturing {
     let needsMicrophoneAccess = true

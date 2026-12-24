@@ -185,6 +185,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0])
 
         LoreleiAnalytics.capture(.appLaunched)
+        Task { await AudioPlugIns.list() }
 
         settingsWindowController = SettingsWindowController(companionManager: companionManager)
         onboardingWindowController = OnboardingWindowController(companionManager: companionManager)

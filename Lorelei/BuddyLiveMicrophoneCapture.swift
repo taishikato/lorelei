@@ -24,7 +24,9 @@ final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
     }
 
     static func requestAccess() async -> Bool {
-        await AVCaptureDevice.requestAccess(for: .audio)
+        // `start` looks for the microphone on the main thread.
+        await AudioPlugIns.list()
+        return await AVCaptureDevice.requestAccess(for: .audio)
     }
 
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws {
