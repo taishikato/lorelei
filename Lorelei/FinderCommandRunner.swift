@@ -71,7 +71,7 @@ final class FinderCommandRunner {
     private var turn = 0
     private var listening: Listening?
     private var current: Request?
-    private var interrupted: Request?
+    private var held: Request?
     private var guess: (words: [String], task: Task<FinderRequest, Error>)?
     private var guessDelay: Task<Void, Never>?
     var onStep: ((FinderStep) -> Void)?
@@ -110,9 +110,9 @@ final class FinderCommandRunner {
         dropGuess()
         listening = next
         let place = next?.place
-        if !keepingHeld || interrupted?.place != place { dropHeld() }
+        if !keepingHeld || held?.place != place { dropHeld() }
         if let current, current.place == place {
-            interrupted = current
+            held = current
         } else {
             current?.interpretation.cancel()
         }
@@ -162,16 +162,16 @@ final class FinderCommandRunner {
 
     var listeningPlace: FinderWindowState.Place? { listening?.place }
 
-    var isHolding: Bool { interrupted != nil }
+    var isHolding: Bool { held != nil }
 
     func dropHeld() {
-        interrupted?.interpretation.cancel()
-        interrupted = nil
+        held?.interpretation.cancel()
+        held = nil
     }
 
     func keepHeld(besides part: FinderPart) {
-        guard let held = interrupted else { return }
-        interrupted?.goal = Task { await held.goal.value?.without(part) }
+        guard let request = held else { return }
+        held?.goal = Task { await request.goal.value?.without(part) }
     }
 
     var frontPlace: FinderWindowState.Place? { window.placeNow() }
@@ -180,14 +180,14 @@ final class FinderCommandRunner {
         turn += 1
         dropGuess()
         current?.interpretation.cancel()
-        interrupted?.interpretation.cancel()
+        held?.interpretation.cancel()
         current = nil
-        interrupted = nil
+        held = nil
         listening = nil
     }
 
     func start(_ transcript: String, saidIn place: FinderWindowState.Place?) -> Task<FinderOutcome, Never> {
-        if interrupted?.place != place { dropHeld() }
+        if held?.place != place { dropHeld() }
         listening = Listening(place: place)
         return start(transcript)
     }
@@ -203,7 +203,7 @@ final class FinderCommandRunner {
 #endif
         let interpretation = takeGuess(for: transcript)
             ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
-        let goal = Task { [interrupted] () -> FinderGoal? in
+        let goal = Task { [held] () -> FinderGoal? in
             let ask: FinderAsk, missing: FinderPart?
             switch try? await interpretation.value {
             case .change(let all): (ask, missing) = (all, nil)
@@ -211,13 +211,13 @@ final class FinderCommandRunner {
             default: return nil
             }
             var goal = ask.goal()
-            if ask.view == .unmentioned || ask.sort == .unmentioned { goal = ask.goal(after: await interrupted?.goal.value) }
+            if ask.view == .unmentioned || ask.sort == .unmentioned { goal = ask.goal(after: await held?.goal.value) }
             return missing.map(goal.without) ?? goal
         }
         let request = Request(
-            place: place, interpretation: interpretation, goal: goal, earlierGoal: interrupted?.goal
+            place: place, interpretation: interpretation, goal: goal, earlierGoal: held?.goal
         )
-        interrupted = nil
+        held = nil
         current = request
         return Task { [turn] in
             let outcome = await self.carryOut(request, turn: turn)
@@ -249,13 +249,13 @@ final class FinderCommandRunner {
         case .unsupported:
             return .unsupported
         case .unclear:
-            interrupted = request.earlierGoal.map {
+            held = request.earlierGoal.map {
                 Request(place: request.place, interpretation: request.interpretation, goal: $0, earlierGoal: nil)
             }
             keepHeld(besides: .sort)
             return .unclear
         case .incomplete(_, let part):
-            interrupted = Request(place: request.place, interpretation: request.interpretation, goal: request.goal, earlierGoal: nil)
+            held = Request(place: request.place, interpretation: request.interpretation, goal: request.goal, earlierGoal: nil)
             return .incomplete(part)
         case .question:
             guard let state = window.read(), state.place == request.place else { return .say("That window is gone.") }

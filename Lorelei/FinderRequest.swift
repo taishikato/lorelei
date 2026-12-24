@@ -193,7 +193,7 @@ nonisolated enum FinderEvidence {
         has("\\b(\(views.values.joined(separator: "|"))|\(sorts.values.joined(separator: "|"))|date)", in: normalized(transcript))
     }
     static func asksForMore(in transcript: String) -> Bool {
-        has("\\b(\(direction)|\(count)|\(otherAction))", in: normalized(transcript))
+        has("\\b(\(direction)|\(orderByCount)|\(otherAction))", in: normalized(transcript))
     }
     static func steps(in transcript: String) -> (wanted: Set<FinderStep>, refused: Set<FinderStep>) {
         let text = normalized(transcript)
@@ -216,7 +216,7 @@ nonisolated enum FinderEvidence {
         "smallest", "oldest", "newest", "latest",
         "(small|larg|big|heav|old|new|recent|earl)\\w* (\\w+ )?(first|last|to)\\b"
     ].joined(separator: "|")
-    private static let count = "how many|how often|number of|count|frequent|(?<!\\ba )(most|least) (?!recent)"
+    private static let orderByCount = "how many|how often|number of|count|frequent|(?<!\\ba )(most|least) (?!recent)"
     private static let otherAction = "delete|remove|rename|copy|duplicate|trash|close|hide|email|send|share|zip"
         + "|compress|eject|print|move|undo|open (the|it|this|that)\\b|new folder|(side|tool|path|status|tab) ?bar"
     private static let all = "(all|everything|(the|that) whole (thing|lot)|both)( (of )?(it|that|this|those|them))?( stuff)?"
@@ -227,8 +227,9 @@ nonisolated enum FinderEvidence {
         + "(?= ?(,|$)| (and|then|but|just|instead|please|actually|now|show|switch|make|change|give|use|go|i|id|lets|can|could"
         + "|(sort|order|arrange|put) (it|them|this|these|by|everything))\\b)"
     private static let correction = "\\b(actually|wait|hold on|sorry|i mean|no(?= ,))\\b"
-    private static let lostView = "\\b(show|view|see|display|put|make|turn|switch|change|set) .*\\b(as|in|into|to) an? "
-        + "(?!([a-z]+ ){0,2}(\(anyView)))(?!([a-z]+ )?(order|way|sequence|hurry|minute|second|moment)\\b)[a-z]+"
+    private static let neverAView = "order|way|sequence|hurry|minute|second|moment"
+    private static let unrecognizedView = "\\b(show|view|see|display|put|make|turn|switch|change|set) .*\\b(as|in|into|to) an? "
+        + "(?!([a-z]+ ){0,2}(\(anyView)))(?!([a-z]+ )?(\(neverAView))\\b)[a-z]+"
     private static let filler = "um|uh|hey|ok|okay|please|now|just|go|ahead|lorelei|can|could|would|you|so"
     private static let question = "^((um|uh|hey|so|ok|okay|,) )*(did|is|are|was|were|does|do you|which|when|where"
         + "|what is|whats|what view|how (do|does|can|could|would|should|is|are)|can you see|do i|am i)\\b"
@@ -240,7 +241,7 @@ nonisolated enum FinderEvidence {
         if missing.contains(.sort), !has("\\b(\(anySort)|by)", in: normalized(transcript)) { return .unsupported }
         let text = normalized(transcript)
         if has(question, in: text) { return .question }
-        guard !has("\\b(\(direction)|\(count)|\(otherAction))", in: text) else { return .unsupported }
+        guard !has("\\b(\(direction)|\(orderByCount)|\(otherAction))", in: text) else { return .unsupported }
 
         guard agreesWithCorrection(claimed, in: text) else { return .unclear }
 
@@ -270,7 +271,7 @@ nonisolated enum FinderEvidence {
             case .calledOff: ask.sort = .calledOff
             case .kept: ask.sort = .unmentioned
             case .missing:
-                if has("\\b(\(anySort)|by\\b)", in: rest) || !has(lostView, in: rest) { missing.insert(.sort) }
+                if has("\\b(\(anySort)|by\\b)", in: rest) || !has(unrecognizedView, in: rest) { missing.insert(.sort) }
             }
         } else if has("\\b((\(callingOff)) ([a-z]+ ){0,2}|no )(\(anySort))", in: rest) {
             missing.remove(.sort)
@@ -296,7 +297,7 @@ nonisolated enum FinderEvidence {
             } else {
                 missing.insert(.view)
             }
-        } else if has(lostView, in: rest) {
+        } else if has(unrecognizedView, in: rest) {
             missing.insert(.view)
         }
 
@@ -312,7 +313,7 @@ nonisolated enum FinderEvidence {
             namesWanted($0)
                 || has("\\b(\(callingOff)|keep)\\b.*\\b(\(anyView)|\(anySort))", in: $0)
                 || has("^((\(filler)|,)? ?)*$", in: $0)
-                || missing == [.view] && (has(lostView, in: $0) || has("\\b(\(anyView))", in: $0))
+                || missing == [.view] && (has(unrecognizedView, in: $0) || has("\\b(\(anyView))", in: $0))
                 || missing == [.sort] && has("\\b(\(anySort)|by)\\b", in: $0)
         }) else { return .unsupported }
         return missing.first.map { .incomplete(ask, $0) } ?? .change(ask)

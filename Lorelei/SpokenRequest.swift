@@ -323,8 +323,8 @@ nonisolated struct SpokenRequest: Sendable {
     }
 
     private static func hasLostNegation(_ reading: String, in other: String) -> Bool {
-        func isNegated(_ text: String) -> Bool { matches("\\b(don't|do not|not|never|without|no)\\b", plain(text)) }
-        return isNegated(other) && !isNegated(reading)
+        func saysNo(_ text: String) -> Bool { matches("\\b(don't|do not|not|never|without|no)\\b", plain(text)) }
+        return saysNo(other) && !saysNo(reading)
     }
 
     private static func refuses(_ text: String, whatIsWantedIn other: String) -> Bool {
