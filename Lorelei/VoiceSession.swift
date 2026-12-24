@@ -383,6 +383,13 @@ final class VoiceSession: ObservableObject {
         case .nothing where voice.isTyped:
             carryOut(words, isAddressed: true, saidBy: voice)
         case .nothing where words.isEmpty && spoken.asksAt != nil && !runner.isHolding:
+            if !isMoreComing, let request = spoken.wholeRequest {
+                // It may have been 'stop', so the request is not carried out.
+                note("misunderstood, no words after a request")
+                forgetWords()
+                if voice.isFinderInFront { show(SpokenRequest.Question.again.rawValue, detail: Self.quoted(request)) }
+                return
+            }
             // A cough does not end the sentence, nor give it more time.
             note("ignored")
             if !isMoreComing { waitForTheRest() }

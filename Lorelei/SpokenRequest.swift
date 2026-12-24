@@ -134,7 +134,7 @@ nonisolated struct SpokenRequest: Sendable {
         var text = words, before: String? = ""
         // After a long pause the old half is all that was heard of a request
         // that is now said again, or of another one.
-        if let old = unfinished, began > old.asks, Self.isBegun(spoken),
+        if let old = unfinished, began > old.asks, Self.isBegun(spoken), spoken.wholeMatch(of: Self.viewAnswer) == nil,
            case let half = Self.plain(old.text), Self.isBegun(half), !Self.isNegated(half) {
             unfinished = nil
         }
@@ -273,6 +273,13 @@ nonisolated struct SpokenRequest: Sendable {
         case .incomplete(let part) where last?.isForFinder == true: question = Question(about: part)
         default: if last?.isForFinder == false { last?.isTopic = false }
         }
+    }
+
+    /// A request that waited only for the voice after it.
+    var wholeRequest: String? {
+        guard let text = unfinished?.text, case let sentence = Self.plain(text),
+              !Self.isOpen(sentence), Self.isInstruction(sentence) else { return nil }
+        return text
     }
 
     /// The rest of the sentence did not come. What to ask, if it matters.

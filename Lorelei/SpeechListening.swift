@@ -44,12 +44,13 @@ protocol SpeechListening: AnyObject {
 /// from it: that costs power, and it can make words out of silence.
 @MainActor
 final class AppleSpeechListener: SpeechListening {
-    private let capture: any BuddyAudioCapturing
+    private let capture: any LiveAudioCapturing
     private var engine: SpeechEngine?
     private var forwarding: Task<Void, Never>?
 
-    init(capture: any BuddyAudioCapturing) {
+    init(capture: any LiveAudioCapturing) {
         self.capture = capture
+        capture.onLost = { [weak self] in self?.engine?.fail() }
     }
 
     var level: Float { engine?.level ?? 0 }
@@ -67,7 +68,8 @@ final class AppleSpeechListener: SpeechListening {
         do {
             try await engine.open(vocabulary: vocabulary)
         } catch {
-            stop()
+            // Another session may have begun since.
+            if self.engine === engine { stop() }
             throw error
         }
     }
@@ -235,6 +237,11 @@ nonisolated final class SpeechEngine: Sendable {
     private struct Recognizer {
         let analyzer: SpeechAnalyzer
         let input: AsyncStream<AnalyzerInput>.Continuation
+
+        func close() async {
+            input.finish()
+            await analyzer.cancelAndFinishNow()
+        }
     }
 
     private struct Voice {
@@ -309,9 +316,16 @@ nonisolated final class SpeechEngine: Sendable {
     }
 
     func open(vocabulary: [String]) async throws {
-        async let quick = recognizer(.quick, vocabulary: vocabulary)
-        async let whole = recognizer(.whole, vocabulary: vocabulary)
-        let recognizers = try await [Ear.quick: quick, .whole: whole]
+        async let quick = result(of: { try await self.recognizer(.quick, vocabulary: vocabulary) })
+        async let whole = result(of: { try await self.recognizer(.whole, vocabulary: vocabulary) })
+        let results = await [Ear.quick: quick, .whole: whole]
+        let recognizers: [Ear: Recognizer]
+        do {
+            recognizers = try results.mapValues { try $0.get() }
+        } catch {
+            for case .success(let recognizer) in results.values { await recognizer.close() }
+            throw error
+        }
 
         let isClosed = state.withLockUnchecked { state in
             state.recognizers = recognizers
@@ -320,15 +334,16 @@ nonisolated final class SpeechEngine: Sendable {
             return state.isClosed
         }
         if isClosed {
-            for recognizer in recognizers.values {
-                recognizer.input.finish()
-                await recognizer.analyzer.cancelAndFinishNow()
-            }
-            return
+            for recognizer in recognizers.values { await recognizer.close() }
+            throw CancellationError()
         }
         // Someone may have finished a sentence already.
         let ends = state.withLockUnchecked { [Ear.quick: $0.parts.ends, .whole: $0.pairs.ends] }
         for (ear, ends) in ends { ends.forEach { finalize(ear, through: $0) } }
+    }
+
+    private func result(of open: () async throws -> Recognizer) async -> Result<Recognizer, any Error> {
+        do { return .success(try await open()) } catch { return .failure(error) }
     }
 
     private func recognizer(_ ear: Ear, vocabulary: [String]) async throws -> Recognizer {
@@ -540,7 +555,8 @@ nonisolated final class SpeechEngine: Sendable {
         if end > 0 { Ear.allCases.forEach { finalize($0, through: end) } }
     }
 
-    private func fail() {
+    /// Nothing more will be heard.
+    func fail() {
         let wasOpen = state.withLockUnchecked { state in
             defer { state.isClosed = true }
             return !state.isClosed

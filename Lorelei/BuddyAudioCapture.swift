@@ -20,6 +20,12 @@ protocol BuddyAudioCapturing: AnyObject {
     func stop()
 }
 
+/// Stays on for minutes, so the microphone can go away meanwhile.
+@MainActor
+protocol LiveAudioCapturing: BuddyAudioCapturing {
+    var onLost: (() -> Void)? { get set }
+}
+
 /// The first use of audio in a process waits until macOS has listed its audio
 /// plug-ins. That can take 2 s, so it must not happen on the main thread.
 nonisolated enum AudioPlugIns {

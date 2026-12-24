@@ -7,15 +7,18 @@
 //
 
 import AVFoundation
+import Combine
 import Foundation
 import os
 
 @MainActor
-final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
+final class BuddyLiveMicrophoneCapture: LiveAudioCapturing {
     let needsMicrophoneAccess = true
+    var onLost: (() -> Void)?
     private let audioInputDeviceStore: AudioInputDeviceStore
     private var session: AVCaptureSession?
     private var receiver: Receiver?
+    private var losses: Set<AnyCancellable> = []
     /// Starting and stopping block, so they stay off the main thread, in order.
     private let queue = DispatchQueue(label: "dev.taishi.lorelei.microphone", qos: .userInteractive)
 
@@ -48,8 +51,26 @@ final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
         output.setSampleBufferDelegate(receiver, queue: DispatchQueue(label: "dev.taishi.lorelei.sound", qos: .userInteractive))
         self.session = session
         self.receiver = receiver
+        for (name, object) in [
+            (AVCaptureSession.runtimeErrorNotification, session as AnyObject), (AVCaptureDevice.wasDisconnectedNotification, device)
+        ] {
+            NotificationCenter.default.publisher(for: name, object: object)
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self, weak session] _ in self?.lose(session) }
+                .store(in: &losses)
+        }
         nonisolated(unsafe) let starting = session
-        queue.async { starting.startRunning() }
+        queue.async { [weak self] in
+            starting.startRunning()
+            guard !starting.isRunning else { return }
+            Task { @MainActor [weak self] in self?.lose(starting) }
+        }
+    }
+
+    private func lose(_ lost: AVCaptureSession?) {
+        guard let lost, lost === session else { return }
+        stop()
+        onLost?()
     }
 
     func stop() {
@@ -57,6 +78,7 @@ final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
         receiver?.isStopped.withLock { $0 = true }
         self.session = nil
         receiver = nil
+        losses = []
         nonisolated(unsafe) let stopping = session
         queue.async { stopping.stopRunning() }
     }
