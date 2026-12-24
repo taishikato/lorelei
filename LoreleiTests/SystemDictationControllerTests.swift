@@ -155,6 +155,31 @@ final class FakeDictationSelectionEditor: DictationSelectionEditing {
 
 @MainActor
 struct SystemDictationControllerTests {
+    /// The microphone is free long before the tidied up text is pasted.
+    @Test func isBusyUntilTheLastPaste() async throws {
+        let listener = FakeSystemDictationListener()
+        let inserter = FakeDictationTextInserter()
+        var controller: SystemDictationController?
+        var wasBusyAfterLastPaste: Bool?
+        var isFinished = false
+        controller = SystemDictationController(
+            listener: listener, formatter: FakeDictationTextFormatter(), inserter: inserter,
+            replacer: FakeDictationTextReplacer(), selectionEditor: FakeDictationSelectionEditor(),
+            presentHUD: { _ in },
+            trackAnalytics: { if case .inserted = $0 { wasBusyAfterLastPaste = controller?.isPipelineBusy } },
+            showOverlay: {}, hideOverlay: {}, markSessionFinished: { isFinished = true }, frontmostProcessID: { 999 }
+        )
+        #expect(controller?.isPipelineBusy == false)
+        controller?.handleShortcutTransition(.pressed)
+        await listener.waitUntilStartBegins()
+        controller?.handleShortcutTransition(.released)
+        listener.emitTranscript("um hello world")
+        for _ in 0..<500 where !isFinished { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(inserter.insertCallCount == 2)
+        #expect(!listener.isDictationInProgress)
+        #expect(wasBusyAfterLastPaste == true && controller?.isPipelineBusy == false)
+    }
+
     @Test func happyPathInsertsRawThenReplaces() async throws {
         let listener = FakeSystemDictationListener()
         let formatter = FakeDictationTextFormatter()

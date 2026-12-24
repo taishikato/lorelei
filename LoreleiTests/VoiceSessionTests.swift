@@ -8,6 +8,7 @@
 
 import AppKit
 import AVFoundation
+import Combine
 import Foundation
 import Testing
 @testable import Lorelei
@@ -790,6 +791,43 @@ struct VoiceSessionShortcutTests {
         dictation.cancelCurrentDictation()
         session.toggleMute()
         #expect(session.microphone == .listening)
+    }
+
+    /// Dictation pastes into the field that has the keyboard.
+    @Test(arguments: [true, false]) func opensNoFieldWhileDictationRecords(_ isActive: Bool) async throws {
+        if isActive {
+            try await start()
+            session.toggleMute()
+        }
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        session.beginTyping()
+        #expect(!session.isTyping && session.isActive == isActive)
+        #expect(session.message == "Finish dictating first.")
+        let menu = LoreleiMenuBarController(
+            companionManager: manager, actions: .init(openAgent: {}, openHistory: {}, openSettings: {})
+        )
+        #expect(menu.makeItems().prefix(2).map(\.isEnabled) == [isActive, false])
+
+        dictation.cancelCurrentDictation()
+        #expect(menu.makeItems().prefix(2).map(\.isEnabled) == [true, true])
+        session.beginTyping()
+        #expect(session.isTyping)
+    }
+
+    /// The keyboard may be in the document again when dictation begins.
+    @Test func leavesTheKeyboardWhereItIsWhileDictationRecords() async throws {
+        try await start()
+        session.beginTyping()
+        var requests = 0
+        let watch = session.fieldRequests.sink { requests += 1 }
+        defer { watch.cancel() }
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        session.beginTyping()
+        #expect(requests == 0 && session.isTyping)
     }
 
     @Test func escapeTwiceStopsTheWorkOnly() async throws {

@@ -52,9 +52,9 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
             }
             talk.badge = NSMenuItemBadge(string: keys)
             let type = ActionMenuItem("Type a Request…") { session.beginTyping() }
-            // Dictation pastes into the field that has the keyboard, so
-            // nothing may open one of its own meanwhile.
-            for item in [talk, type] { item.isEnabled = session.isActive || session.canListen() }
+            // What is on can always be turned off.
+            talk.isEnabled = session.isActive || session.canListen()
+            type.isEnabled = session.canType() && talk.isEnabled
             items += [talk, type]
         } else {
             let hint = NSMenuItem(title: "Hold to Talk", action: nil, keyEquivalent: "")

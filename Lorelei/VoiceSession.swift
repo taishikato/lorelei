@@ -103,6 +103,9 @@ final class VoiceSession: ObservableObject {
     private(set) var isAsking = false
     /// False while something else has the microphone.
     var canListen: () -> Bool = { true }
+    /// False until dictation has pasted its last text, which goes to whatever
+    /// field has the keyboard.
+    var canType: () -> Bool = { true }
     /// What the current request changed so far.
     private var taken: [FinderStep] = []
     /// The request that a new voice may hold.
@@ -265,6 +268,7 @@ final class VoiceSession: ObservableObject {
 
     /// Opens the field. The microphone waits, and a question stays.
     func beginTyping() {
+        guard canType() else { return show("Finish dictating first.") }
         guard !isTyping else { return fieldRequests.send() }
         if !isActive { begin(as: .muted) }
         guard isActive else { return }
@@ -512,7 +516,7 @@ final class VoiceSession: ObservableObject {
         if let part = question.part { runner.keepHeld(besides: part) } else { runner.dropHeld() }
         show(question.rawValue, detail: Self.quoted(words), for: messageDuration * 2, isQuestion: true)
         // Nothing else could answer it.
-        if listening == .off { beginTyping() }
+        if listening == .off, canType() { beginTyping() }
     }
 
     private static func quoted(_ words: String) -> String? {

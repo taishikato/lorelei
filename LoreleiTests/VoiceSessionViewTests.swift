@@ -286,6 +286,18 @@ struct VoiceSessionViewTests {
         #expect(listener.starts == 0)
     }
 
+    @Test func aQuestionTakesNoKeyboardFromDictation() async throws {
+        let session = makeSession()
+        session.beginTyping()
+        session.canType = { false }
+        session.submit("Sort by")
+        #expect(session.isAsking && !session.isTyping)
+        session.canType = { true }
+        session.beginTyping()
+        session.submit("size")
+        try await wait("the result") { session.reply == .done("Sorted by size") }
+    }
+
     @Test func theShortcutTurnsTypingIntoTalking() async throws {
         let session = makeSession()
         session.beginTyping()

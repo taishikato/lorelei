@@ -61,6 +61,19 @@ struct LoreleiMenuBarTests {
         #expect(controller.makeItems().prefix(2).allSatisfy { !$0.isEnabled })
     }
 
+    /// The microphone is free by then, the keyboard is not.
+    @Test func offersOnlyTalkingUntilDictationHasPasted() throws {
+        let session = VoiceSession(
+            runner: makeFinderRunner(FakeFinderWindow(), FakeFinderInterpreter()), listener: ScriptedListener(), absences: []
+        )
+        let manager = try makeItems(with: session).manager
+        session.canType = { false }
+        let controller = LoreleiMenuBarController(
+            companionManager: manager, actions: .init(openAgent: {}, openHistory: {}, openSettings: {})
+        )
+        #expect(controller.makeItems().prefix(2).map(\.isEnabled) == [true, false])
+    }
+
     @Test func saysHowToTalkWithoutOne() throws {
         let items = try makeItems(with: nil).items
         #expect(titles(items).prefix(2) == ["Hold to Talk", "-"])
