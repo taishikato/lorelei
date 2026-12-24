@@ -2,14 +2,10 @@
 //  VoiceSessionTray.swift
 //  Lorelei
 //
-//  Hangs under the island while a voice session is on: whether it hears you,
-//  what it is doing, and in which folder.
-//
 
 import SwiftUI
 
 extension VoiceSession {
-    /// It also shows why a session ended, for a moment.
     static func isShown(microphone: Microphone, message: String?) -> Bool {
         microphone != .off || message != nil
     }
@@ -60,7 +56,6 @@ struct VoiceSessionTray: View {
                     Text(detail)
                         .font(.system(size: 11))
                         .foregroundStyle(DS.Colors.textSecondary)
-                        // The misheard word may be the one in the middle.
                         .lineLimit(2)
                 } else if session.isActive {
                     Label(session.place, systemImage: session.target == nil ? "macwindow" : "folder")
@@ -90,7 +85,6 @@ struct VoiceSessionTray: View {
         )
     }
 
-    /// Always in the same places, so nothing moves under the pointer.
     private var controls: some View {
         HStack(spacing: 6) {
             control(
@@ -138,8 +132,6 @@ private struct VoiceSessionPlaceStyle: LabelStyle {
     }
 }
 
-/// Moves with any sound, so it shows that the microphone works. Whether a
-/// sound was a voice is decided elsewhere.
 private struct VoiceSessionWave: View {
     @ObservedObject var session: VoiceSession
     private static let heights: [CGFloat] = [0.45, 0.75, 1, 0.75, 0.45]

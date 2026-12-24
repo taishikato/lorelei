@@ -2,14 +2,11 @@
 //  CompanionManagerFinderTests.swift
 //  LoreleiTests
 //
-//  How Finder requests sit in the voice flow.
-//
 
 import Foundation
 import Testing
 @testable import Lorelei
 
-/// How the runner sits in the voice flow.
 @MainActor
 struct CompanionManagerFinderTests {
     private func makeManager(
@@ -63,7 +60,6 @@ struct CompanionManagerFinderTests {
         #expect(launches.value == 0)
     }
 
-    /// A request Lorelei cannot do on device is never passed on to Codex.
     @Test func unsupportedRequestIsNotSentToCodex() async throws {
         let suite = "CompanionManagerFinderUnsupported"
         let window = FakeFinderWindow()
@@ -100,8 +96,6 @@ struct CompanionManagerFinderTests {
         #expect(!manager.canStopCurrentRun)
     }
 
-    /// Typing to Codex takes over from a Finder run, whose end must not
-    /// touch the status of the Codex turn.
     @Test func typedMessageHoldsTheFinderRun() async throws {
         let suite = "CompanionManagerFinderTyped"
         let window = FakeFinderWindow()
@@ -121,8 +115,6 @@ struct CompanionManagerFinderTests {
         manager.stop()
     }
 
-    /// While a Codex turn is starting there is nothing to steer, so speech in
-    /// Finder stays on device and leaves that turn running.
     @Test func finderRequestDuringCodexStartupStaysOnDevice() async throws {
         let suite = "CompanionManagerFinderCodexStartup"
         let window = FakeFinderWindow()
@@ -142,9 +134,6 @@ struct CompanionManagerFinderTests {
 
     enum CodexTurn { case starting, running, ended }
 
-    /// Words spoken over Finder go to a Codex turn only when that turn was
-    /// running at the press and still is. A turn that starts in between
-    /// keeps running next to the Finder request.
     @Test(arguments: [
         (CodexTurn.running, CodexTurn.running, true),
         (.running, .ended, false),
@@ -234,7 +223,6 @@ struct CompanionManagerFinderTests {
         #expect(!manager.canStopCurrentRun)
     }
 
-    /// The end of a replaced run must not clear the run that replaced it.
     @Test func replacedRunLeavesTheNewOneStoppable() async throws {
         let suite = "CompanionManagerFinderReplaced"
         let window = FakeFinderWindow()
@@ -259,7 +247,6 @@ struct CompanionManagerFinderTests {
     }
 }
 
-/// Something a test makes happen at one exact point.
 @MainActor
 private final class Moment {
     private var waiting: CheckedContinuation<Void, Never>?
@@ -277,8 +264,6 @@ private final class Moment {
     }
 }
 
-/// `lorelei://finder-check`, which drives the real Finder. It never reaches
-/// Codex, never leaves its folder, and its second step belongs to its first.
 @MainActor
 struct FinderCheckTests {
     private static let folder = "/Users/test/Example"
@@ -326,7 +311,6 @@ struct FinderCheckTests {
         ))
     }
 
-    /// Keeps the first request from being understood until the gate opens.
     private func holdFirstRequest() -> SleepGate {
         let gate = SleepGate()
         interpreter.slow = ["Show this folder as a list and sort by size.": gate]
@@ -340,7 +324,6 @@ struct FinderCheckTests {
         #expect(launches.value == 0)
     }
 
-    /// The last one is a window that only tells its title.
     @Test(arguments: ["file:///Users/other/Example/", "file:///Users/test/Example/Example/", "Example"])
     func refusesAFolderOfTheSameName(_ front: String) {
         window.move(to: front)
@@ -363,7 +346,6 @@ struct FinderCheckTests {
         manager.stop()
     }
 
-    /// Someone is speaking over Finder: their words must keep their turn.
     @Test func refusesWhileTheUserSpeaks() async {
         manager.simulateShortcutTransitionForTesting(.pressed)
         #expect(!check())
@@ -412,7 +394,6 @@ struct FinderCheckTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// After Stop, New Session or quitting, nothing is left to correct.
     @Test(arguments: [
         { $0.stopCurrentRun() }, { $0.createFreshSelectedSession() }, { $0.stop() }
     ] as [@MainActor @Sendable (CompanionManager) -> Void])
@@ -436,8 +417,6 @@ struct FinderCheckTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// Too late is not a correction: nothing happens, so a finished run
-    /// cannot be mistaken for one that was changed midway.
     @Test func correctionAfterTheRunEndedDoesNothing() async {
         #expect(check(then: .correction, after: .seconds(1)))
         await manager.waitForFinderTaskForTesting()
@@ -458,7 +437,6 @@ struct FinderCheckTests {
         #expect(report.unwantedAfter.isEmpty)
     }
 
-    /// The run was interrupted, but the correction was not understood.
     @Test func reportsACorrectionThatDidNothing() async throws {
         let gate = holdFirstRequest()
         #expect(manager.runFinderCheck(FinderCheckRequest(
@@ -472,7 +450,6 @@ struct FinderCheckTests {
         #expect(!(try #require(await manager.finderCheckReportForTesting()).goal == .reached))
     }
 
-    /// Long after the first request, also on a busy machine.
     @Test func reportsACorrectionThatCameTooLate() async throws {
         #expect(check(expecting: Self.corrected, then: .correction, after: .seconds(2)))
         let report = try #require(await manager.finderCheckReportForTesting())
@@ -488,7 +465,6 @@ struct FinderCheckTests {
         #expect(try #require(await manager.finderCheckReportForTesting()).unwantedAfter.isEmpty)
     }
 
-    /// Another window on the same folder can already look right.
     @Test func anotherWindowIsNotTheGoal() async throws {
         let gate = SleepGate()
         interpreter.slow = ["Actually, sort by name.": gate]
@@ -501,7 +477,6 @@ struct FinderCheckTests {
         #expect(report.goal != .reached)
     }
 
-    /// Even when the window is back before anyone sends the next request.
     @Test func losingTheWindowEndsTheWholeCheck() async throws {
         let gate = holdFirstRequest()
         #expect(check())
@@ -515,7 +490,6 @@ struct FinderCheckTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// Too short for the watch, but the run itself noticed.
     @Test func aGlimpseOfAnotherFolderEndsTheWholeCheck() async throws {
         window.afterPress = { _ in window.glimpse = "file:///Users/other/Example/" }
         #expect(check())
@@ -524,8 +498,6 @@ struct FinderCheckTests {
         #expect(!check())
     }
 
-    /// Sends the correction when `moment` fires, ahead of anything that is
-    /// queued after it.
     private func checkCorrected(at moment: Moment) -> Bool {
         manager.runFinderCheck(FinderCheckRequest(
             folder: Self.folder,
@@ -565,7 +537,6 @@ struct FinderCheckTests {
         #expect(!check())
     }
 
-    /// The old steps are held at once; the new ones wait for the folder.
     @Test func aCorrectionWaitsForAnUnknownFolder() async throws {
         let moment = Moment()
         let home = window.state?.place.folder
@@ -606,7 +577,6 @@ struct FinderCheckTests {
         #expect(!check())
     }
 
-    /// Not being told the folder for a moment is not the same as leaving it.
     @Test func anUnknownFolderDoesNotEndTheCheck() async throws {
         #expect(check())
         _ = await manager.finderCheckReportForTesting()
@@ -633,7 +603,6 @@ struct FinderCheckTests {
         #expect(LoreleiDebugURLHandler.finderCheckRequest(url: url)?.expected == goal)
     }
 
-    /// A check that cannot be scored is not run.
     @Test(arguments: ["", "&expect=lists"])
     func refusesACheckWithoutAKnownGoal(_ expect: String) throws {
         let url = try #require(URL(string: "lorelei://finder-check?folder=/a&prompt=x\(expect)"))
@@ -655,7 +624,6 @@ struct FinderCheckReportTests {
         return report
     }
 
-    /// Both end sorted by name, but only the first never showed another order.
     @Test func aLateCorrectionLeavesATrace() {
         let clean = report(
             expecting: .list, .name, endingWith: (.list, .name),
@@ -687,13 +655,11 @@ struct FinderCheckReportTests {
         #expect(kept.unwantedAfter == [.sort(.size)])
     }
 
-    /// What the request leaves out has to stay as it was.
     @Test func changingMoreThanWasAskedMissesTheGoal() {
         #expect(report(expecting: .list, nil, endingWith: (.list, .size)).goal == .missed)
         #expect(report(expecting: .list, nil, endingWith: (.list, .kind)).goal == .reached)
     }
 
-    /// Two windows that cannot be read are not two equal windows.
     @Test func whatCannotBeReadIsNotReached() {
         var unread = FinderWindowState(place: .init(windowID: 1, folder: "a"), available: [])
         var report = FinderCheckReport(expected: FinderGoal(), start: unread)

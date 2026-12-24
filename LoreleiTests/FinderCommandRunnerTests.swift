@@ -2,9 +2,6 @@
 //  FinderCommandRunnerTests.swift
 //  LoreleiTests
 //
-//  Corrections, stops and window changes in the middle of a Finder run, with
-//  a scripted window and interpreter.
-//
 
 import Foundation
 import Testing
@@ -15,7 +12,6 @@ final class FakeFinderWindow: FinderWindowControlling {
     var state: FinderWindowState?
     var isFinderInFront = true
     private(set) var pressed: [FinderStep] = []
-    /// Runs right after a press, before anything reads the window again.
     var afterPress: ((FinderStep) -> Void)?
     var ignoresPresses = false
 
@@ -28,11 +24,8 @@ final class FakeFinderWindow: FinderWindowControlling {
         )
     }
 
-    /// A folder that only the next read sees.
     var glimpse: String?
 
-    /// Runs once a read has its answer, before anyone sees it. The real menu
-    /// bar takes time to walk, and the user can move meanwhile.
     var afterRead: (() -> Void)?
 
     private(set) var reads = 0
@@ -66,7 +59,6 @@ final class FakeFinderWindow: FinderWindowControlling {
         return true
     }
 
-    /// Another window that shows the same folder.
     func switchWindow(view: FinderView, sort: FinderSort) {
         let folder = state?.place.folder
         state?.place = .init(windowID: 2, folder: folder)
@@ -130,8 +122,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// New speech after the first step holds the second. A correction keeps
-    /// the list view and replaces only the sort.
     @Test func correctionMidRunReplacesTheRemainingStep() async {
         let window = FakeFinderWindow(sort: .kind)
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -146,7 +136,6 @@ struct FinderCommandRunnerTests {
         #expect(window.state?.view == .list)
     }
 
-    /// The correction can come before the first request was even understood.
     @Test func correctionWhileInterpretingKeepsTheFirstRequestsView() async {
         let window = FakeFinderWindow(sort: .kind)
         let interpreter = FakeFinderInterpreter()
@@ -166,8 +155,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// The first request was being worked out ahead of time, and the
-    /// correction is understood before it is.
     @Test func correctionThatOvertakesTheFirstRequestKeepsItsView() async {
         let window = FakeFinderWindow(sort: .kind)
         let interpreter = FakeFinderInterpreter()
@@ -191,7 +178,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// A run that ends late must not cancel what the next one is waiting for.
     @Test func lateFirstRequestLeavesTheNextOneAlone() async {
         let window = FakeFinderWindow(sort: .kind)
         let interpreter = FakeFinderInterpreter()
@@ -259,8 +245,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// Stop, or new speech elsewhere, can land before the run gets its first
-    /// chance to execute.
     @Test func stopRightAfterStartPressesNothing() async {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -284,7 +268,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.sort(.name)])
     }
 
-    /// The transcript of speech that Stop ended can still arrive.
     @Test func transcriptAfterStopDoesNothing() async {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -294,8 +277,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// Finder can change at once, so Stop must get in between two steps even
-    /// when there is nothing to wait for.
     @Test func stopQueuedDuringAStepHoldsTheNext() async {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -323,8 +304,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == steps)
     }
 
-    /// Seeing another folder once ends the run, even if the first one is
-    /// back by the next look.
     @Test func aGlimpseOfAnotherFolderEndsTheRun() async {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -337,8 +316,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.view(.list)])
     }
 
-    /// The read still tells the old folder, but the menu command would act on
-    /// the new one.
     @Test func movingDuringAReadChangesNothingThere() async {
         let window = FakeFinderWindow()
         let runner = makeFinderRunner(window, FakeFinderInterpreter())
@@ -414,8 +391,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// Words heard so far are worked out early but never acted on, and the
-    /// result is reused only when the final transcript says the same.
     @Test func partialIsInterpretedOnceAndChangesNothing() async {
         let window = FakeFinderWindow()
         let interpreter = FakeFinderInterpreter()
@@ -444,8 +419,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// A pause or a question mark can turn the same words into another
-    /// request, so what was made of them without it no longer counts.
     @Test(arguments: [
         ("Never mind all that show icons", "Never mind all that. Show icons."),
         ("cancel that show icons instead", "Cancel that, show icons instead."),
@@ -470,8 +443,6 @@ struct FinderCommandRunnerTests {
         #expect(!makeFinderRunner(window, FakeFinderInterpreter()).beginListening())
     }
 
-    /// Another folder of the same name would look the same, so a change could
-    /// land there. Asking about the window is still fine.
     @Test func unknownFolderIsNotChanged() async {
         let window = FakeFinderWindow()
         window.move(to: nil)
@@ -488,8 +459,6 @@ struct FinderCommandRunnerTests {
         #expect(await runner.start("how is this sorted").value == .answer("Icon view, sorted by name"))
     }
 
-    /// Finder may rebuild the path bar with the view. Until it tells the
-    /// folder again nothing is sent, and then the rest goes on.
     @Test func folderUnknownForAMomentHoldsTheNextStep() async {
         let window = FakeFinderWindow()
         window.afterPress = { step in
@@ -509,7 +478,6 @@ struct FinderCommandRunnerTests {
         #expect(window.pressed == [.view(.list), .sort(.size)])
     }
 
-    /// Finder is in front but cannot be read: still not a request for Codex.
     @Test func unreadableFinderIsKeptAndChangesNothing() async {
         let window = FakeFinderWindow()
         window.state = nil
@@ -535,7 +503,6 @@ struct FinderFolderTests {
         )
     }
 
-    /// Either the inner folder is open, or it is selected in the outer one.
     @Test func theSameNameTwiceIsNotGuessed() {
         #expect(AXFinderWindow.folder(titled: "Example", inPath: path("Users", "Example", "Example")) == nil)
     }

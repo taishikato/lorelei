@@ -105,7 +105,6 @@ final class LoreleiToolbarController {
             if let panel { positionPanel(panel) }
         } else if expansionState.showsVoiceSession {
             expansionState.showsVoiceSession = false
-            // The window shrinks once the tray has slid away.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self, !self.expansionState.showsVoiceSession, let panel = self.panel else { return }
                 self.positionPanel(panel)

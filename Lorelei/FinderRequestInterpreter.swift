@@ -2,21 +2,16 @@
 //  FinderRequestInterpreter.swift
 //  Lorelei
 //
-//  Turns a spoken request into a FinderRequest with Apple's on-device model.
-//
 
 import Foundation
 import FoundationModels
 
 @MainActor
 protocol FinderRequestInterpreting: AnyObject {
-    /// Loads the model while the user is still speaking.
     func prewarm()
     func interpret(_ transcript: String) async throws -> FinderRequest
 }
 
-/// The model says what the user wants, including things Lorelei cannot do
-/// (`unlisted`, `extra`). Whether to act is decided in Swift.
 @Generable
 nonisolated struct FinderAnswer: Equatable {
     @Generable
@@ -30,8 +25,7 @@ nonisolated struct FinderAnswer: Equatable {
     @Generable
     nonisolated enum Extra: String { case no, yes }
 
-    // The model writes these in order; naming the kind first keeps it from
-    // turning questions into changes.
+    // The model writes these in order.
     var kind: Kind
     var view: View
     var sort: Sort
@@ -75,7 +69,6 @@ final class AppleFinderRequestInterpreter: FinderRequestInterpreting {
         return try await session.respond(
             to: transcript,
             generating: FinderAnswer.self,
-            // The examples already show the shape; repeating it costs time.
             includeSchemaInPrompt: false,
             options: Self.options
         ).content.request(from: transcript)
