@@ -18,7 +18,7 @@ struct AppServerExecutorTests {
     @Test func appServerExecutorDefaultTurnTimeoutIsFiveMinutes() async throws {
         let executor = CodexAppServerExecutor(
             makeTransport: { FakeCodexAppServerTransport(lines: []) },
-            approvalHandler: { _ in .accept }
+            acceptsToolPrompts: true
         )
 
         #expect(executor.defaultedTurnTimeoutSecondsForTesting == 300)
@@ -40,7 +40,7 @@ struct AppServerExecutorTests {
                 try await hangGate.wait()
             },
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runTurn(
@@ -69,7 +69,7 @@ struct AppServerExecutorTests {
                 try await hangGate.wait()
             },
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runTurn(
@@ -91,7 +91,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .accept }
+            acceptsToolPrompts: true
         )
 
         let result = await executor.runDesktopAction(prompt: "inspect Chrome", cwd: "/Users/example")
@@ -105,39 +105,51 @@ struct AppServerExecutorTests {
         })
     }
 
-    @Test func appServerExecutorAnswersPermissionsApproval() async throws {
+    /// These requests would let the turn act outside its sandbox, so no turn
+    /// accepts them, and the turn goes on.
+    @Test(arguments: [
+        #"{"id":46,"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-3","startedAtMs":1779912000000,"cwd":"/Users/example","reason":"Need network access.","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#,
+        #"{"id":46,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-3","command":"rm -rf build","reason":"cleanup"}}"#,
+        #"{"id":46,"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-3","reason":"Need to edit files."}}"#
+    ])
+    func appServerExecutorDeclinesRequestsToLeaveTheSandbox(_ request: String) async throws {
         let transport = FakeCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"id":46,"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-3","startedAtMs":1779912000000,"cwd":"/Users/example","reason":"Need network access.","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#,
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Approved permissions and done"}}"#,
+            request,
+            #"{"method":"item/agentMessage/delta","params":{"delta":"Done without it"}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
-        let executor = CodexAppServerExecutor(
-            makeTransport: { transport },
-            approvalHandler: { _ in .accept }
-        )
+        let executor = CodexAppServerExecutor(makeTransport: { transport }, acceptsToolPrompts: true)
 
         let result = await executor.runDesktopAction(prompt: "open a URL", cwd: "/Users/example")
 
         #expect(result.status == .succeeded)
-        #expect(result.summary == "Approved permissions and done")
+        #expect(result.summary == "Done without it")
+        let sent = try await transport.sentLines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        let response = try #require(sent.first { $0["id"] as? Int == 46 }?["result"] as? [String: Any])
+        if let permissions = response["permissions"] as? [String: Any] {
+            #expect(permissions.isEmpty)
+        } else {
+            // 'cancel' would also interrupt the turn.
+            #expect(response["decision"] as? String == "decline")
+        }
+    }
 
-        let responseLine = try #require(await transport.sentLines.first { line in
-            guard let data = line.data(using: .utf8),
-                  let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
-                return false
-            }
-            return root["id"] as? Int == 46
-        })
-        let response = try #require(try JSONSerialization.jsonObject(with: Data(responseLine.utf8)) as? [String: Any])
-        let responseResult = try #require(response["result"] as? [String: Any])
-        let permissions = try #require(responseResult["permissions"] as? [String: Any])
-        let network = try #require(permissions["network"] as? [String: Any])
+    @Test func executorForTurnsWithoutToolsDeclinesToolPrompts() async throws {
+        let transport = FakeCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"id":47,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"Allow Codex to use Google Chrome?","requestedSchema":{"type":"object","properties":{}}}}"#,
+            #"{"method":"turn/completed","params":{"status":"completed"}}"#
+        ])
+        let executor = CodexAppServerExecutor(makeTransport: { transport }, acceptsToolPrompts: false)
 
-        #expect(network["enabled"] as? Bool == true)
-        #expect(permissions["fileSystem"] == nil)
-        #expect(responseResult["scope"] as? String == "turn")
+        _ = await executor.runDesktopAction(prompt: "clean up this text", cwd: "/Users/example")
+
+        #expect(await transport.sentLines.contains { $0.contains(#""id":47"#) && $0.contains(#""action":"decline""#) })
     }
 
     @Test func appServerExecutorReportsFailedMcpToolCallEvenWhenTurnCompletes() async throws {
@@ -150,7 +162,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .accept }
+            acceptsToolPrompts: true
         )
 
         let result = await executor.runDesktopAction(prompt: "inspect Chrome", cwd: "/Users/example")
@@ -198,7 +210,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -224,7 +236,7 @@ struct AppServerExecutorTests {
                     ]
                 ]
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         _ = await executor.runDesktopAction(
@@ -259,7 +271,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -288,7 +300,7 @@ struct AppServerExecutorTests {
                 await factoryCallCount.increment()
                 return transport
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let first = await executor.runDesktopAction(prompt: "first", cwd: "/Users/example")
@@ -322,7 +334,7 @@ struct AppServerExecutorTests {
                 resolverCallCount.increment()
                 return "Remember this workspace: \(cwd)"
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         _ = await executor.runTurn(prompt: "first", cwd: "/Users/example")
@@ -350,7 +362,7 @@ struct AppServerExecutorTests {
         let factory = AppServerTransportFactoryRecorder(transports: [transport])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let first = await executor.runDesktopAction(prompt: "first", cwd: "/Users/example/one")
@@ -381,7 +393,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runTurn(
@@ -422,7 +434,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runTurn(
@@ -459,7 +471,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let entries = try await executor.loadConversation(
@@ -496,7 +508,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let entries = try await executor.loadConversation(
@@ -539,7 +551,7 @@ struct AppServerExecutorTests {
         let factory = AppServerTransportFactoryRecorder(transports: [transport])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let failedOutcome = await executor.runTurn(
@@ -594,7 +606,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let outcome = await executor.runTurn(
@@ -621,7 +633,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let outcome = await executor.runTurn(
@@ -648,7 +660,7 @@ struct AppServerExecutorTests {
         let factory = AppServerTransportFactoryRecorder(transports: [transport])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         var loadError: Error?
@@ -689,7 +701,7 @@ struct AppServerExecutorTests {
         let factory = AppServerTransportFactoryRecorder(transports: [deadTransport, healthyTransport])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "recover", cwd: "/Users/example")
@@ -719,7 +731,7 @@ struct AppServerExecutorTests {
             // flaked on cold first runs of the full suite, so this uses 2.0s.
             turnTimeoutSeconds: 2.0,
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let stopped = await executor.runDesktopAction(prompt: "stop", cwd: "/Users/example")
@@ -742,7 +754,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .accept }
+            acceptsToolPrompts: true
         )
 
         let result = await executor.runDesktopAction(prompt: "click submit", cwd: "/Users/example")
@@ -761,7 +773,7 @@ struct AppServerExecutorTests {
             // flaked on cold first runs of the full suite, so this uses 2.0s.
             turnTimeoutSeconds: 2.0,
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -796,7 +808,7 @@ struct AppServerExecutorTests {
             turnTimeoutSeconds: 2.0,
             timeoutSleep: { _ in try await timeoutGate.wait() },
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "open Chrome", cwd: "/Users/example")
@@ -818,7 +830,7 @@ struct AppServerExecutorTests {
             // flaked on cold first runs of the full suite, so this uses 2.0s.
             turnTimeoutSeconds: 2.0,
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -853,7 +865,7 @@ struct AppServerExecutorTests {
             turnTimeoutSeconds: 3.0,
             timeoutSleep: { _ in try await timeoutGate.wait() },
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "inspect TextEdit", cwd: "/Users/example")
@@ -890,7 +902,7 @@ struct AppServerExecutorTests {
             timeoutInterruptGraceSeconds: 1.0,
             timeoutSleep: { _ in try await timeoutGate.wait() },
             makeTransport: { completingTransport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let completingResult = await completingExecutor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -921,7 +933,7 @@ struct AppServerExecutorTests {
             timeoutInterruptGraceSeconds: 0.05,
             timeoutSleep: { _ in try await silentTimeoutGate.wait() },
             makeTransport: { silentTransport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let silentResult = await silentExecutor.runDesktopAction(prompt: "open TextEdit", cwd: "/Users/example")
@@ -958,7 +970,7 @@ struct AppServerExecutorTests {
                     contentText: "Google Chrome is onscreen."
                 )
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "foreground Chrome", cwd: "/Users/example")
@@ -1006,7 +1018,7 @@ struct AppServerExecutorTests {
             traceHandler: { event in
                 recorder.record(event)
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         _ = await executor.runDesktopAction(prompt: "foreground Chrome", cwd: "/Users/example")
@@ -1045,7 +1057,7 @@ struct AppServerExecutorTests {
             progressHandler: { progress in
                 recorder.record(progress)
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         _ = await executor.runDesktopAction(prompt: "inspect desktop", cwd: "/Users/example")
@@ -1074,7 +1086,7 @@ struct AppServerExecutorTests {
             progressHandler: { progress in
                 recorder.record(progress)
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let result = await executor.runDesktopAction(prompt: "inspect desktop", cwd: "/Users/example")
@@ -1090,13 +1102,12 @@ struct AppServerExecutorTests {
 
     // MARK: - Turn binding, gate, and conversation read bounds
 
-    @Test func lateApprovalAndToolCallFromAbandonedTurnAreRefusedWithoutReachingHandlers() async throws {
+    @Test func lateApprovalAndToolCallFromAbandonedTurnAreRefused() async throws {
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
             #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#
         ])
-        let approvalRequests = StringRecorder()
         let toolCalls = StringRecorder()
         let progress = AppServerProgressRecorder()
         let ownership = TurnOwnership()
@@ -1106,10 +1117,7 @@ struct AppServerExecutorTests {
                 toolCalls.record(request.tool)
                 return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
             },
-            approvalHandler: { request in
-                approvalRequests.record(request.title)
-                return .accept
-            }
+            acceptsToolPrompts: true
         )
 
         let turn = Task { @MainActor in
@@ -1131,20 +1139,19 @@ struct AppServerExecutorTests {
         // The user leaves the turn (session switch); then the old turn's
         // requests arrive.
         ownership.isCurrent = false
-        await transport.enqueue(#"{"id":61,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"rm -rf build","reason":"cleanup"}}"#)
+        await transport.enqueue(#"{"id":61,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"Allow Codex to use Google Chrome?","requestedSchema":{"type":"object","properties":{}}}}"#)
         await transport.enqueue(#"{"id":62,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call-1","namespace":"lorelei","tool":"desktop_action","arguments":{}}}"#)
         await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"late"}}"#)
         await transport.enqueue(#"{"method":"turn/completed","params":{"status":"interrupted"}}"#)
         _ = await turn.value
 
-        #expect(approvalRequests.values.isEmpty)
         #expect(toolCalls.values.isEmpty)
         #expect(progress.progress == [.turnStarted(threadID: "thread-1", turnID: "turn-1")])
         let sent = try await transport.sentLines.map { line in
             try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
         }
         let approvalResponse = try #require(sent.first { $0["id"] as? Int == 61 })
-        #expect((approvalResponse["result"] as? [String: Any])?["decision"] as? String == "cancel")
+        #expect((approvalResponse["result"] as? [String: Any])?["action"] as? String == "decline")
         let toolResponse = try #require(sent.first { $0["id"] as? Int == 62 })
         let toolResult = try #require(toolResponse["result"] as? [String: Any])
         #expect(toolResult["success"] as? Bool == false)
@@ -1154,7 +1161,7 @@ struct AppServerExecutorTests {
         )
     }
 
-    @Test func cancelledTurnRefusesApprovalAndToolCallWithoutReachingHandlers() async throws {
+    @Test func cancelledTurnRefusesToolCallWithoutReachingTheHandler() async throws {
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
@@ -1168,10 +1175,7 @@ struct AppServerExecutorTests {
                 handlerCalls.record("tool:\(request.tool)")
                 return CodexAppServerDynamicToolCallResult(success: true, contentText: "ran")
             },
-            approvalHandler: { _ in
-                handlerCalls.record("approval")
-                return .accept
-            }
+            acceptsToolPrompts: true
         )
 
         let turn = Task { @MainActor in
@@ -1219,7 +1223,7 @@ struct AppServerExecutorTests {
                 answers.record("\(isTurnCurrent())")
                 return CodexAppServerDynamicToolCallResult(success: false, contentText: "abandoned")
             },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         _ = await executor.runTurn(
@@ -1244,7 +1248,7 @@ struct AppServerExecutorTests {
         let ownership = TurnOwnership()
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let outcome = await executor.runTurn(
@@ -1285,7 +1289,7 @@ struct AppServerExecutorTests {
         let factory = AppServerTransportFactoryRecorder(transports: [dying, fresh])
         let executor = CodexAppServerExecutor(
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
 
         let outcome = await executor.runTurn(
@@ -1314,7 +1318,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         // Reserved before this connection existed (IDs 1 to 3), never answered.
         for _ in 0..<3 {
@@ -1342,7 +1346,7 @@ struct AppServerExecutorTests {
         ])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: nil, cwd: "/Users/example", developerInstructions: nil)
 
@@ -1398,7 +1402,7 @@ struct AppServerExecutorTests {
                 }
             },
             makeTransport: { try await factory.next() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-stored", cwd: "/Users/example", developerInstructions: nil)
 
@@ -1446,7 +1450,7 @@ struct AppServerExecutorTests {
             },
             makeTransport: { transport },
             onConversationReadTimeoutActed: { await readTimeoutActed.release() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
 
@@ -1497,7 +1501,7 @@ struct AppServerExecutorTests {
                 return transport
             },
             onConversationReadTimeoutActed: { await readTimeoutActed.release() },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
 
@@ -1525,7 +1529,7 @@ struct AppServerExecutorTests {
         let transport = HangingAfterLinesCodexAppServerTransport(lines: [])
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
 
@@ -1557,7 +1561,7 @@ struct AppServerExecutorTests {
         let progress = AppServerProgressRecorder()
         let executor = CodexAppServerExecutor(
             makeTransport: { transport },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
         let target = CodexAppServerThreadTarget(threadID: "thread-1", cwd: "/Users/example", developerInstructions: nil)
 

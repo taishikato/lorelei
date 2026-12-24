@@ -32,10 +32,7 @@ struct LoreleiToolbarView: View {
     @FocusState private var focusedField: PanelField?
 
     private var activity: IslandActivity {
-        IslandActivity.activity(
-            for: companionManager.runStatus,
-            pendingApprovalTitle: companionManager.pendingApprovalTitle
-        )
+        IslandActivity.activity(for: companionManager.runStatus)
     }
 
     var body: some View {
@@ -52,8 +49,6 @@ struct LoreleiToolbarView: View {
             "Transcribing…"
         case .working(let activity):
             activity
-        case .needsApproval:
-            "Needs approval"
         case .finished(let success):
             success ? "Done" : "Failed"
         }
@@ -90,9 +85,7 @@ struct LoreleiToolbarView: View {
                         expandedPanel
                             .frame(
                                 width: IslandGeometry.expandedPanelSize.width,
-                                height: IslandGeometry.expandedPanelHeight(
-                                    hasPendingApproval: companionManager.pendingApprovalTitle != nil
-                                )
+                                height: IslandGeometry.expandedPanelSize.height
                             )
                             // Retract by CONVERGING into the island: scale
                             // toward the top-center anchor (where the island
@@ -203,10 +196,6 @@ struct LoreleiToolbarView: View {
             IslandListeningBarsView(audioPowerLevel: 0.08, calmShimmer: true)
         case .working:
             IslandScanningEyesView()
-        case .needsApproval:
-            IslandScanningEyesView()
-                .opacity(0.55)
-                .modifier(IslandApprovalPulseModifier())
         case .finished(let success):
             Image(systemName: success ? "checkmark" : "exclamationmark.triangle.fill")
                 .font(.system(size: 14, weight: .semibold))
@@ -223,10 +212,6 @@ struct LoreleiToolbarView: View {
                 AgentProjectContextRow(companionManager: companionManager)
             }
             conversationArea
-
-            if companionManager.pendingApprovalTitle != nil {
-                approvalBlock
-            }
 
             composerRow
         }
@@ -573,37 +558,6 @@ struct LoreleiToolbarView: View {
         companionManager.resubmitEditedUserEntry(text)
     }
 
-    private var approvalBlock: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text(companionManager.pendingApprovalTitle ?? "Needs approval")
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(DS.Colors.textPrimary)
-                .lineLimit(2)
-
-            HStack(spacing: 8) {
-                Button("Accept") {
-                    deferredAction { companionManager.acceptPendingApproval() }
-                }
-                .buttonStyle(.borderedProminent)
-
-                Button("Decline") {
-                    deferredAction { companionManager.cancelPendingApproval() }
-                }
-                .buttonStyle(.bordered)
-            }
-        }
-        .padding(12)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .fill(.orange.opacity(0.12))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .stroke(.orange.opacity(0.24), lineWidth: 0.7)
-        )
-    }
-
     private var composerRow: some View {
         HStack(spacing: 8) {
             TextField("", text: $composerText, axis: .vertical)
@@ -780,23 +734,9 @@ private struct IslandScanningEyesView: View {
     }
 }
 
-private struct IslandApprovalPulseModifier: ViewModifier {
-    @State private var pulsed = false
-
-    func body(content: Content) -> some View {
-        content
-            .opacity(pulsed ? 0.45 : 1.0)
-            .onAppear {
-                withAnimation(.easeInOut(duration: 1.1).repeatForever(autoreverses: true)) {
-                    pulsed = true
-                }
-            }
-    }
-}
-
 /// Runs a state-mutating button action on the next main-actor tick.
 ///
-/// Toolbar buttons (expand/collapse, Stop, Accept/Decline) synchronously
+/// Toolbar buttons (expand/collapse, Stop) synchronously
 /// mutate state that removes their own subtree from the view hierarchy.
 /// Doing that inside the gesture dispatch crashes SwiftUI's button gesture
 /// callbacks (EXC_BAD_ACCESS in MainActor.assumeIsolated) when stream

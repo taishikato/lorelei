@@ -86,7 +86,7 @@ struct CompanionManagerSessionSwitchTests {
     /// After a session switch, a late approval request from the old session's
     /// turn must not surface in the new session - even once a new turn there
     /// has taken over the manager's turn state - and must be declined.
-    @Test func lateApprovalFromOldTurnAfterSwitchIsDeclinedAndNeverSurfaces() async throws {
+    @Test func lateApprovalFromOldTurnAfterSwitchIsDeclined() async throws {
         let suiteName = "CompanionManagerSessionSwitchLateApproval"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
@@ -114,10 +114,6 @@ struct CompanionManagerSessionSwitchTests {
             codexAppServerTransportFactory: { try await factory.next() },
             runStatusIdleReturnDelay: .seconds(60)
         )
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
         manager.handleFinalTranscriptForTesting("what did you change yesterday")
         for _ in 0..<200 where manager.streamText != "Working" {
             try await Task.sleep(for: .milliseconds(10))
@@ -130,22 +126,17 @@ struct CompanionManagerSessionSwitchTests {
             try await Task.sleep(for: .milliseconds(10))
         }
 
-        await oldTransport.enqueue(#"{"id":71,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-a","turnId":"turn-a","itemId":"item-9","command":"rm -rf build","reason":"cleanup"}}"#)
+        await oldTransport.enqueue(#"{"id":71,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-a","turnId":"turn-a","serverName":"example-server","mode":"form","_meta":null,"message":"Allow Codex to use Google Chrome?","requestedSchema":{"type":"object","properties":{}}}}"#)
         for _ in 0..<300 where manager.runStatus != .finished(success: true) {
             try await Task.sleep(for: .milliseconds(10))
         }
 
         #expect(manager.runStatus == .finished(success: true))
-        #expect(!recorder.statuses.contains { status in
-            if case .needsApproval = status { return true }
-            return false
-        })
-        #expect(manager.pendingApprovalTitle == nil)
         let oldSent = try await oldTransport.sentLines.map { line in
             try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
         }
         let approvalResponse = try #require(oldSent.first { $0["id"] as? Int == 71 })
-        #expect((approvalResponse["result"] as? [String: Any])?["decision"] as? String == "cancel")
+        #expect((approvalResponse["result"] as? [String: Any])?["action"] as? String == "decline")
         #expect(manager.conversationLog.map(\.text) == ["what time is it", "It is noon."])
         #expect(agentStore.selectedSession?.agentID == secondAgent.id)
         #expect(agentStore.selectedSession?.threadID == "thread-b")

@@ -4,6 +4,7 @@ Accepted 2026-07-02.
 
 A transcribed command runs as soon as the shortcut is released.
 Two things protect the user: the approvals that Codex asks for, and Stop.
+[ADR 0007](0007-never-ask-for-approval.md) later removed the approvals.
 
 ## Considered options
 

@@ -50,8 +50,6 @@ enum LoreleiAnalyticsEvent {
     case steerSent
     case steerFailed
     case runStopped
-    case approvalRequested
-    case approvalResolved(accepted: Bool)
     case settingsPanelOpened
     case toolbarExpanded
     case newChatStarted
@@ -73,8 +71,6 @@ enum LoreleiAnalyticsEvent {
         case .steerSent: "steer_sent"
         case .steerFailed: "steer_failed"
         case .runStopped: "run_stopped"
-        case .approvalRequested: "approval_requested"
-        case .approvalResolved: "approval_resolved"
         case .settingsPanelOpened: "settings_panel_opened"
         case .toolbarExpanded: "toolbar_expanded"
         case .newChatStarted: "new_chat_started"
@@ -88,7 +84,7 @@ enum LoreleiAnalyticsEvent {
     var properties: [String: Any] {
         switch self {
         case .appLaunched, .steerSent, .steerFailed, .runStopped,
-             .approvalRequested, .settingsPanelOpened, .toolbarExpanded,
+             .settingsPanelOpened, .toolbarExpanded,
              .newChatStarted, .onboardingStarted, .onboardingCompleted,
              .systemDictationStarted:
             return [:]
@@ -142,8 +138,6 @@ enum LoreleiAnalyticsEvent {
                 "success": success,
                 "duration_seconds": (durationSeconds * 10).rounded() / 10
             ]
-        case .approvalResolved(let accepted):
-            return ["accepted": accepted]
         case .updateCheckPerformed(let updateAvailable):
             return ["update_available": updateAvailable]
         case .typedMessageSent(let characters, let wasEdited):

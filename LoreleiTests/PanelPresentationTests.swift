@@ -86,7 +86,6 @@ struct PanelPresentationTests {
         #expect(LoreleiToolbarView.statusLabel(for: .listening) == "Listening…")
         #expect(LoreleiToolbarView.statusLabel(for: .transcribing) == "Transcribing…")
         #expect(LoreleiToolbarView.statusLabel(for: .working("lorelei.set_text")) == "lorelei.set_text")
-        #expect(LoreleiToolbarView.statusLabel(for: .needsApproval("Run command")) == "Needs approval")
         #expect(LoreleiToolbarView.statusLabel(for: .finished(success: false)) == "Failed")
     }
 
@@ -95,80 +94,8 @@ struct PanelPresentationTests {
         #expect(LoreleiFaceExpression.expression(for: .listening) == .listening)
         #expect(LoreleiFaceExpression.expression(for: .transcribing) == .working)
         #expect(LoreleiFaceExpression.expression(for: .working("lorelei.set_text")) == .working)
-        #expect(LoreleiFaceExpression.expression(for: .needsApproval("Run command")) == .questioning)
         #expect(LoreleiFaceExpression.expression(for: .finished(success: true)) == .happy)
         #expect(LoreleiFaceExpression.expression(for: .finished(success: false)) == .sad)
-    }
-
-    @Test func toolbarAutoExpandsOnApprovalRequest() async throws {
-        let defaults = UserDefaults(suiteName: "ToolbarAutoExpansionApprovalTests")!
-        defaults.removePersistentDomain(forName: "ToolbarAutoExpansionApprovalTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"id":44,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
-        ])
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60)
-        )
-        let controller = LoreleiToolbarController(companionManager: manager)
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        // Wait on the approval itself: the panel already opens when the turn
-        // starts, so `isExpanded` would go true long before the request lands.
-        for _ in 0..<20 {
-            if manager.pendingApprovalTitle != nil {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-        #expect(controller.isExpanded)
-    }
-
-    @Test func aVoiceSessionNeverHidesAnApproval() async throws {
-        let defaults = UserDefaults(suiteName: "VoiceSessionApprovalTests")!
-        defaults.removePersistentDomain(forName: "VoiceSessionApprovalTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"id":44,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
-        ])
-        let session = VoiceSession(
-            runner: makeFinderRunner(FakeFinderWindow(), FakeFinderInterpreter()), listener: ScriptedListener(), absences: []
-        )
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            voiceSession: session
-        )
-        let controller = LoreleiToolbarController(companionManager: manager)
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        // Wait on the approval itself: the panel already opens when the turn
-        // starts, so `isExpanded` would go true long before the request lands.
-        for _ in 0..<20 {
-            if manager.pendingApprovalTitle != nil {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(controller.isExpanded)
-
-        session.start()
-        try await Task.sleep(for: .milliseconds(100))
-        #expect(controller.isExpanded && !session.isActive)
     }
 
     @Test func toolbarPanelRefusesKeyFocusUntilAllowed() async throws {
@@ -186,21 +113,6 @@ struct PanelPresentationTests {
 
         panel.keyFocusAllowed = false
         #expect(!panel.canBecomeKey)
-    }
-
-    @Test func expandedWindowHeightStacksThePanelUnderTheIsland() async throws {
-        let islandSize = IslandGeometry.islandSize(notchWidth: 190, safeAreaTop: 32)
-        #expect(islandSize.height == 32)
-
-        let plainWindowHeight = islandSize.height
-            + IslandGeometry.expandedPanelHeight(hasPendingApproval: false)
-        let approvingWindowHeight = islandSize.height
-            + IslandGeometry.expandedPanelHeight(hasPendingApproval: true)
-
-        #expect(plainWindowHeight == 32 + IslandGeometry.expandedPanelSize.height)
-        #expect(approvingWindowHeight
-            == plainWindowHeight + IslandGeometry.approvalPanelExtraHeight)
-        #expect(IslandGeometry.expandedPanelSize.width == 460)
     }
 
     @Test func aVoiceSteerDoesNotReopenAPanelTheUserCollapsed() {
@@ -224,9 +136,6 @@ struct PanelPresentationTests {
         let afterSteer = tracker.shouldExpand(
             for: .working("Thinking…"), isAssistantTurnActive: true, turnToken: turnOne
         )
-        let approval = tracker.shouldExpand(
-            for: .needsApproval("Computer Use"), isAssistantTurnActive: true, turnToken: turnOne
-        )
         // Straight into the next turn, with no idle gap in between - a typed
         // message can start one before the previous status reaches `.idle`.
         let nextTurn = tracker.shouldExpand(
@@ -244,13 +153,11 @@ struct PanelPresentationTests {
         #expect(!steerListening)
         #expect(!steerTranscribing)
         #expect(!afterSteer)
-        // An approval blocks the run, so it still surfaces mid-turn.
-        #expect(approval)
         // A genuinely new turn opens the panel again.
         #expect(nextTurn)
     }
 
-    @Test func autoExpansionRulesCoverTurnsApprovalsAndDictation() {
+    @Test func autoExpansionRulesCoverTurnsAndDictation() {
         // A command turn opens the panel, but only once - `.working` re-emits
         // on every tool change and must not fight a mid-run collapse.
         #expect(LoreleiToolbarController.autoExpansion(
@@ -260,13 +167,6 @@ struct PanelPresentationTests {
         #expect(LoreleiToolbarController.autoExpansion(
             for: .working("Dictating…"), isAssistantTurnActive: false
         ) == .none)
-        // Approvals block the run, so they surface every time.
-        #expect(LoreleiToolbarController.autoExpansion(
-            for: .needsApproval("Computer Use"), isAssistantTurnActive: true
-        ) == .always)
-        #expect(LoreleiToolbarController.autoExpansion(
-            for: .needsApproval("Computer Use"), isAssistantTurnActive: false
-        ) == .always)
         // Nothing else does.
         #expect(LoreleiToolbarController.autoExpansion(
             for: .idle, isAssistantTurnActive: false

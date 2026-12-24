@@ -34,9 +34,9 @@ struct CodexAppServerApprovalRequest: Equatable, Sendable {
 
     let requestID: Int
     let kind: Kind
-    let title: String
-    let detail: String
-    let acceptPayload: CodexAppServerApprovalPayload
+    /// Nil when Lorelei must not accept: the turn would act outside its
+    /// sandbox, or the request needs an answer only the user has (ADR 0007).
+    let acceptPayload: CodexAppServerApprovalPayload?
     let declinePayload: CodexAppServerApprovalPayload
 }
 
@@ -184,12 +184,15 @@ enum CodexAppServerJSONValue: Equatable, Sendable {
 }
 
 enum CodexAppServerApprovalPayload: Equatable, Sendable {
-    case toolUserInput(questionID: String, answer: String)
+    /// Answers by question ID. A question left out is not answered.
+    case toolUserInput(answers: [String: String])
     case commandDecision(String)
     case fileChangeDecision(String)
-    case permissionsGranted(CodexAppServerJSONValue, scope: String)
     case permissionsDenied
-    case mcpElicitationAccept
+    /// `forSession` stops Codex from asking again about the same app. It allows
+    /// 10 requests in one tool call and then fails the call, so Computer Use
+    /// needs it for anything longer (ADR 0007).
+    case mcpElicitationAccept(forSession: Bool)
     case mcpElicitationDecline
     case mcpElicitationCancel
 }
@@ -360,15 +363,11 @@ enum CodexAppServerProtocol {
 
     static func approvalResponse(id: Int, payload: CodexAppServerApprovalPayload) -> [String: Any] {
         switch payload {
-        case .toolUserInput(let questionID, let answer):
+        case .toolUserInput(let answers):
             return [
                 "id": id,
                 "result": [
-                    "answers": [
-                        questionID: [
-                            "answers": [answer]
-                        ]
-                    ]
+                    "answers": answers.mapValues { ["answers": [$0]] }
                 ]
             ]
         case .commandDecision(let decision):
@@ -385,14 +384,6 @@ enum CodexAppServerProtocol {
                     "decision": decision
                 ]
             ]
-        case .permissionsGranted(let permissions, let scope):
-            return [
-                "id": id,
-                "result": [
-                    "permissions": permissions.jsonObject,
-                    "scope": scope
-                ]
-            ]
         case .permissionsDenied:
             return [
                 "id": id,
@@ -401,13 +392,13 @@ enum CodexAppServerProtocol {
                     "scope": "turn"
                 ]
             ]
-        case .mcpElicitationAccept:
+        case .mcpElicitationAccept(let forSession):
             return [
                 "id": id,
                 "result": [
                     "action": "accept",
                     "content": [:],
-                    "_meta": NSNull()
+                    "_meta": forSession ? ["persist": "session"] as Any : NSNull()
                 ]
             ]
         case .mcpElicitationDecline:
@@ -569,11 +560,11 @@ enum CodexAppServerProtocol {
         case "item/tool/requestUserInput":
             return .approvalRequest(try parseToolUserInput(root: root, params: params))
         case "item/commandExecution/requestApproval":
-            return .approvalRequest(try parseCommandApproval(root: root, params: params))
+            return .approvalRequest(try parseCommandApproval(root: root))
         case "item/fileChange/requestApproval":
-            return .approvalRequest(try parseFileChangeApproval(root: root, params: params))
+            return .approvalRequest(try parseFileChangeApproval(root: root))
         case "item/permissions/requestApproval":
-            return .approvalRequest(try parsePermissionsApproval(root: root, params: params))
+            return .approvalRequest(try parsePermissionsApproval(root: root))
         case "mcpServer/elicitation/request":
             return .approvalRequest(try parseMcpElicitation(root: root, params: params))
         case "item/tool/call":
@@ -591,77 +582,55 @@ enum CodexAppServerProtocol {
         params: [String: Any]
     ) throws -> CodexAppServerApprovalRequest {
         guard let requestID = root["id"] as? Int,
-              let questions = params["questions"] as? [[String: Any]],
-              let question = questions.first,
-              let questionID = question["id"] as? String else {
+              let questions = params["questions"] as? [[String: Any]] else {
             throw CodexAppServerProtocolError.missingRequiredField
         }
 
-        let options = question["options"] as? [[String: Any]] ?? []
-        let accept = optionLabel(in: options, matching: ["accept", "approve", "allow", "yes"]) ?? "Accept"
-        let decline = optionLabel(in: options, matching: ["decline", "cancel", "deny", "no"]) ?? "Decline"
+        // Only a single question with options can be an approval. Any other
+        // question asks for something only the user knows.
+        var accept: CodexAppServerApprovalPayload?
+        var decline = CodexAppServerApprovalPayload.toolUserInput(answers: [:])
+        if questions.count == 1,
+           let questionID = questions[0]["id"] as? String,
+           let options = questions[0]["options"] as? [[String: Any]] {
+            accept = optionLabel(in: options, startingWith: ["accept", "approve", "allow", "yes"])
+                .map { .toolUserInput(answers: [questionID: $0]) }
+            if let label = optionLabel(in: options, startingWith: ["decline", "cancel", "deny", "don't", "no"]) {
+                decline = .toolUserInput(answers: [questionID: label])
+            }
+        }
 
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .toolUserInput,
-            title: (question["header"] as? String) ?? "Codex approval",
-            detail: (question["question"] as? String) ?? "Codex is requesting input.",
-            acceptPayload: .toolUserInput(questionID: questionID, answer: accept),
-            declinePayload: .toolUserInput(questionID: questionID, answer: decline)
+            acceptPayload: accept,
+            declinePayload: decline
         )
     }
 
-    private static func parseCommandApproval(
-        root: [String: Any],
-        params: [String: Any]
-    ) throws -> CodexAppServerApprovalRequest {
+    private static func parseCommandApproval(root: [String: Any]) throws -> CodexAppServerApprovalRequest {
         guard let requestID = root["id"] as? Int else {
             throw CodexAppServerProtocolError.missingRequiredField
         }
-
-        let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let command = (params["command"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = [reason, command]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: "\n")
 
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .commandExecution,
-            title: "Codex command approval",
-            detail: detail.isEmpty ? "Codex wants to run a command." : detail,
-            acceptPayload: .commandDecision("accept"),
-            declinePayload: .commandDecision("cancel")
+            acceptPayload: nil,
+            declinePayload: .commandDecision("decline")
         )
     }
 
-    private static func parseFileChangeApproval(
-        root: [String: Any],
-        params: [String: Any]
-    ) throws -> CodexAppServerApprovalRequest {
+    private static func parseFileChangeApproval(root: [String: Any]) throws -> CodexAppServerApprovalRequest {
         guard let requestID = root["id"] as? Int else {
             throw CodexAppServerProtocolError.missingRequiredField
         }
 
-        let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let grantRoot = (params["grantRoot"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let detail = [reason, grantRoot]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: "\n")
-
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .fileChange,
-            title: "Codex file-change approval",
-            detail: detail.isEmpty ? "Codex wants to change files." : detail,
-            acceptPayload: .fileChangeDecision("accept"),
-            declinePayload: .fileChangeDecision("cancel")
+            acceptPayload: nil,
+            declinePayload: .fileChangeDecision("decline")
         )
     }
 
@@ -679,31 +648,15 @@ enum CodexAppServerProtocol {
         return .threadWaitingOnApproval(activeFlags.contains("waitingOnApproval"))
     }
 
-    private static func parsePermissionsApproval(
-        root: [String: Any],
-        params: [String: Any]
-    ) throws -> CodexAppServerApprovalRequest {
-        guard let requestID = root["id"] as? Int,
-              let requestedPermissions = CodexAppServerJSONValue(params["permissions"] ?? [:]) else {
+    private static func parsePermissionsApproval(root: [String: Any]) throws -> CodexAppServerApprovalRequest {
+        guard let requestID = root["id"] as? Int else {
             throw CodexAppServerProtocolError.missingRequiredField
         }
-
-        let grantedPermissions = grantedPermissions(from: requestedPermissions)
-        let reason = (params["reason"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let permissionsSummary = permissionsSummary(from: grantedPermissions)
-        let detail = [reason, permissionsSummary]
-            .compactMap { value in
-                guard let value, !value.isEmpty else { return nil }
-                return value
-            }
-            .joined(separator: "\n")
 
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .permissions,
-            title: "Codex permissions approval",
-            detail: detail.isEmpty ? "Codex wants additional permissions." : detail,
-            acceptPayload: .permissionsGranted(grantedPermissions, scope: "turn"),
+            acceptPayload: nil,
             declinePayload: .permissionsDenied
         )
     }
@@ -716,22 +669,15 @@ enum CodexAppServerProtocol {
             throw CodexAppServerProtocolError.missingRequiredField
         }
 
-        let serverName = (params["serverName"] as? String)?
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let message = ((params["message"] as? String) ?? "Codex is requesting MCP approval.")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        let title = "MCP server approval"
-        let serverDetail = serverName.map { "Server: \($0)" }
-        let detail = [message.isEmpty ? nil : message, serverDetail]
-            .compactMap { $0 }
-            .joined(separator: "\n")
-
+        let offeredScopes = (params["_meta"] as? [String: Any])?["persist"] as? [String] ?? []
+        // Accepting a page or a form with required fields would claim that the
+        // user opened or filled it.
+        let requiredFields = (params["requestedSchema"] as? [String: Any])?["required"] as? [Any] ?? []
+        let needsTheUser = params["mode"] as? String == "url" || !requiredFields.isEmpty
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .mcpElicitation,
-            title: title,
-            detail: detail.isEmpty ? "Codex is requesting MCP approval." : detail,
-            acceptPayload: .mcpElicitationAccept,
+            acceptPayload: needsTheUser ? nil : .mcpElicitationAccept(forSession: offeredScopes.contains("session")),
             declinePayload: .mcpElicitationDecline
         )
     }
@@ -826,42 +772,15 @@ enum CodexAppServerProtocol {
         return trimmed?.isEmpty == false ? trimmed : nil
     }
 
-    private static func grantedPermissions(from requestedPermissions: CodexAppServerJSONValue) -> CodexAppServerJSONValue {
-        guard case .object(let object) = requestedPermissions else {
-            return .object([:])
+    /// Compares the whole first word, so 'allow' does not match "Don't allow".
+    private static func optionLabel(in options: [[String: Any]], startingWith words: Set<String>) -> String? {
+        options.compactMap { $0["label"] as? String }.first { label in
+            let firstWord = label.lowercased()
+                .replacingOccurrences(of: "\u{2019}", with: "'")
+                .split { !$0.isLetter && $0 != "'" }
+                .first
+            return firstWord.map { words.contains(String($0)) } ?? false
         }
-
-        var granted: [String: CodexAppServerJSONValue] = [:]
-        for key in ["network", "fileSystem"] {
-            guard let value = object[key], value != .null else {
-                continue
-            }
-            granted[key] = value
-        }
-        return .object(granted)
-    }
-
-    private static func permissionsSummary(from grantedPermissions: CodexAppServerJSONValue) -> String? {
-        guard case .object(let object) = grantedPermissions else {
-            return nil
-        }
-
-        let names = ["network", "fileSystem"].filter { object[$0] != nil }
-        guard !names.isEmpty else {
-            return nil
-        }
-        return "Permissions: " + names.joined(separator: ", ")
-    }
-
-    private static func optionLabel(in options: [[String: Any]], matching candidates: [String]) -> String? {
-        for candidate in candidates {
-            if let label = options.compactMap({ $0["label"] as? String }).first(where: {
-                $0.localizedCaseInsensitiveContains(candidate)
-            }) {
-                return label
-            }
-        }
-        return nil
     }
 
     private static func textUserInput(prompt: String) -> [[String: Any]] {
@@ -893,10 +812,10 @@ enum CodexAppServerProtocol {
     nonisolated private static func granularApprovalPolicy() -> [String: Any] {
         [
             "granular": [
-                "sandbox_approval": true,
-                "rules": true,
-                "skill_approval": true,
-                "request_permissions": true,
+                "sandbox_approval": false,
+                "rules": false,
+                "skill_approval": false,
+                "request_permissions": false,
                 "mcp_elicitations": true
             ]
         ]

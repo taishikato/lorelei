@@ -124,7 +124,6 @@ final class CompanionManager: ObservableObject {
     @Published private(set) var hasMicrophonePermission = false
     @Published private(set) var hasScreenContentPermission = false
     @Published private(set) var latestResultSummary: String?
-    @Published private(set) var pendingApprovalTitle: String?
     @Published private(set) var debugLog = CompanionDebugLog()
     @Published private(set) var runStatus: LoreleiRunStatus = .idle
     @Published private(set) var streamText: String = ""
@@ -179,7 +178,6 @@ final class CompanionManager: ObservableObject {
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
     private var codexAppServerExecutor: CodexAppServerExecutor?
-    private var pendingCodexAppServerApproval: CheckedContinuation<CodexAppServerApprovalDecision, Never>?
     private var liveCodexAppServerTransport: CodexAppServerTransporting?
     private var activeTurn: (threadID: String, turnID: String)?
     /// The turn the user stopped, until it ends. Kept apart from
@@ -249,7 +247,7 @@ final class CompanionManager: ObservableObject {
     /// `.working("Dictating…")` for its own progress UI, so anything that must
     /// not react to dictation gates on this rather than the raw run status.
     var isAssistantTurnActive: Bool {
-        currentResponseTask != nil || pendingCodexAppServerApproval != nil
+        currentResponseTask != nil
     }
 
     /// Stop is only meaningful for an in-flight command turn.
@@ -402,15 +400,6 @@ final class CompanionManager: ObservableObject {
         recordDebugEvent("Result: \(Self.conciseDebugLine(summary))")
     }
 
-    func acceptPendingApproval() {
-        _ = resolvePendingCodexAppServerApproval(.accept)
-    }
-
-    func cancelPendingApproval() {
-        guard resolvePendingCodexAppServerApproval(.cancel) else { return }
-        updateLatestResultSummary("Cancelled.")
-    }
-
     var debugLogText: String {
         debugLog.text
     }
@@ -426,7 +415,6 @@ final class CompanionManager: ObservableObject {
 #if DEBUG
         finderCheckWatch?.cancel()
 #endif
-        _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
         stoppingTurn?.escalation?.cancel()
         stoppingTurn = nil
@@ -773,13 +761,12 @@ final class CompanionManager: ObservableObject {
     }
 
     var canStartSystemDictation: Bool {
-        // Keep command-turn UI (.working / .needsApproval) intact.
+        // Keep command-turn UI (.working) intact.
         currentResponseTask == nil
             && finderRun == nil
             // One of them would take the other's words.
             && ![.starting, .listening].contains(voiceSession?.microphone)
             && voiceSession?.hasKeyboard() != true
-            && pendingCodexAppServerApproval == nil
     }
 
     // MARK: - Local Command Routing Pipeline
@@ -1142,20 +1129,15 @@ final class CompanionManager: ObservableObject {
         dropFinderRun()
         voiceSession?.stopWork()
 
-        guard currentResponseTask != nil
-            || pendingCodexAppServerApproval != nil
-        else {
-            return
-        }
+        guard currentResponseTask != nil else { return }
 
         LoreleiAnalytics.capture(.runStopped)
 
-        // codex may already have written a tool call or an approval request
+        // codex may already have written a tool call or a request
         // that it sends before it handles the interrupt. From this moment
         // the turn's binding answers not-current, so those are refused; the
         // run itself still ends, and shows as stopped, on turn/completed.
         responseTaskTracker.markCurrentStopped()
-        cancelPendingCodexAppServerApprovalForStop()
 
         // Already stopping: Stop again, or Stop of a turn spoken meanwhile
         // that waits for the stopped one. Ask codex again; never restart it
@@ -1392,7 +1374,6 @@ final class CompanionManager: ObservableObject {
         currentResponseTask?.cancel()
         activeTurn = nil
         outstandingSteerTranscripts.removeAll()
-        cancelPendingCodexAppServerApprovalForStop()
         if let taskID = responseTaskTracker.currentTaskID {
             finishRun(
                 with: Self.stoppedResult,
@@ -1484,11 +1465,7 @@ final class CompanionManager: ObservableObject {
                     // steered line visually sinks to the bottom of the log.
                     conversation.closeAssistantEntry()
                     recordDebugEvent("Steered: \(Self.conciseDebugLine(transcript))")
-                    if pendingCodexAppServerApproval != nil {
-                        runStatus = .needsApproval(pendingApprovalTitle ?? "Approval")
-                    } else {
-                        runStatus = .working(currentActivity ?? "Thinking…")
-                    }
+                    runStatus = .working(currentActivity ?? "Thinking…")
                 } catch {
                     outstandingSteerTranscripts.removeValue(forKey: requestID)
                     guard isCurrentSelection(selectionToken) else { return }
@@ -1518,7 +1495,6 @@ final class CompanionManager: ObservableObject {
             currentResponseTask?.cancel()
         }
         dropFinderRun()
-        _ = resolvePendingCodexAppServerApproval(.cancel)
         lastTranscript = transcript
         if appendUserEntry {
             conversation.append(role: .user, text: transcript)
@@ -1677,63 +1653,6 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    private func requestCodexAppServerApproval(
-        _ request: CodexAppServerApprovalRequest
-    ) async -> CodexAppServerApprovalDecision {
-        guard let selectionToken = activeTurnSelectionToken,
-              selectionToken == currentSelectionToken,
-              let taskID = responseTaskTracker.currentTaskID,
-              !responseTaskTracker.isStopped(taskID)
-        else {
-            return .cancel
-        }
-
-        return await withCheckedContinuation { continuation in
-            guard activeTurnSelectionToken == selectionToken,
-                  currentSelectionToken == selectionToken
-            else {
-                continuation.resume(returning: .cancel)
-                return
-            }
-            _ = resolvePendingCodexAppServerApproval(.cancel)
-            pendingCodexAppServerApproval = continuation
-            pendingApprovalTitle = request.title
-            runStatusIdleReturnTask?.cancel()
-            runStatusIdleReturnTask = nil
-            runStatus = .needsApproval(request.title)
-            LoreleiAnalytics.capture(.approvalRequested)
-            recordDebugEvent("Waiting for App Server approval: \(request.title)")
-            updateLatestResultSummary(request.detail)
-            audioFeedback.play(.approvalRequested, spokenSummary: nil)
-        }
-    }
-
-    private func resolvePendingCodexAppServerApproval(_ decision: CodexAppServerApprovalDecision) -> Bool {
-        guard let continuation = pendingCodexAppServerApproval else { return false }
-        pendingCodexAppServerApproval = nil
-        pendingApprovalTitle = nil
-        if let activeTurnSelectionToken, isCurrentSelection(activeTurnSelectionToken) {
-            runStatus = .working(currentActivity ?? "Thinking…")
-        }
-        switch decision {
-        case .accept:
-            recordDebugEvent("App Server approval accepted")
-        case .cancel:
-            recordDebugEvent("App Server approval cancelled")
-        }
-        LoreleiAnalytics.capture(.approvalResolved(accepted: decision == .accept))
-        continuation.resume(returning: decision)
-        return true
-    }
-
-    private func cancelPendingCodexAppServerApprovalForStop() {
-        guard let continuation = pendingCodexAppServerApproval else { return }
-        pendingCodexAppServerApproval = nil
-        pendingApprovalTitle = nil
-        recordDebugEvent("App Server approval cancelled")
-        continuation.resume(returning: .cancel)
-    }
-
     private func terminateLiveCodexAppServerTransportWhenReady() async {
         for _ in 0..<20 {
             if let transport = liveCodexAppServerTransport {
@@ -1855,10 +1774,10 @@ final class CompanionManager: ObservableObject {
         let isChatGPTRunning = self.isChatGPTRunning
         // Known limit: codex runs the computer-use MCP server itself and
         // calls it directly, so those calls never pass through the turn
-        // binding that gates Lorelei's own dynamic tools and approvals. A
+        // binding that gates Lorelei's own dynamic tools and answers. A
         // stopped or abandoned turn can keep using it until codex handles
-        // the interrupt (or Lorelei restarts codex). Only the approvals
-        // codex asks Lorelei for are gated.
+        // the interrupt (or Lorelei restarts codex). Only the requests
+        // codex sends to Lorelei are gated.
         let configOverridesResolver: @Sendable () -> [String: Any] = {
             guard let computerUseInstallation = Self.resolveComputerUseInstallation(
                 override: installationOverride,
@@ -1913,10 +1832,6 @@ final class CompanionManager: ObservableObject {
                 self?.recordDebugEvent("App Server: \(event.logLine)")
             }
         }
-        let approvalHandler: (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision = { [weak self] request in
-            guard let self else { return .cancel }
-            return await self.requestCodexAppServerApproval(request)
-        }
         let executor: CodexAppServerExecutor
         if let codexAppServerTransportFactory {
             executor = CodexAppServerExecutor(
@@ -1927,7 +1842,7 @@ final class CompanionManager: ObservableObject {
                 traceHandler: traceHandler,
                 onTransportReady: transportReadyHandler,
                 onSessionLifecycleEvent: lifecycleHandler,
-                approvalHandler: approvalHandler
+                acceptsToolPrompts: true
             )
         } else {
             executor = CodexAppServerExecutor(
@@ -1937,7 +1852,7 @@ final class CompanionManager: ObservableObject {
                 traceHandler: traceHandler,
                 onTransportReady: transportReadyHandler,
                 onSessionLifecycleEvent: lifecycleHandler,
-                approvalHandler: approvalHandler
+                acceptsToolPrompts: true
             )
         }
         codexAppServerExecutor = executor
@@ -2026,7 +1941,7 @@ final class CompanionManager: ObservableObject {
 
     private func beginSystemDictationListening() {
         // Defense in depth: never steal an in-flight command turn's status.
-        guard currentResponseTask == nil, pendingCodexAppServerApproval == nil else { return }
+        guard currentResponseTask == nil else { return }
         ownsSystemDictationRunStatus = true
         isFinderTurn = false
         setRunStatusListening()
@@ -2275,8 +2190,8 @@ final class CompanionManager: ObservableObject {
         responseTaskTracker.currentTaskID == taskID && selectionToken == currentSelectionToken
     }
 
-    /// Whether the turn may still act: drive the desktop, ask the user for
-    /// an approval, or show progress. A stopped turn is still current (its
+    /// Whether the turn may still act: drive the desktop or show
+    /// progress. A stopped turn is still current (its
     /// run ends and reports) but may no longer act.
     private func mayTurnAct(taskID: UUID, selectionToken: UUID) -> Bool {
         isCurrentTurn(taskID: taskID, selectionToken: selectionToken)
@@ -2334,13 +2249,11 @@ final class CompanionManager: ObservableObject {
         currentResponseTask = nil
         activeTurn = nil
         liveCodexAppServerTransport = nil
-        cancelPendingCodexAppServerApprovalForStop()
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
         outstandingSteerTranscripts.removeAll()
         currentActivity = nil
-        pendingApprovalTitle = nil
         return abandonedWork
     }
 

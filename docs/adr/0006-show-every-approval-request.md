@@ -1,6 +1,7 @@
 # Show every approval request to the user
 
 Accepted 2026-12-16.
+Superseded on 2026-12-24 by [ADR 0007](0007-never-ask-for-approval.md).
 It replaces the automatic acceptance of repeated requests that was added on 2026-07-18.
 
 Lorelei shows each approval request of the current command turn, and never reuses an answer for a later request.

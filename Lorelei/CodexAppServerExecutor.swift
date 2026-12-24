@@ -7,11 +7,6 @@
 
 import Foundation
 
-enum CodexAppServerApprovalDecision: Equatable, Sendable {
-    case accept
-    case cancel
-}
-
 /// Runs one dynamic tool call. `isTurnCurrent` answers whether the turn
 /// that made the call still owns the desktop; the handler asks it again
 /// right before every desktop change, since the call can outlive its turn.
@@ -64,13 +59,13 @@ enum CodexAppServerTurnOutcome: Equatable, Sendable {
 
 /// Ties one turn's server callbacks to the caller that started it.
 ///
-/// The executor's approval and dynamic-tool handlers are shared by every
-/// turn, so on their own they cannot tell a late request from an abandoned
-/// turn apart from one for the turn the user is looking at. Before the
-/// executor emits progress, surfaces an approval request, or runs a dynamic
-/// tool, it asks `isCurrent` on the main actor. Once that answers false (or
-/// the turn's task is cancelled), progress is dropped, approval requests are
-/// declined without reaching the user, and dynamic tools fail without running.
+/// The executor's dynamic-tool handler is shared by every turn, so on its own
+/// it cannot tell a late request from an abandoned turn apart from one for
+/// the turn the user is looking at. Before the executor emits progress,
+/// accepts an approval request, or runs a dynamic tool, it asks `isCurrent`
+/// on the main actor. Once that answers false (or the turn's task is
+/// cancelled), progress is dropped, approval requests are declined, and
+/// dynamic tools fail without running.
 nonisolated struct CodexAppServerTurnBinding {
     let isCurrent: @MainActor () -> Bool
     let onProgress: @MainActor (CodexAppServerTurnProgress) -> Void
@@ -741,7 +736,7 @@ final class CodexAppServerExecutor {
     /// Called once a conversation read's timeout fired and finished acting,
     /// whether it cut the read's connection or found the read already over.
     private let onConversationReadTimeoutActed: @Sendable () async -> Void
-    private let approvalHandler: (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
+    private let acceptsToolPrompts: Bool
 
     init(
         turnTimeoutSeconds: TimeInterval = 300,
@@ -767,7 +762,7 @@ final class CodexAppServerExecutor {
         onTransportReady: @escaping @Sendable (CodexAppServerTransporting) -> Void = { _ in },
         onSessionLifecycleEvent: @escaping CodexAppServerSessionLifecycleHandler = { _ in },
         onConversationReadTimeoutActed: @escaping @Sendable () async -> Void = {},
-        approvalHandler: @escaping (CodexAppServerApprovalRequest) async -> CodexAppServerApprovalDecision
+        acceptsToolPrompts: Bool
     ) {
         self.turnTimeoutSeconds = turnTimeoutSeconds
         self.conversationReadTimeoutSeconds = conversationReadTimeoutSeconds
@@ -785,7 +780,7 @@ final class CodexAppServerExecutor {
         self.progressHandler = progressHandler
         self.onTransportReady = onTransportReady
         self.onConversationReadTimeoutActed = onConversationReadTimeoutActed
-        self.approvalHandler = approvalHandler
+        self.acceptsToolPrompts = acceptsToolPrompts
     }
 
 #if DEBUG
@@ -1172,17 +1167,16 @@ final class CodexAppServerExecutor {
                         pendingToolFailure = nil
                     }
                 case .approvalRequest(let request):
-                    // A request that arrives after the turn was abandoned
-                    // (session switch, new turn, stop) is declined here and
-                    // never reaches the user.
-                    let decision: CodexAppServerApprovalDecision
-                    if isAbandoned(binding) {
-                        recordTrace(.inbound("approvalDeclinedForAbandonedTurn#\(request.requestID)"), to: traceBuffer)
-                        decision = .cancel
+                    // Lorelei never asks the user (ADR 0007). A request that
+                    // arrives after the turn was abandoned (session switch,
+                    // new turn, stop) is declined.
+                    let payload: CodexAppServerApprovalPayload
+                    if acceptsToolPrompts, !isAbandoned(binding), let acceptPayload = request.acceptPayload {
+                        payload = acceptPayload
                     } else {
-                        decision = await approvalHandler(request)
+                        recordTrace(.inbound("approvalDeclined#\(request.requestID)"), to: traceBuffer)
+                        payload = request.declinePayload
                     }
-                    let payload = decision == .accept ? request.acceptPayload : request.declinePayload
                     try await send(
                         CodexAppServerProtocol.approvalResponse(id: request.requestID, payload: payload),
                         to: connection.transport,

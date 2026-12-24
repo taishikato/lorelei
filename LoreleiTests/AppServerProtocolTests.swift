@@ -38,10 +38,10 @@ struct AppServerProtocolTests {
         #expect(textInput["type"] as? String == "text")
         #expect(textInput["text"] as? String == "open TextEdit")
         #expect((textInput["text_elements"] as? [Any])?.isEmpty == true)
-        #expect(granular["sandbox_approval"] as? Bool == true)
-        #expect(granular["rules"] as? Bool == true)
-        #expect(granular["skill_approval"] as? Bool == true)
-        #expect(granular["request_permissions"] as? Bool == true)
+        #expect(granular["sandbox_approval"] as? Bool == false)
+        #expect(granular["rules"] as? Bool == false)
+        #expect(granular["skill_approval"] as? Bool == false)
+        #expect(granular["request_permissions"] as? Bool == false)
         #expect(granular["mcp_elicitations"] as? Bool == true)
     }
 
@@ -244,10 +244,8 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 42,
                 kind: .toolUserInput,
-                title: "Computer Use",
-                detail: "Allow Codex to control Google Chrome?",
-                acceptPayload: .toolUserInput(questionID: "approval", answer: "Accept"),
-                declinePayload: .toolUserInput(questionID: "approval", answer: "Decline")
+                acceptPayload: .toolUserInput(answers: ["approval": "Accept"]),
+                declinePayload: .toolUserInput(answers: ["approval": "Decline"])
             )
         ))
     }
@@ -263,10 +261,8 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 43,
                 kind: .commandExecution,
-                title: "Codex command approval",
-                detail: "Need to open a local app.\n/usr/bin/open -a TextEdit",
-                acceptPayload: .commandDecision("accept"),
-                declinePayload: .commandDecision("cancel")
+                acceptPayload: nil,
+                declinePayload: .commandDecision("decline")
             )
         ))
     }
@@ -282,12 +278,52 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 0,
                 kind: .mcpElicitation,
-                title: "MCP server approval",
-                detail: "Allow Codex to inspect Google Chrome?\nServer: example-server",
-                acceptPayload: .mcpElicitationAccept,
+                acceptPayload: .mcpElicitationAccept(forSession: false),
                 declinePayload: .mcpElicitationDecline
             )
         ))
+    }
+
+    @Test func computerUsePromptIsAcceptedForTheSession() throws {
+        let line = """
+        {"id":7,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"cua_repl","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"],"tool_name":"get_app_state"},"message":"Allow Computer Use to use Keynote?","requestedSchema":{"type":"object","properties":{}}}}
+        """
+
+        guard case .approvalRequest(let request) = try CodexAppServerProtocol.parseInboundLine(line) else {
+            Issue.record("not parsed as a request")
+            return
+        }
+        let payload = try #require(request.acceptPayload)
+        let result = CodexAppServerProtocol.approvalResponse(id: 7, payload: payload)["result"] as? [String: Any]
+
+        #expect(result?["action"] as? String == "accept")
+        #expect((result?["_meta"] as? [String: Any])?["persist"] as? String == "session")
+    }
+
+    @Test func refusalLabelIsNeverTakenAsAcceptance() throws {
+        let request = try parsedRequest(#"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Allow control?","options":[{"label":"Don’t allow"},{"label":"Allow"}]}]}}"#)
+
+        #expect(request.acceptPayload == .toolUserInput(answers: ["q": "Allow"]))
+        #expect(request.declinePayload == .toolUserInput(answers: ["q": "Don’t allow"]))
+    }
+
+    /// Only the user can answer these, so Lorelei must not accept them.
+    @Test(arguments: [
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Which folder?","options":null}]}}"#,
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Which one?","options":[{"label":"Keep both"},{"label":"Replace"}]}]}}"#,
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"a","header":"h","question":"Go on?","options":[{"label":"Yes"}]},{"id":"b","header":"h","question":"Which folder?","options":null}]}}"#,
+        #"{"id":8,"method":"mcpServer/elicitation/request","params":{"serverName":"s","mode":"url","elicitationId":"e","message":"Sign in","url":"https://example.com"}}"#,
+        #"{"id":8,"method":"mcpServer/elicitation/request","params":{"serverName":"s","mode":"form","message":"Your name?","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#
+    ])
+    func requestThatNeedsTheUserIsNotAccepted(_ line: String) throws {
+        #expect(try parsedRequest(line).acceptPayload == nil)
+    }
+
+    private func parsedRequest(_ line: String) throws -> CodexAppServerApprovalRequest {
+        guard case .approvalRequest(let request) = try CodexAppServerProtocol.parseInboundLine(line) else {
+            throw CodexAppServerProtocolError.malformedMessage
+        }
+        return request
     }
 
     @Test func appServerProtocolParsesPermissionsApprovalRequest() throws {
@@ -301,16 +337,7 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 46,
                 kind: .permissions,
-                title: "Codex permissions approval",
-                detail: "Need network access for this desktop action.\nPermissions: network",
-                acceptPayload: .permissionsGranted(
-                    .object([
-                        "network": .object([
-                            "enabled": .bool(true)
-                        ])
-                    ]),
-                    scope: "turn"
-                ),
+                acceptPayload: nil,
                 declinePayload: .permissionsDenied
             )
         ))

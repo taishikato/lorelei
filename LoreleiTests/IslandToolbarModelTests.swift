@@ -15,49 +15,13 @@ struct IslandToolbarModelTests {
         #expect(IslandActivity.activity(for: .listening) == .listening)
         #expect(IslandActivity.activity(for: .transcribing) == .transcribing)
         #expect(IslandActivity.activity(for: .working("lorelei.set_text")) == .working)
-        #expect(IslandActivity.activity(for: .needsApproval("Run command")) == .needsApproval)
         #expect(IslandActivity.activity(for: .finished(success: true)) == .finished(success: true))
         #expect(IslandActivity.activity(for: .finished(success: false)) == .finished(success: false))
     }
 
-    @Test func pendingApprovalActivityTakesPrecedenceExceptWhileListening() {
-        #expect(IslandActivity.activity(
-            for: .listening,
-            pendingApprovalTitle: "Computer Use"
-        ) == .listening)
-        #expect(IslandActivity.activity(
-            for: .transcribing,
-            pendingApprovalTitle: "Computer Use"
-        ) == .needsApproval)
-        #expect(IslandActivity.activity(
-            for: .working("lorelei.set_text"),
-            pendingApprovalTitle: "Computer Use"
-        ) == .needsApproval)
-        #expect(IslandActivity.activity(
-            for: .idle,
-            pendingApprovalTitle: "Computer Use"
-        ) == .needsApproval)
-
-        let statuses: [LoreleiRunStatus] = [
-            .idle,
-            .listening,
-            .transcribing,
-            .working("lorelei.set_text"),
-            .needsApproval("Run command"),
-            .finished(success: true),
-            .finished(success: false)
-        ]
-        for status in statuses {
-            #expect(
-                IslandActivity.activity(for: status, pendingApprovalTitle: nil)
-                    == IslandActivity.activity(for: status)
-            )
-        }
-    }
-
     @Test func onlyIdleShowsNothing() {
         #expect(!IslandActivity.idle.isShown)
-        for activity in [IslandActivity.listening, .transcribing, .working, .needsApproval, .finished(success: true), .finished(success: false)] {
+        for activity in [IslandActivity.listening, .transcribing, .working, .finished(success: true), .finished(success: false)] {
             #expect(activity.isShown)
         }
     }
@@ -127,7 +91,7 @@ struct IslandToolbarModelTests {
         state.isVoiceSessionShown = true
         #expect(!state.showsIsland(during: .working))
         state.isExpanded = true
-        #expect(state.showsIsland(during: .needsApproval))
+        #expect(state.showsIsland(during: .working))
     }
 
     @Test func windowSizeFitsShadowAndTray() {
@@ -135,16 +99,5 @@ struct IslandToolbarModelTests {
         let window = IslandGeometry.windowSize(islandSize: island)
         #expect(window.width == island.width + IslandGeometry.shadowMargin * 2)
         #expect(window.height == island.height + IslandGeometry.trayHeight)
-    }
-
-    @Test func approvalGivesThePanelExtraHeight() {
-        let plain = IslandGeometry.expandedPanelHeight(hasPendingApproval: false)
-        let approving = IslandGeometry.expandedPanelHeight(hasPendingApproval: true)
-
-        #expect(plain == IslandGeometry.expandedPanelSize.height)
-        #expect(approving == plain + IslandGeometry.approvalPanelExtraHeight)
-        // The approval block plus the Stop button need real room, or the
-        // conversation is squeezed out exactly when it matters most.
-        #expect(IslandGeometry.approvalPanelExtraHeight >= 120)
     }
 }

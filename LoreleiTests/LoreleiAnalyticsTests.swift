@@ -38,8 +38,6 @@ struct LoreleiAnalyticsTests {
         #expect(LoreleiAnalyticsEvent.steerSent.name == "steer_sent")
         #expect(LoreleiAnalyticsEvent.steerFailed.name == "steer_failed")
         #expect(LoreleiAnalyticsEvent.runStopped.name == "run_stopped")
-        #expect(LoreleiAnalyticsEvent.approvalRequested.name == "approval_requested")
-        #expect(LoreleiAnalyticsEvent.approvalResolved(accepted: true).name == "approval_resolved")
         #expect(LoreleiAnalyticsEvent.settingsPanelOpened.name == "settings_panel_opened")
         #expect(LoreleiAnalyticsEvent.toolbarExpanded.name == "toolbar_expanded")
         #expect(LoreleiAnalyticsEvent.newChatStarted.name == "new_chat_started")

@@ -48,16 +48,6 @@ struct BuddyAudioFeedbackTests {
         #expect(speech.stopCount == 1)
         #expect(speech.spoken.isEmpty)
     }
-
-    @Test func approvalRequestedIgnoresToggleAndSpeaksNeedsApproval() {
-        let speech = FakeSpeechOutput()
-        let feedback = BuddyAudioFeedback(speechOutput: speech, readBackFullResponses: { true })
-
-        feedback.play(.approvalRequested, spokenSummary: "Detailed approval request.")
-
-        #expect(speech.spoken == ["Needs approval"])
-        #expect(speech.stopCount == 0)
-    }
 }
 
 @MainActor

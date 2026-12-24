@@ -19,8 +19,7 @@ struct CompanionManagerStopTests {
     }
 
     /// codex can write a tool call or an approval request before it handles
-    /// the interrupt that Stop sends. Neither may reach the desktop or the
-    /// user, and the run still ends as stopped.
+    /// the interrupt that Stop sends. Lorelei refuses both, and the run still ends as stopped.
     @Test func stoppedTurnRefusesLateToolCallAndApproval() async throws {
         let suiteName = "CompanionManagerStopLateRequests"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -43,10 +42,6 @@ struct CompanionManagerStopTests {
             stopEscalationWait: Self.neverEscalateStop,
             desktopActionExecutor: desktop
         )
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
         manager.handleFinalTranscriptForTesting("open TextEdit and press the button")
         for _ in 0..<200 where manager.streamText != "Working" {
             try await Task.sleep(for: .milliseconds(10))
@@ -55,7 +50,7 @@ struct CompanionManagerStopTests {
 
         manager.stopCurrentRun()
         await transport.enqueue(#"{"id":62,"method":"item/tool/call","params":{"threadId":"thread-1","turnId":"turn-1","callId":"call-1","namespace":"lorelei","tool":"desktop_action","arguments":{"elementId":"e1","action":"press"}}}"#)
-        await transport.enqueue(#"{"id":61,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"rm -rf build","reason":"cleanup"}}"#)
+        await transport.enqueue(#"{"id":61,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"Allow Codex to use Google Chrome?","requestedSchema":{"type":"object","properties":{}}}}"#)
         for _ in 0..<200 where await sentJSON(transport).contains(where: { $0["id"] as? Int == 61 }) == false {
             try await Task.sleep(for: .milliseconds(10))
         }
@@ -65,11 +60,6 @@ struct CompanionManagerStopTests {
         }
 
         #expect(desktop.performCalls.isEmpty)
-        #expect(!recorder.statuses.contains { status in
-            if case .needsApproval = status { return true }
-            return false
-        })
-        #expect(manager.pendingApprovalTitle == nil)
         #expect(!manager.canStopCurrentRun)
         #expect(manager.runStatus == .finished(success: false))
         #expect(manager.latestResultSummary == "Stopped.")
@@ -80,7 +70,7 @@ struct CompanionManagerStopTests {
         let toolResult = try #require(toolResponse["result"] as? [String: Any])
         #expect(toolResult["success"] as? Bool == false)
         let approvalResponse = try #require(sent.first { $0["id"] as? Int == 61 })
-        #expect((approvalResponse["result"] as? [String: Any])?["decision"] as? String == "cancel")
+        #expect((approvalResponse["result"] as? [String: Any])?["action"] as? String == "decline")
     }
 
     /// Pressing Stop again while the stopped turn winds down asks codex to
@@ -148,7 +138,7 @@ struct CompanionManagerStopTests {
     /// Speech after Stop does not cancel the stopped turn (that would cut
     /// the connection at its next line). The new turn shows 'Stopping…'
     /// until the stopped turn ends, then runs on the same codex, and the
-    /// stopped flag no longer holds for it: it may ask for approval.
+    /// stopped flag no longer holds for it: its tool prompts are accepted.
     @Test func speechAfterStopWaitsForTheStoppedTurnOnTheSameConnection() async throws {
         let suiteName = "CompanionManagerStopSpeechAfterStop"
         let defaults = try #require(UserDefaults(suiteName: suiteName))
@@ -194,12 +184,12 @@ struct CompanionManagerStopTests {
         #expect(!(await transport.didTerminate))
 
         await transport.enqueue(#"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-2","items":[],"status":"inProgress"}}}"#)
-        await transport.enqueue(#"{"id":81,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-2","itemId":"item-2","command":"open -a Safari","reason":"switch"}}"#)
-        for _ in 0..<200 where manager.pendingApprovalTitle == nil {
+        await transport.enqueue(#"{"id":81,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-2","serverName":"example-server","mode":"form","_meta":null,"message":"Allow Codex to use Google Chrome?","requestedSchema":{"type":"object","properties":{}}}}"#)
+        for _ in 0..<200 where await sentJSON(transport).contains(where: { $0["id"] as? Int == 81 }) == false {
             try await Task.sleep(for: .milliseconds(10))
         }
-        #expect(manager.pendingApprovalTitle != nil)
-        manager.acceptPendingApproval()
+        let promptResponse = try #require(await sentJSON(transport).first { $0["id"] as? Int == 81 })
+        #expect((promptResponse["result"] as? [String: Any])?["action"] as? String == "accept")
         await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Opened Safari."}}"#)
         await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
         for _ in 0..<200 where manager.runStatus != .finished(success: true) {

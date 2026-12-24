@@ -42,7 +42,6 @@ final class LoreleiToolbarController {
     private let companionManager: CompanionManager
     private let expansionState = LoreleiToolbarExpansionState()
     private var runStatusCancellable: AnyCancellable?
-    private var approvalCancellable: AnyCancellable?
     private var voiceSessionCancellable: AnyCancellable?
     /// The app that was frontmost when the panel took focus. Desktop actions
     /// resolve their target from the frontmost app, so typing must not leave
@@ -80,17 +79,6 @@ final class LoreleiToolbarController {
                 }
             }
 
-        // The panel is taller while an approval is pending, so the window has
-        // to follow the approval in BOTH directions - the run status sink only
-        // repositions while collapsed.
-        approvalCancellable = companionManager.$pendingApprovalTitle
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in
-                guard let self, self.expansionState.isExpanded, let panel = self.panel else { return }
-                self.positionPanel(panel)
-            }
-
         if let session = companionManager.voiceSession {
             voiceSessionCancellable = session.$microphone.combineLatest(session.$message)
                 .map { microphone, message in microphone != .off || message != nil }
@@ -99,10 +87,7 @@ final class LoreleiToolbarController {
                 .sink { [weak self, weak session] isShown in
                     guard let self, let session else { return }
                     expansionState.isVoiceSessionShown = isShown
-                    if isShown, companionManager.pendingApprovalTitle != nil {
-                        session.end()
-                        setExpanded(true)
-                    } else if isShown {
+                    if isShown {
                         setExpanded(false)
                     }
                     updateVisibility()
@@ -230,14 +215,12 @@ final class LoreleiToolbarController {
     ///
     /// A command turn opens the panel so its answer is readable, but only
     /// once: `.working` re-emits on every tool change, and a user who
-    /// collapsed the panel mid-run should not have to fight each update. An
-    /// approval blocks the run, so it always wins. System dictation reports
+    /// collapsed the panel mid-run should not have to fight each update. System dictation reports
     /// `.working` too while it finalizes text into another app, and must never
     /// cover that app's text field.
     enum PanelAutoExpansion {
         case none
         case oncePerTurn
-        case always
     }
 
     static func autoExpansion(
@@ -245,8 +228,6 @@ final class LoreleiToolbarController {
         isAssistantTurnActive: Bool
     ) -> PanelAutoExpansion {
         switch runStatus {
-        case .needsApproval:
-            return .always
         case .working:
             return isAssistantTurnActive ? .oncePerTurn : .none
         case .idle, .listening, .transcribing, .finished:
@@ -276,9 +257,6 @@ final class LoreleiToolbarController {
             ) {
             case .none:
                 return false
-            case .always:
-                expandedForTurn = turnToken
-                return true
             case .oncePerTurn:
                 guard expandedForTurn != turnToken else { return false }
                 expandedForTurn = turnToken
@@ -360,9 +338,7 @@ final class LoreleiToolbarController {
             let island = islandSizeForScreen(screen)
             return CGSize(
                 width: IslandGeometry.expandedPanelSize.width,
-                height: island.height + IslandGeometry.expandedPanelHeight(
-                    hasPendingApproval: companionManager.pendingApprovalTitle != nil
-                )
+                height: island.height + IslandGeometry.expandedPanelSize.height
             )
         }
         return Self.collapsedWindowSize(
