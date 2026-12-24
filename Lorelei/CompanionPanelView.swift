@@ -15,7 +15,6 @@ struct CompanionPanelView: View {
     @ObservedObject private var audioInputDeviceStore: AudioInputDeviceStore
     @StateObject private var loginItemController: LoginItemSettingsController
     @StateObject private var updateChecker = UpdateChecker()
-    @State private var historyWindowController = HistoryWindowController()
     @AppStorage("LoreleiReadBackFullResponses") private var readBackFullResponses = false
     @AppStorage("LoreleiPersistentHistoryEnabled") private var persistentHistoryEnabled = false
 
@@ -152,7 +151,7 @@ struct CompanionPanelView: View {
                     Spacer()
 
                     Button("View") {
-                        deferredAction { historyWindowController.show() }
+                        deferredAction { HistoryWindowController.shared.show() }
                     }
                     .buttonStyle(PanelButtonStyle(kind: .small))
                     .pointerCursor()

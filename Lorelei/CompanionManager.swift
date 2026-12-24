@@ -374,6 +374,13 @@ final class CompanionManager: ObservableObject {
 #endif
             return !self.buddyDictationManager.isDictationInProgress
         }
+        voiceSession?.canType = { [weak self] in
+            self?.isDictationFinished ?? false
+        }
+    }
+
+    private var isDictationFinished: Bool {
+        !buddyDictationManager.isDictationInProgress && systemDictationController?.isPipelineBusy != true
     }
 
     func start() {
@@ -759,17 +766,20 @@ final class CompanionManager: ObservableObject {
             markSessionFinished: { [weak self] in
                 self?.endSystemDictationRunStatus()
             },
-            canStartSession: { [weak self] in
-                guard let self else { return false }
-                // Keep command-turn UI (.working / .needsApproval) intact.
-                return self.currentResponseTask == nil
-                    && self.finderRun == nil
-                    && ![.starting, .listening].contains(self.voiceSession?.microphone)
-                    && self.pendingCodexAppServerApproval == nil
-            }
+            canStartSession: { [weak self] in self?.canStartSystemDictation == true }
         )
         systemDictationController = controller
         return controller
+    }
+
+    var canStartSystemDictation: Bool {
+        // Keep command-turn UI (.working / .needsApproval) intact.
+        currentResponseTask == nil
+            && finderRun == nil
+            // One of them would take the other's words.
+            && ![.starting, .listening].contains(voiceSession?.microphone)
+            && voiceSession?.hasKeyboard() != true
+            && pendingCodexAppServerApproval == nil
     }
 
     // MARK: - Local Command Routing Pipeline
@@ -952,6 +962,10 @@ final class CompanionManager: ObservableObject {
             trial.noteSession($0) { self?.windowNow(comparedWith: place) ?? "-" }
         }
         watchFinderCheck(in: place, with: finderRunner)
+        if !UnitTestHost.isActive {
+            trial.watchMainThread()
+            trial.watchSound { [weak voiceSession] in voiceSession?.level ?? 0 }
+        }
         trial.note("ready")
         return true
     }
@@ -972,6 +986,7 @@ final class CompanionManager: ObservableObject {
                 return trial.note("press ignored, the window cannot be read")
             }
             if let voiceSession {
+                trial.note("key down", at: keys.down)
                 trial.note("press \(voiceSession.isActive ? "ends" : "starts") the session")
                 finderRunner.onCheckEvent = { trial.note($0) }
                 return voiceSession.toggle()
@@ -1751,7 +1766,6 @@ final class CompanionManager: ObservableObject {
         let installation = resolvedComputerUseInstallation()
         if located != nil, installation == nil {
             LoreleiDiagLog.log("computerUse: gated - host app not running")
-            dictationHUD.show("Computer Use off - Codex app is not running")
         }
         let appServerPrompt = CodexPromptBuilder.desktopActionPrompt(
             for: prompt,
@@ -2006,11 +2020,7 @@ final class CompanionManager: ObservableObject {
     private func setRunStatusTranscribing() {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
-        let shouldPlayCue = runStatus != .transcribing && !isFinderTurn
         runStatus = .transcribing
-        if shouldPlayCue {
-            audioFeedback.play(.listeningEnded, spokenSummary: nil)
-        }
         armTranscribingWatchdog()
     }
 
@@ -2029,12 +2039,8 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
-        let shouldPlayCue = runStatus == .listening
         currentActivity = "Dictating…"
         runStatus = .working("Dictating…")
-        if shouldPlayCue {
-            audioFeedback.play(.listeningEnded, spokenSummary: nil)
-        }
     }
 
     /// Clears listening/processing UI after system dictation finishes

@@ -94,6 +94,32 @@ final class FinderVoiceTrial {
         note(FinderCheckReport.label(event), utterance: voices.isEmpty ? nil : requested)
     }
 
+    func watchMainThread(longerThan limit: Duration = .milliseconds(50)) {
+        Task.detached(priority: .high) { [weak self] in
+            while self != nil {
+                let asked = ContinuousClock.now
+                await MainActor.run {}
+                let stuck = asked.duration(to: .now)
+                if stuck > limit { await self?.note("stuck \(Int(stuck / .milliseconds(1)))", at: asked) }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
+    func watchSound(_ level: @escaping @MainActor () -> Float) {
+        Task { [weak self] in
+            while self != nil {
+                var levels: [Float] = []
+                for _ in 0..<50 {
+                    levels.append(level())
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                guard let quietest = levels.min(), let loudest = levels.max(), loudest > 0 else { continue }
+                self?.note(String(format: "sound %.4f to %.4f", quietest, loudest))
+            }
+        }
+    }
+
     // MARK: A whole session
 
     func hear(_ speech: HeardSpeech) {

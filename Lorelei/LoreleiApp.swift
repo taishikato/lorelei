@@ -2,9 +2,6 @@
 //  LoreleiApp.swift
 //  Lorelei
 //
-//  Accessory companion app. The always-visible floating buddy is the primary
-//  entry point, and its toolbar opens a standard macOS settings window.
-//
 
 import AppKit
 import SwiftUI
@@ -125,7 +122,7 @@ struct LoreleiApp: App {
         }
         .commands {
             // The real settings live in an AppKit window opened from the
-            // floating toolbar's gear button. Remove the default "Settings…"
+            // menu bar. Remove the default "Settings…"
             // menu item (and its Cmd-, shortcut) so the placeholder SwiftUI
             // Settings scene is never surfaced when the app is .regular.
             CommandGroup(replacing: .appSettings) { }
@@ -133,13 +130,13 @@ struct LoreleiApp: App {
     }
 }
 
-/// Manages the companion lifecycle: creates the floating buddy, settings
-/// window controller, and companion voice pipeline on launch.
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
+    private var voiceSessionPanelController: VoiceSessionPanelController?
+    private var menuBarController: LoreleiMenuBarController?
     private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
@@ -175,12 +172,19 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         settingsWindowController = SettingsWindowController(companionManager: companionManager)
         onboardingWindowController = OnboardingWindowController(companionManager: companionManager)
         toolbarController = LoreleiToolbarController(companionManager: companionManager)
-        toolbarController?.onOpenSettings = { [weak self] in
-            // Collapse the floating panel so it doesn't sit over the settings
-            // window the user just opened from it.
-            self?.toolbarController?.setExpanded(false)
-            self?.settingsWindowController?.show()
+        toolbarController?.onOpenSettings = { [weak self] in self?.openSettings() }
+        voiceSessionPanelController = companionManager.voiceSession.map {
+            VoiceSessionPanelController(session: $0) {
+                guard let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone")
+                else { return }
+                NSWorkspace.shared.open(url)
+            }
         }
+        menuBarController = LoreleiMenuBarController(companionManager: companionManager, actions: .init(
+            openAgent: { [weak self] in self?.toolbarController?.setExpanded(true) },
+            openHistory: { HistoryWindowController.shared.show() },
+            openSettings: { [weak self] in self?.openSettings() }
+        ))
 #if DEBUG
         if UserDefaults.standard.bool(forKey: "LoreleiFinderTrialOnly") { companionManager.keepSpeechForFinderTrial() }
 #endif
@@ -194,6 +198,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         )
 #endif
         toolbarController?.show()
+        menuBarController?.show()
         // Guide fresh installs through a first-run flow before falling back
         // to auto-opening settings when permissions are missing or revoked.
         if LoreleiOnboarding.shouldShow() {
@@ -201,6 +206,17 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         } else if !companionManager.allPermissionsGranted {
             settingsWindowController?.show()
         }
+    }
+
+    /// The menu bar has no room for every icon, and macOS lets users hide them.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        toolbarController?.setExpanded(true)
+        return false
+    }
+
+    private func openSettings() {
+        toolbarController?.setExpanded(false)
+        settingsWindowController?.show()
     }
 
     func applicationWillTerminate(_ notification: Notification) {

@@ -5,12 +5,13 @@
 
 import AppKit
 import AVFoundation
+import Combine
 import Foundation
 import Testing
 @testable import Lorelei
 
 @MainActor
-private final class ScriptedListener: SpeechListening {
+final class ScriptedListener: SpeechListening {
     struct Broken: Error {}
     var level: Float = 0
     var isBroken = false
@@ -675,7 +676,7 @@ struct VoiceSessionTests {
     @Test func namesTheFolderItWouldChange() async throws {
         try await start()
         #expect(session.place == "Quarterly Reports")
-        #expect(session.title == "Listening")
+        #expect(session.status == "Listening")
     }
 
     @Test func saysWhyItIsNotListening() async throws {
@@ -785,6 +786,50 @@ struct VoiceSessionShortcutTests {
         #expect(session.microphone == .listening)
     }
 
+    @Test(arguments: [true, false]) func opensNoFieldWhileDictationRecords(_ isActive: Bool) async throws {
+        if isActive {
+            try await start()
+            session.toggleMute()
+        }
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        session.beginTyping()
+        #expect(!session.isTyping && session.isActive == isActive)
+        #expect(session.message == "Finish dictating first.")
+        let menu = LoreleiMenuBarController(
+            companionManager: manager, actions: .init(openAgent: {}, openHistory: {}, openSettings: {})
+        )
+        #expect(menu.makeItems().prefix(2).map(\.isEnabled) == [isActive, false])
+
+        dictation.cancelCurrentDictation()
+        #expect(menu.makeItems().prefix(2).map(\.isEnabled) == [true, true])
+        session.beginTyping()
+        #expect(session.isTyping)
+    }
+
+    @Test func leavesTheKeyboardWhereItIsWhileDictationRecords() async throws {
+        try await start()
+        session.beginTyping()
+        var requests = 0
+        let watch = session.fieldFocusRequests.sink { requests += 1 }
+        defer { watch.cancel() }
+        await dictation.startPersistentDictationFromMicrophoneButton(
+            currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
+        )
+        session.beginTyping()
+        #expect(requests == 0 && session.isTyping)
+    }
+
+    @Test func dictationNeverPastesIntoTheSessionsOwnField() async throws {
+        try await start()
+        session.beginTyping()
+        session.hasKeyboard = { true }
+        #expect(!manager.canStartSystemDictation)
+        session.hasKeyboard = { false }
+        #expect(manager.canStartSystemDictation)
+    }
+
     @Test func escapeTwiceStopsTheWorkOnly() async throws {
         interpreter.slow["show these files in rows of text"] = SleepGate()
         try await start()
@@ -817,12 +862,12 @@ struct VoiceSessionShortcutTests {
         press()
         #expect(session.microphone == .off)
         #expect(lines.values.map { $0.replacing(try! Regex("^finder-voice: -?[0-9.]+ "), with: "") } == [
-            "#0 ready", "#0 press starts the session",
+            "#0 ready", "#0 key down", "#0 press starts the session", "#0 listening",
             "#1 voice began", "#1 held", "#2 voice began", "#2 held",
             "#1 voice ended", "#1 words sentence=0", "#1 unfinished",
             "#2 voice ended", "#2 words sentence=1", "#2 request", "#2 reading phrase", "#2 understood change",
             "#2 pressed size", "#2 shown size", "#2 ended done place=same now=icons,size",
-            "#2 press ends the session"
+            "#2 key down", "#2 press ends the session"
         ])
         #expect(launches.value == 0)
     }

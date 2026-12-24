@@ -10,7 +10,7 @@ import Foundation
 @MainActor
 final class VoiceSession: ObservableObject {
     enum Microphone: Equatable {
-        case off, starting, listening, muted
+        case off, starting, listening, muted, pausedForTyping
     }
 
     enum Work: Equatable {
@@ -19,12 +19,22 @@ final class VoiceSession: ObservableObject {
         case changing(FinderStep)
     }
 
-    @Published private(set) var microphone = Microphone.off
-    @Published private(set) var work = Work.none
+    @Published private(set) var microphone = Microphone.off {
+        didSet { if microphone != oldValue { watchStart() } }
+    }
+    @Published private(set) var work = Work.none {
+        didSet { if (work == .none) != (oldValue == .none) { watchWork() } }
+    }
+    @Published private(set) var request: String?
+    @Published private(set) var isSlowToStart = false
+    @Published private(set) var isSlow = false
+    @Published private(set) var isTyping = false
+    let fieldFocusRequests = PassthroughSubject<Void, Never>()
     @Published private(set) var target: String?
     @Published private(set) var message: String?
     @Published private(set) var detail: String?
     @Published private(set) var isDone = false
+    @Published private(set) var overheard: String?
 
     var isActive: Bool { microphone != .off }
     var level: Float { microphone == .listening ? listener.level : 0 }
@@ -46,6 +56,10 @@ final class VoiceSession: ObservableObject {
     private let requestAccess: () async -> Bool
     private let absences: [Absence]
     private let messageDuration: Duration
+    private let overheardDuration: Duration
+    private let slowAfter: Duration
+    private let mostWordsOverheard = 4
+    private let slowStartAfter = Duration.milliseconds(150)
     private let doneDuration = Duration.milliseconds(1500)
     private let unchangedDuration = Duration.milliseconds(2500)
 
@@ -53,21 +67,31 @@ final class VoiceSession: ObservableObject {
         let began: ContinuousClock.Instant
         let place: FinderWindowState.Place?
         let isFinderInFront: Bool
+        var isTyped = false
     }
+
+    private enum Listening { case off, starting, on }
+    private var listening = Listening.off
+    private var isTypedOnly: Bool { isActive && listening == .off }
 
     private var spoken: SpokenRequest
     private var spokenPlace: FinderWindowState.Place?
     private var voices: [Voice] = []
     private var deafUntil = ContinuousClock.now
-    private var isAsking = false
+    private(set) var isAsking = false
     var canListen: () -> Bool = { true }
+    var canType: () -> Bool = { true }
+    var hasKeyboard: () -> Bool = { false }
     private var taken: [FinderStep] = []
     private var lastRequest = (text: "", isAddressed: false)
     private var epoch = UUID()
     private var run = UUID()
     private var waiting: Task<Void, Never>?
     private var hiding: Task<Void, Never>?
+    private var fading: Task<Void, Never>?
     private var watching: Task<Void, Never>?
+    private var slowStart: Task<Void, Never>?
+    private var slowWork: Task<Void, Never>?
     private var endings: [() -> Void] = []
 #if DEBUG
     var onEvent: ((String) -> Void)?
@@ -80,7 +104,9 @@ final class VoiceSession: ObservableObject {
         requestAccess: @escaping () async -> Bool = { true },
         absences: [Absence] = Absence.all,
         patience: Duration = .milliseconds(1500),
-        messageDuration: Duration = .seconds(4)
+        messageDuration: Duration = .seconds(4),
+        overheardDuration: Duration = .milliseconds(1500),
+        slowAfter: Duration = .milliseconds(250)
     ) {
         self.runner = runner
         self.listener = listener
@@ -88,46 +114,35 @@ final class VoiceSession: ObservableObject {
         self.absences = absences
         spoken = SpokenRequest(patience: patience)
         self.messageDuration = messageDuration
+        self.overheardDuration = overheardDuration
+        self.slowAfter = slowAfter
     }
 
     // MARK: What the user can do
 
     func toggle() {
-        if isActive { end() } else { start() }
+        if isTypedOnly {
+            isTyping = false
+            resumeListening()
+        } else if isActive { end() } else { start() }
     }
 
     func start() {
+        begin(as: .starting)
+        if isActive { openMicrophone() }
+    }
+
+    private func begin(as microphone: Microphone) {
         guard !isActive, canListen() else { return }
         epoch = UUID()
         deafUntil = .now
-        microphone = .starting
-        message = nil
+        self.microphone = microphone
+        hideMessage()
         refreshTarget()
         guard isActive else { return }
         runner.onStep = { [weak self] in
             self?.work = .changing($0)
             self?.taken.append($0)
-        }
-        let epoch = epoch
-        Task {
-            guard await requestAccess() else {
-                guard self.epoch == epoch else { return }
-                end()
-                show("Allow the microphone in System Settings to talk to Lorelei.")
-                return
-            }
-            guard self.epoch == epoch else { return }
-            guard canListen() else { return end() }
-            do {
-                try await listener.start(vocabulary: Self.vocabulary) { [weak self] in self?.hear($0, in: epoch) }
-                guard self.epoch == epoch else { return }
-                if microphone == .starting { microphone = .listening }
-            } catch {
-                guard self.epoch == epoch else { return }
-                LoreleiDiagLog.log("voice session: could not start \(type(of: error))")
-                end()
-                show("I can't listen right now. Try again.")
-            }
         }
         watching = Task { [weak self] in
             while !Task.isCancelled {
@@ -143,29 +158,113 @@ final class VoiceSession: ObservableObject {
         }
     }
 
+    private func openMicrophone() {
+        let epoch = epoch
+        listening = .starting
+        Task {
+            guard await requestAccess() else {
+                guard self.epoch == epoch else { return }
+                end()
+                show(Self.needsMicrophone)
+                return
+            }
+            guard self.epoch == epoch else { return }
+            guard canListen() else { return end() }
+            do {
+                try await listener.start(vocabulary: Self.vocabulary) { [weak self] in self?.hear($0, in: epoch) }
+                guard self.epoch == epoch else { return }
+                listening = .on
+                if microphone == .starting { microphone = .listening } else { listener.mute() }
+                note("listening")
+            } catch {
+                guard self.epoch == epoch else { return }
+                LoreleiDiagLog.log("voice session: could not start \(type(of: error))")
+                end()
+                show("I can't listen right now. Try again.")
+            }
+        }
+    }
+
     func toggleMute() {
         switch microphone {
         case .listening:
             listener.mute()
             forgetSpeech()
             microphone = .muted
+        case .pausedForTyping:
+            microphone = .muted
+        case .muted where isTyping && listening != .off:
+            microphone = .pausedForTyping
         case .muted:
-            guard canListen() else { return show("Finish dictating first.") }
-            deafUntil = .now
+            isTyping = false
+            resumeListening()
+        case .off, .starting:
+            break
+        }
+    }
+
+    private func resumeListening() {
+        microphone = .muted
+        guard canListen() else { return show("Finish dictating first.") }
+        deafUntil = .now
+        switch listening {
+        case .on:
             do {
                 try listener.unmute()
                 microphone = .listening
             } catch {
                 show("I can't listen right now. Try again.")
             }
-        case .off, .starting:
-            break
+        case .starting:
+            microphone = .starting
+        case .off:
+            microphone = .starting
+            openMicrophone()
         }
     }
 
     func stopWork() {
+        let wasWorking = work != .none || runner.isHolding
         forgetSpeech()
         endWork()
+        if wasWorking { show("Stopped", for: doneDuration) } else { endIfOnlyTyped() }
+    }
+
+    func beginTyping() {
+        guard canType() else { return show("Finish dictating first.") }
+        guard !isTyping else { return fieldFocusRequests.send() }
+        if !isActive { begin(as: .muted) }
+        guard isActive else { return }
+        isTyping = true
+        guard microphone == .listening || microphone == .starting else { return }
+        if microphone == .listening { listener.mute() }
+        voices = []
+        deafUntil = .now
+        if !isAsking { forgetWords() }
+        microphone = .pausedForTyping
+    }
+
+    func endTyping() {
+        guard isTyping else { return }
+        isTyping = false
+        if microphone == .pausedForTyping { resumeListening() }
+        endIfOnlyTyped()
+    }
+
+    func submit(_ text: String) {
+        let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isTyping, !words.isEmpty else { return }
+        hold(for: .now, isTyped: true)
+        guard isActive, let voice = voices.popLast() else { return }
+        isTyping = false
+        take(words, together: nil, from: voice, ended: .now)
+        if microphone == .pausedForTyping { resumeListening() }
+        endIfOnlyTyped()
+    }
+
+    private func endIfOnlyTyped() {
+        guard isTypedOnly, !isTyping, work == .none, message == nil else { return }
+        end()
     }
 
     private func endWork() {
@@ -180,7 +279,10 @@ final class VoiceSession: ObservableObject {
         guard isActive else { return }
         epoch = UUID()
         listener.stop()
-        stopWork()
+        listening = .off
+        isTyping = false
+        forgetSpeech()
+        endWork()
         microphone = .off
         target = nil
         watching?.cancel()
@@ -208,10 +310,10 @@ final class VoiceSession: ObservableObject {
         }
     }
 
-    private func hold(for began: ContinuousClock.Instant) {
+    private func hold(for began: ContinuousClock.Instant, isTyped: Bool = false) {
         let isFinderInFront = runner.beginListening(keepingHeld: true)
         note(work == .none ? "held" : "held work")
-        voices.append(Voice(began: began, place: runner.listeningPlace, isFinderInFront: isFinderInFront))
+        voices.append(Voice(began: began, place: runner.listeningPlace, isFinderInFront: isFinderInFront, isTyped: isTyped))
         waiting?.cancel()
         work = .none
         refreshTarget()
@@ -225,6 +327,8 @@ final class VoiceSession: ObservableObject {
         let meaning = spoken.hear(words, began: voice.began, ended: ended, isMoreComing: isMoreComing, together: together)
         if isAsking, !spoken.isAsking { hideMessage() }
         switch meaning {
+        case .nothing where voice.isTyped:
+            carryOut(words, isAddressed: true, saidBy: voice)
         case .nothing where words.isEmpty && spoken.asksAt != nil && !runner.isHolding:
             if !isMoreComing, let request = spoken.wholeRequest {
                 note("misunderstood, no words after a request")
@@ -235,7 +339,12 @@ final class VoiceSession: ObservableObject {
             note("ignored")
             if !isMoreComing { waitForTheRest() }
         case .nothing:
-            if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words", heard: words) } else { note("ignored") }
+            if !isMoreComing, runner.isHolding {
+                misunderstand(words.isEmpty ? "no words" : "other words", heard: words)
+            } else {
+                note("ignored")
+                if voice.isFinderInFront { overhear(words) }
+            }
         case .unclear:
             note("misunderstood, a correction")
             waiting?.cancel()
@@ -244,6 +353,14 @@ final class VoiceSession: ObservableObject {
             } else {
                 runner.dropHeld()
                 show(SpokenRequest.Question.again.rawValue, detail: Self.quoted(words))
+            }
+        case .unfinished where voice.isTyped:
+            note("unfinished")
+            if voice.isFinderInFront, let question = spoken.giveUpWaiting(isCorrecting: runner.isHolding) {
+                ask(question, heard: words)
+            } else {
+                spoken.forget()
+                carryOut(words, isAddressed: true, saidBy: voice)
             }
         case .unfinished:
             note("unfinished")
@@ -257,7 +374,7 @@ final class VoiceSession: ObservableObject {
             note("end")
             end()
         case .request(let text, let isAddressed):
-            carryOut(text, isAddressed: isAddressed, saidBy: voice)
+            carryOut(text, isAddressed: isAddressed || voice.isTyped, saidBy: voice)
         case .goOn:
             note("go on")
             if !isMoreComing, runner.isHolding {
@@ -278,6 +395,7 @@ final class VoiceSession: ObservableObject {
         lastRequest = (text, isAddressed)
         let id = UUID()
         run = id
+        request = text
         work = .understanding
         if !goingOn { taken = [] }
         let outcome = runner.start(text, saidIn: voice.place)
@@ -311,6 +429,7 @@ final class VoiceSession: ObservableObject {
             default:
                 if let message = outcome.message { show(message) }
             }
+            endIfOnlyTyped()
         }
     }
 
@@ -353,6 +472,7 @@ final class VoiceSession: ObservableObject {
         note("asked")
         if let part = question.part { runner.keepHeld(besides: part) } else { runner.dropHeld() }
         show(question.rawValue, detail: Self.quoted(words), for: messageDuration * 2, isQuestion: true)
+        if listening == .off, canType() { beginTyping() }
     }
 
     private static func quoted(_ words: String) -> String? {
@@ -365,7 +485,19 @@ final class VoiceSession: ObservableObject {
         clearMessage()
     }
 
+    private func overhear(_ words: String) {
+        guard message == nil, work == .none, words.split(separator: " ").count <= mostWordsOverheard, let quoted = Self.quoted(words) else { return }
+        fading?.cancel()
+        overheard = quoted
+        fading = Task {
+            try? await Task.sleep(for: overheardDuration)
+            if !Task.isCancelled { overheard = nil }
+        }
+    }
+
     private func clearMessage() {
+        fading?.cancel()
+        overheard = nil
         message = nil
         detail = nil
         isDone = false
@@ -383,21 +515,46 @@ final class VoiceSession: ObservableObject {
         self.isDone = isDone
         hiding = Task {
             try? await Task.sleep(for: duration ?? messageDuration)
-            while !voices.isEmpty, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
+            while !voices.isEmpty || isTyping && isAsking, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(50)) }
             guard !Task.isCancelled else { return }
             clearMessage()
             spoken.dropQuestion()
             if work == .none, voices.isEmpty { runner.dropHeld() }
+            endIfOnlyTyped()
         }
     }
 
     private func refreshTarget() {
         let front = runner.frontPlace
         guard isActive else { return }
-        if isAsking, front != spokenPlace { forgetWords() }
+        if isAsking, front != spokenPlace {
+            forgetWords()
+            endIfOnlyTyped()
+            guard isActive else { return }
+        }
         let folder = front?.folder.flatMap(URL.init(string:))
         let name = folder.map { $0.lastPathComponent.removingPercentEncoding ?? $0.lastPathComponent }
         if name != target { target = name }
+    }
+
+    private func watchStart() {
+        slowStart?.cancel()
+        if isSlowToStart { isSlowToStart = false }
+        guard microphone == .starting else { return }
+        slowStart = Task {
+            try? await Task.sleep(for: slowStartAfter)
+            if !Task.isCancelled { isSlowToStart = true }
+        }
+    }
+
+    private func watchWork() {
+        slowWork?.cancel()
+        if isSlow { isSlow = false }
+        guard work != .none else { return }
+        slowWork = Task {
+            try? await Task.sleep(for: slowAfter)
+            if !Task.isCancelled { isSlow = true }
+        }
     }
 
     private func note(_ event: @autoclosure () -> String) {
@@ -406,9 +563,12 @@ final class VoiceSession: ObservableObject {
 #endif
     }
 
-    /// The recognizer otherwise hears 'sword by name'.
+    static let needsMicrophone = "Allow the microphone to talk to Lorelei."
+
+    /// The recognizer otherwise hears 'sword by name' and 'bless you' for
+    /// 'list view'.
     static let vocabulary = [
         "sort by name", "sort by size", "sort by kind", "sort by date", "as a list", "as icons", "in columns",
-        "gallery view", "stop listening"
+        "icon view", "list view", "column view", "gallery view", "stop listening"
     ]
 }

@@ -122,7 +122,7 @@ struct CompanionManagerTurnTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(audioFeedback.events.map(\.cue) == [.listeningStarted, .listeningEnded, .runSucceeded])
+        #expect(audioFeedback.events.map(\.cue) == [.listeningStarted, .runSucceeded])
         #expect(audioFeedback.events.last?.spokenSummary == "Hello")
     }
 
@@ -182,7 +182,7 @@ struct CompanionManagerTurnTests {
         #expect(sentMessages.filter { $0["method"] as? String == "turn/start" }.count == 1)
         #expect(manager.runStatus == .working("Thinking…"))
         #expect(manager.streamText == "Working")
-        #expect(audioFeedback.events.map(\.cue) == [.listeningStarted, .listeningEnded])
+        #expect(audioFeedback.events.map(\.cue) == [.listeningStarted])
     }
 
     @Test func companionManagerLogsSteeredUtteranceIntoConversation() async throws {

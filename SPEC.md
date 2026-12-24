@@ -93,7 +93,7 @@ The matching is English only.
 
 - A desktop turn uses OpenAI's Computer Use plugin when the plugin is installed and the ChatGPT or Codex app is running ([ADR 0004](docs/adr/0004-prefer-official-computer-use.md)).
   Otherwise it uses the `lorelei.*` tools.
-- When the plugin is installed but neither app is running, Lorelei says that Computer Use is off.
+  Lorelei does not announce the change, because the turn works either way.
 - The turn's Codex sandbox is read-only, so a shell command can write files only after the user accepts an approval.
 - The prompt forbids driving the UI through shell commands or AppleScript.
 - When Codex gives a bundle identifier, only the app with that identifier is matched or opened.
@@ -147,8 +147,13 @@ The matching is English only.
 
 ## 6. Feedback
 
-- The toolbar at the top of the screen shows the state, and a capsule beside the cursor shows the waveform while Lorelei listens.
-- A sound marks the start and end of listening, success, failure, and an approval request.
+- While nothing runs, Lorelei shows only its icon in the menu bar, so that it takes no room on the screen.
+  Its menu opens the conversation panel, the history and the settings, and picks the project.
+  Opening Lorelei again opens the conversation panel, because a full menu bar can hide the icon.
+- During a run the toolbar at the top of the screen shows the state, and a capsule beside the cursor shows the waveform while Lorelei listens.
+  A command opens the conversation panel, which stays open until the user closes it, so that the answer can be read.
+- Lorelei plays no sound effects.
+  The screen shows the state, and an approval request opens the panel.
 - Lorelei speaks the first sentence of a result, up to 120 characters.
   **Read responses aloud** makes it speak the whole answer.
 - Pressing Control+Option ends the speech.

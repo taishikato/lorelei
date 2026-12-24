@@ -98,7 +98,7 @@ final class SystemDictationController {
     /// True from a successful press until format/insert (or silence) finishes.
     /// Mic dictation clears earlier on release; this blocks a second press from
     /// overlapping an in-flight cleanup/paste.
-    private var isPipelineBusy = false
+    private(set) var isPipelineBusy = false
     private var targetProcessID: pid_t?
     private var targetAppContext: DictationAppContext?
     private var targetSelection: DictationSelectionSnapshot?

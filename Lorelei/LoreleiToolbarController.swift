@@ -2,8 +2,6 @@
 //  LoreleiToolbarController.swift
 //  Lorelei
 //
-//  Owns the always-visible floating toolbar panel.
-//
 
 import AppKit
 import Combine
@@ -12,11 +10,15 @@ import SwiftUI
 @MainActor
 final class LoreleiToolbarExpansionState: ObservableObject {
     @Published var isExpanded = false
+    @Published var isVoiceSessionShown = false
     /// The island's true size for the current screen, published by the
     /// controller so the view never has to re-derive it from window bounds
     /// (the expanded window is wider than the island).
     @Published var islandSize: CGSize = .zero
-    @Published var showsVoiceSession = false
+
+    func showsIsland(during activity: IslandActivity) -> Bool {
+        isExpanded || activity.isShown && !isVoiceSessionShown
+    }
 }
 
 /// The toolbar's panel. Borderless non-activating panels refuse key status
@@ -57,8 +59,8 @@ final class LoreleiToolbarController {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] runStatus in
                 guard let self else { return }
-                self.islandHostingView?.trayVisible =
-                    IslandActivity.activity(for: runStatus).showsTray
+                self.islandHostingView?.trayVisible = IslandActivity.activity(for: runStatus).isShown
+                self.updateVisibility()
                 if case .listening = runStatus {
                     // Push-to-talk wins over a half-typed message: the field
                     // must not keep swallowing keystrokes while Lorelei listens.
@@ -91,32 +93,44 @@ final class LoreleiToolbarController {
 
         if let session = companionManager.voiceSession {
             voiceSessionCancellable = session.$microphone.combineLatest(session.$message)
-                .map(VoiceSession.isShown)
+                .map { microphone, message in microphone != .off || message != nil }
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] in self?.setVoiceSessionShown($0) }
-        }
-    }
-
-    private func setVoiceSessionShown(_ isShown: Bool) {
-        if isShown {
-            setExpanded(false)
-            expansionState.showsVoiceSession = true
-            if let panel { positionPanel(panel) }
-        } else if expansionState.showsVoiceSession {
-            expansionState.showsVoiceSession = false
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
-                guard let self, !self.expansionState.showsVoiceSession, let panel = self.panel else { return }
-                self.positionPanel(panel)
-            }
+                .sink { [weak self, weak session] isShown in
+                    guard let self, let session else { return }
+                    expansionState.isVoiceSessionShown = isShown
+                    if isShown, companionManager.pendingApprovalTitle != nil {
+                        session.end()
+                        setExpanded(true)
+                    } else if isShown {
+                        setExpanded(false)
+                    }
+                    updateVisibility()
+                }
         }
     }
 
     func show() {
-        let panel = panel ?? makePanel()
-        self.panel = panel
-        positionPanel(panel)
-        panel.orderFrontRegardless()
+        panel = panel ?? makePanel()
+        updateVisibility()
+    }
+
+    private var isShown: Bool {
+        expansionState.showsIsland(during: IslandActivity.activity(for: companionManager.runStatus))
+    }
+
+    private func updateVisibility() {
+        guard let panel else { return }
+        if isShown {
+            guard !panel.isVisible else { return }
+            positionPanel(panel)
+            panel.orderFrontRegardless()
+        } else if panel.isVisible {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
+                guard let self, !self.isShown else { return }
+                panel.orderOut(nil)
+            }
+        }
     }
 
     var isExpanded: Bool {
@@ -133,11 +147,14 @@ final class LoreleiToolbarController {
             expansionState.isExpanded = true
             panel?.keyFocusAllowed = true
             if let panel { positionPanel(panel) }
+            updateVisibility()
+            companionManager.voiceSession?.end()
             LoreleiAnalytics.capture(.toolbarExpanded)
         } else {
             expansionState.isExpanded = false
             endTextEditing()
             panel?.keyFocusAllowed = false
+            updateVisibility()
             // Let the retract transition play inside the still-tall window,
             // then shrink the window back to the island band.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
@@ -302,7 +319,7 @@ final class LoreleiToolbarController {
             companionManager: companionManager,
             expansionState: expansionState,
             toggleExpansion: { [weak self] in
-                guard let self, !expansionState.showsVoiceSession else { return }
+                guard let self else { return }
                 setExpanded(!isExpanded)
             },
             openSettings: { [weak self] in
@@ -321,7 +338,7 @@ final class LoreleiToolbarController {
         hostingView.sizingOptions = []
         hostingView.frame = NSRect(origin: .zero, size: size)
         hostingView.clickRegionEnabled = !expansionState.isExpanded
-        hostingView.trayVisible = IslandActivity.activity(for: companionManager.runStatus).showsTray
+        hostingView.trayVisible = IslandActivity.activity(for: companionManager.runStatus).isShown
 
         // The hosting view is NOT the contentView: AppKit force-resizes the
         // contentView with the window, and the collapsed window is shorter
@@ -348,16 +365,11 @@ final class LoreleiToolbarController {
                 )
             )
         }
-        let collapsed = Self.collapsedWindowSize(
+        return Self.collapsedWindowSize(
             screenFrame: screen.frame,
             safeAreaTop: screen.safeAreaInsets.top,
             auxiliaryTopLeftWidth: Self.auxiliaryWidth(screen.auxiliaryTopLeftArea),
             auxiliaryTopRightWidth: Self.auxiliaryWidth(screen.auxiliaryTopRightArea)
-        )
-        guard expansionState.showsVoiceSession else { return collapsed }
-        return CGSize(
-            width: max(collapsed.width, VoiceSessionTray.size.width),
-            height: islandSizeForScreen(screen).height + VoiceSessionTray.size.height
         )
     }
 
@@ -395,11 +407,7 @@ final class LoreleiToolbarController {
                 windowSize: size
             )
         } else {
-            islandHostingView?.traySize = expansionState.showsVoiceSession
-                ? VoiceSessionTray.size
-                : CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
-            let trayVisible = expansionState.showsVoiceSession || IslandActivity
-                .activity(for: companionManager.runStatus).showsTray
+            let trayVisible = IslandActivity.activity(for: companionManager.runStatus).isShown
             islandHostingView?.trayVisible = trayVisible
             let windowHeight = trayVisible
                 ? size.height
@@ -438,13 +446,13 @@ final class LoreleiToolbarController {
 /// AppKit level: SwiftUI contentShape alone still let the transparent part of
 /// the fixed-size panel swallow clicks meant for windows underneath (owner
 /// report: clicks below the island opened the panel). While collapsed, only
-/// the top island band (which contains the peeking head) and - when a tray is
+/// the top island band and - when a tray is
 /// showing - the tray strip below it are hittable; everything else passes
 /// through to the desktop.
 final class IslandClickRegionHostingView<Content: View>: NSHostingView<Content> {
     var clickRegionEnabled = false
     var trayVisible = false
-    var traySize = CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
+    private let traySize = CGSize(width: IslandGeometry.trayWidth, height: IslandGeometry.trayHeight)
 
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard clickRegionEnabled else {
