@@ -47,6 +47,7 @@ final class SpeechOutputClient: SpeechOutputing {
         if let voice = Self.voice(forText: text) {
             utterance.voice = voice
         }
+        guard !UnitTestHost.isActive else { return }
         synthesizer.speak(utterance)
     }
 
@@ -133,7 +134,7 @@ final class CompanionManager: ObservableObject {
     @Published private(set) var isSelectionLoading = false
     @Published private(set) var selectionError: CompanionSessionSelectionError?
 
-    let buddyDictationManager = BuddyDictationManager()
+    let buddyDictationManager: BuddyDictationManager
     let globalPushToTalkShortcutMonitor = GlobalPushToTalkShortcutMonitor()
     let overlayWindowManager: any OverlayWindowManaging
     let agentProjectStore: AgentProjectStore
@@ -157,6 +158,24 @@ final class CompanionManager: ObservableObject {
     private let stopEscalationWait: @Sendable () async throws -> Void
     /// Tests inject a fake so no real accessibility action ever runs.
     private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
+    private let finderRunner: FinderCommandRunner?
+    private var isFinderTurn = false
+    private var steeredTurnID: String?
+    private var finderRun: (id: UUID, task: Task<Void, Never>)?
+    let voiceSession: VoiceSession?
+    private var escapeCancellable: AnyCancellable?
+    private var lastEscape: ContinuousClock.Instant?
+#if DEBUG
+    private var finderCheckInterruption: Task<Void, Never>?
+    private var finderCheckReport: Task<FinderCheckReport, Never>?
+    private var finderCheck: (report: FinderCheckReport, start: ContinuousClock.Instant, runs: Set<UUID>)?
+    private var finderCheckWatch: Task<Void, Never>?
+    private var finderCheckPlace: FinderWindowState.Place?
+    private var finderCheckAbort: String?
+    private var isForFinderTrial = false
+    private var finderVoice: FinderVoiceTrial?
+#endif
+    private let presentFinderMessage: ((String) -> Void)?
     private var axDesktopActionExecutor: AXDesktopActionExecutor?
     private var loreleiCursorOrbManager: LoreleiCursorOrbManager?
     private var codexAppServerExecutor: CodexAppServerExecutor?
@@ -197,6 +216,7 @@ final class CompanionManager: ObservableObject {
     private var audioPowerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
+    private var isCommandPressTaken = false
     private var runStatusIdleReturnTask: Task<Void, Never>?
     private var transcribingWatchdogTask: Task<Void, Never>?
     private var systemDictationController: SystemDictationController?
@@ -234,7 +254,7 @@ final class CompanionManager: ObservableObject {
 
     /// Stop is only meaningful for an in-flight command turn.
     var canStopCurrentRun: Bool {
-        isAssistantTurnActive
+        isAssistantTurnActive || finderRun != nil
     }
 
     /// Identity of the in-flight command turn, or nil between turns.
@@ -267,6 +287,7 @@ final class CompanionManager: ObservableObject {
     }
 
     init(
+        buddyDictationManager: BuddyDictationManager? = nil,
         speechOutput: SpeechOutputing? = nil,
         workspaceSettingsStore: WorkspaceSettingsStore? = nil,
         agentProjectStore: AgentProjectStore? = nil,
@@ -285,8 +306,12 @@ final class CompanionManager: ObservableObject {
         stopEscalationWait: (@Sendable () async throws -> Void)? = nil,
         overlayWindowManager: (any OverlayWindowManaging)? = nil,
         audioFeedback: BuddyAudioFeedbacking? = nil,
-        desktopActionExecutor: (any DesktopActionExecuting)? = nil
+        desktopActionExecutor: (any DesktopActionExecuting)? = nil,
+        finderRunner: FinderCommandRunner? = nil,
+        voiceSession: VoiceSession? = nil,
+        presentFinderMessage: ((String) -> Void)? = nil
     ) {
+        self.buddyDictationManager = buddyDictationManager ?? BuddyDictationManager()
         let resolvedSpeechOutput = speechOutput ?? SpeechOutputClient()
         self.speechOutput = resolvedSpeechOutput
         self.audioFeedback = audioFeedback ?? BuddyAudioFeedback(speechOutput: resolvedSpeechOutput)
@@ -336,6 +361,19 @@ final class CompanionManager: ObservableObject {
         }
         self.overlayWindowManager = overlayWindowManager ?? OverlayWindowManager()
         self.desktopActionExecutorOverride = desktopActionExecutor
+        self.finderRunner = finderRunner
+        self.voiceSession = voiceSession
+        self.presentFinderMessage = presentFinderMessage
+        voiceSession?.canListen = { [weak self] in
+            guard let self else { return false }
+#if DEBUG
+            guard finderCheckAbort == nil else { return false }
+            if isForFinderTrial {
+                guard let finderVoice, finderRunner?.standing(of: finderVoice.place) == .same else { return false }
+            }
+#endif
+            return !self.buddyDictationManager.isDictationInProgress
+        }
     }
 
     func start() {
@@ -377,6 +415,10 @@ final class CompanionManager: ObservableObject {
 
         currentResponseTask?.cancel()
         currentResponseTask = nil
+        dropFinderRun()
+#if DEBUG
+        finderCheckWatch?.cancel()
+#endif
         _ = resolvePendingCodexAppServerApproval(.cancel)
         activeTurn = nil
         stoppingTurn?.escalation?.cancel()
@@ -386,6 +428,8 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask = nil
         transcribingWatchdogTask?.cancel()
         transcribingWatchdogTask = nil
+        voiceSession?.end()
+        escapeCancellable?.cancel()
         shortcutTransitionCancellable?.cancel()
         voiceStateCancellable?.cancel()
         audioPowerCancellable?.cancel()
@@ -530,14 +574,38 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] tagged in
                 self?.handleShortcutTransition(tagged)
             }
+        escapeCancellable = globalPushToTalkShortcutMonitor.escapePublisher
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] in self?.handleEscape() }
+    }
+
+    func handleEscape() {
+        guard let voiceSession, voiceSession.isActive else { return }
+        let now = ContinuousClock.now
+        if let lastEscape, lastEscape.duration(to: now) < .seconds(1) {
+            self.lastEscape = nil
+            voiceSession.stopWork()
+        } else {
+            lastEscape = now
+        }
     }
 
     private func handleShortcutTransition(
         _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition
     ) {
+#if DEBUG
+        if isForFinderTrial {
+            if let finderVoice { handleShortcutTransition(tagged, in: finderVoice) }
+            return
+        }
+#endif
         let kind: BuddyPushToTalkShortcut.ShortcutKind = tagged.kind
         switch kind {
         case .command:
+            if let voiceSession {
+                if tagged.transition == .pressed { voiceSession.toggle() }
+                return
+            }
             handleCommandShortcutTransition(tagged.transition)
         case .dictation:
             sharedSystemDictationController().handleShortcutTransition(tagged.transition)
@@ -549,7 +617,12 @@ final class CompanionManager: ObservableObject {
     ) {
         switch transition {
         case .pressed:
-            guard !buddyDictationManager.isDictationInProgress else { return }
+            isCommandPressTaken = !buddyDictationManager.isDictationInProgress
+            guard isCommandPressTaken else { return }
+            beginFinderTurnIfNeeded()
+            let hearPartialTranscript: ((String) -> Void)? = isFinderTurn
+                ? { [weak self] in self?.finderRunner?.hearPartial($0) }
+                : nil
             setRunStatusListening()
 
             if !isOverlayVisible {
@@ -573,13 +646,16 @@ final class CompanionManager: ObservableObject {
                         // Partial transcripts are hidden (waveform-only UI)
                     },
                     submitDraftText: { [weak self] finalTranscript in
-                        self?.lastTranscript = finalTranscript
-                        print("🗣️ Companion received transcript: \(finalTranscript)")
-                        self?.handleFinalTranscriptLocally(finalTranscript)
-                    }
+                        guard let self else { return }
+                        lastTranscript = finalTranscript
+                        handleSpokenTranscript(finalTranscript, isFinal: buddyDictationManager.wasLastTranscriptFinal)
+                    },
+                    hearPartialTranscript: hearPartialTranscript
                 )
             }
         case .released:
+            guard isCommandPressTaken else { return }
+            isCommandPressTaken = false
             setRunStatusTranscribing()
             // Cancel the pending start task in case the user released the shortcut
             // before the async startPushToTalk had a chance to begin recording.
@@ -687,6 +763,8 @@ final class CompanionManager: ObservableObject {
                 guard let self else { return false }
                 // Keep command-turn UI (.working / .needsApproval) intact.
                 return self.currentResponseTask == nil
+                    && self.finderRun == nil
+                    && ![.starting, .listening].contains(self.voiceSession?.microphone)
                     && self.pendingCodexAppServerApproval == nil
             }
         )
@@ -701,13 +779,353 @@ final class CompanionManager: ObservableObject {
         handleFinalTranscriptLocally(transcript)
     }
 
+    func handleSpokenTranscriptForTesting(_ transcript: String) {
+        handleSpokenTranscript(transcript)
+    }
+
     func handleDebugPrompt(_ prompt: String) {
-        handleFinalTranscriptLocally(prompt)
+        beginFinderTurnIfNeeded()
+        handleSpokenTranscript(prompt)
+    }
+
+    @discardableResult
+    func runFinderCheck(
+        _ check: FinderCheckRequest,
+        sleep: @escaping (Duration) async -> Void = { try? await Task.sleep(for: $0) }
+    ) -> Bool {
+        guard let finderRunner, !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
+            LoreleiDiagLog.log("finder-check: refused, the prototype is off or Lorelei is busy")
+            return false
+        }
+        guard finderCheckAbort == nil else {
+            LoreleiDiagLog.log("finder-check: refused, the check has ended")
+            return false
+        }
+        guard let state = finderRunner.frontState(atPath: check.folder) else {
+            LoreleiDiagLog.log("finder-check: refused, the test folder is not in front")
+            return false
+        }
+        let place = state.place
+        guard finderCheckPlace == nil || finderCheckPlace == place else {
+            endFinderCheck("another window is in front")
+            return false
+        }
+        watchFinderCheck(in: place, with: finderRunner)
+
+        finderCheck = (FinderCheckReport(expected: check.expected, start: state), .now, [])
+        finderRunner.onCheckEvent = { [weak self] in self?.addToFinderCheck($0) }
+        finderRunner.beginListening(at: place)
+        let id = startFinderCheckRun(check.prompt, with: finderRunner)
+        let first = finderRun?.task
+        var second: Task<Void, Never>?
+        let interruption = check.interruption.map { interruption in
+            Task {
+                await sleep(interruption.delay)
+                guard finderCheckAbort == nil else { return }
+                guard finderRun?.id == id, !isAssistantTurnActive else {
+                    addToFinderCheck(.tooLate)
+                    return
+                }
+                guard let prompt = interruption.prompt else {
+                    addToFinderCheck(.stopped)
+                    stopCurrentRun()
+                    return
+                }
+                addToFinderCheck(.corrected)
+                finderRunner.beginListening(at: place)
+                guard await isInFinderCheckPlace(place, with: finderRunner) else { return }
+                guard !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
+                    endFinderCheck("Lorelei is busy")
+                    return
+                }
+                startFinderCheckRun(prompt, with: finderRunner)
+                second = finderRun?.task
+            }
+        }
+        finderCheckInterruption = interruption
+        finderCheckReport = Task {
+            await first?.value
+            await interruption?.value
+            await second?.value
+            finderCheck?.report.end = finderRunner.frontState()
+            let report = finderCheck?.report ?? FinderCheckReport(expected: check.expected, start: state)
+            LoreleiDiagLog.log("finder-check: result \(report.summary)")
+            if report.place == .lost { endFinderCheck("the test window was lost") }
+            return report
+        }
+        return true
+    }
+
+    private func addToFinderCheck(_ event: FinderCheckReport.Event) {
+        guard let start = finderCheck?.start else { return }
+        finderCheck?.report.add(event, at: start.duration(to: .now))
+        if event == .lost { endFinderCheck("the test window was lost") }
+        if finderCheck?.report.unwantedAfter.isEmpty == false { endFinderCheck("something taken back was still sent") }
+    }
+
+    private func isInFinderCheckPlace(
+        _ place: FinderWindowState.Place, with finderRunner: FinderCommandRunner
+    ) async -> Bool {
+        let deadline = ContinuousClock.now + .seconds(1)
+        while finderCheckAbort == nil {
+            switch FinderCheckPlace(finderRunner.frontState()?.place, comparedWith: place) {
+            case .same: return true
+            case .lost: addToFinderCheck(.lost)
+            case .unknown where ContinuousClock.now >= deadline: endFinderCheck("the test window could not be read")
+            case .unknown: try? await Task.sleep(for: .milliseconds(5))
+            }
+        }
+        return false
+    }
+
+    @discardableResult
+    private func startFinderCheckRun(_ prompt: String, with finderRunner: FinderCommandRunner) -> UUID {
+        let id = startFinderRun(prompt, with: finderRunner)
+        finderCheck?.runs.insert(id)
+        return id
+    }
+
+    private func watchFinderCheck(in place: FinderWindowState.Place, with finderRunner: FinderCommandRunner) {
+        guard finderCheckPlace == nil else { return }
+        finderCheckPlace = place
+        finderCheckWatch = Task { [weak self] in
+            var unreadableSince: ContinuousClock.Instant?
+            while !Task.isCancelled, let self, finderCheckAbort == nil {
+                switch finderRunner.standing(of: place) {
+                case .same:
+                    unreadableSince = nil
+                case .lost:
+                    addToFinderCheck(.lost)
+                    endFinderCheck("the test window was lost")
+                case .unknown where finderVoice != nil:
+                    let since = unreadableSince ?? .now
+                    unreadableSince = since
+                    if since.duration(to: .now) >= .seconds(1) { endFinderCheck("the test window could not be read") }
+                case .unknown:
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(25))
+            }
+        }
+    }
+
+    private func endFinderCheck(_ reason: String) {
+        guard finderCheckAbort == nil else { return }
+        finderCheckAbort = reason
+        LoreleiDiagLog.log("finder-check: ENDED, \(reason)")
+        if let id = finderRun?.id, finderVoice != nil || finderCheck?.runs.contains(id) == true { dropFinderRun() }
+        if let finderVoice {
+            dropSpeech()
+            if voiceSession?.isActive == true { finderVoice.note("session ended, \(reason)") }
+            voiceSession?.end()
+        }
+    }
+
+    // MARK: Finder by voice
+
+    func keepSpeechForFinderTrial() {
+        guard !isForFinderTrial else { return }
+        isForFinderTrial = true
+        voiceSession?.end()
+        dropSpeech()
+    }
+
+    @discardableResult
+    func startFinderVoiceTrial(
+        _ request: FinderVoiceTrialRequest,
+        log: @escaping (String) -> Void = { LoreleiDiagLog.log($0) }
+    ) -> Bool {
+        keepSpeechForFinderTrial()
+        guard let finderRunner, finderVoice == nil, finderCheckAbort == nil, !isAssistantTurnActive,
+              !buddyDictationManager.needsInitialPermissionPrompt,
+              let place = finderRunner.frontState(atPath: request.folder)?.place,
+              finderCheckPlace == nil || finderCheckPlace == place else {
+            log("finder-voice: refused")
+            return false
+        }
+        let trial = FinderVoiceTrial(place: place, request: request, log: log)
+        finderVoice = trial
+        finderRunner.confine(to: place) { [weak self] in self?.endFinderCheck("the test window was lost") }
+        buddyDictationManager.onNoTranscript = { trial.note("no transcript, \($0)") }
+        voiceSession?.onSpeech = { trial.hear($0) }
+        voiceSession?.onEvent = { [weak self] in
+            trial.noteSession($0) { self?.windowNow(comparedWith: place) ?? "-" }
+        }
+        watchFinderCheck(in: place, with: finderRunner)
+        trial.note("ready")
+        return true
+    }
+
+    private func handleShortcutTransition(
+        _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition, in trial: FinderVoiceTrial
+    ) {
+        guard tagged.kind == .command, let finderRunner else { return }
+        let keys = globalPushToTalkShortcutMonitor.commandKeyTimes
+        switch tagged.transition {
+        case .pressed:
+            guard finderCheckAbort == nil else { return }
+            guard !isAssistantTurnActive else { return endFinderCheck("Codex is busy") }
+            let standing = finderRunner.standing(of: trial.place)
+            guard standing != .lost else { return endFinderCheck("the test window was lost") }
+            guard standing == .same || voiceSession?.isActive == true else {
+                isCommandPressTaken = false
+                return trial.note("press ignored, the window cannot be read")
+            }
+            if let voiceSession {
+                trial.note("press \(voiceSession.isActive ? "ends" : "starts") the session")
+                finderRunner.onCheckEvent = { trial.note($0) }
+                return voiceSession.toggle()
+            }
+            let moment = finderVoiceMoment
+            let isTaken = !buddyDictationManager.isDictationInProgress
+            if isTaken {
+                trial.beginUtterance()
+                finderRunner.onCheckEvent = { trial.note($0) }
+            }
+            trial.note("key down", at: keys.down)
+            trial.note("press \(isTaken ? "taken" : "ignored") while=\(moment)")
+            handleCommandShortcutTransition(.pressed)
+            if finderCheckAbort != nil { dropSpeech() }
+        case .released:
+            guard voiceSession == nil else { return }
+            guard isCommandPressTaken else { return trial.note("ignored press released") }
+            trial.note("key up", at: keys.up)
+            trial.note("released")
+            handleCommandShortcutTransition(.released)
+            if let sound = buddyDictationManager.voiceMeter.reading {
+                trial.note("voice end noise=\(Int(sound.noiseDecibels))", at: sound.voiceEnd)
+                trial.note("audio end", at: sound.audioEnd)
+            }
+        case .none:
+            break
+        }
+    }
+
+    private var finderVoiceMoment: String {
+        if buddyDictationManager.isFinalizingTranscript { return "transcribing" }
+        if buddyDictationManager.isDictationInProgress { return "speaking" }
+        guard finderRun != nil else { return "idle" }
+        return finderVoice?.isUnderstood == true ? "changing" : "interpreting"
+    }
+
+    private func noteEndOfVoiceRun(_ id: UUID, utterance: Int?, outcome: FinderOutcome) {
+        guard let finderVoice, finderCheck?.runs.contains(id) != true else { return }
+        finderVoice.note("ended \(outcome.debugLabel) \(windowNow(comparedWith: finderVoice.place))", utterance: utterance)
+    }
+
+    private func windowNow(comparedWith start: FinderWindowState.Place) -> String {
+        let state = finderRunner?.frontState()
+        let place = FinderCheckPlace(state?.place, comparedWith: start)
+        return "place=\(place.rawValue) now=\(state?.view?.rawValue ?? "-"),\(state?.sort?.rawValue ?? "-")"
+    }
+
+    private func dropSpeech() {
+        isCommandPressTaken = false
+        pendingKeyboardShortcutStartTask?.cancel()
+        pendingKeyboardShortcutStartTask = nil
+        buddyDictationManager.cancelCurrentDictation()
+        overlayWindowManager.hideOverlay()
+        isOverlayVisible = false
+        cancelTranscribingWatchdog()
+        if !isAssistantTurnActive { runStatus = .idle }
+    }
+
+    func handleShortcutTransitionForTesting(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
+        handleShortcutTransition(.init(kind: .command, transition: transition))
+    }
+
+    var finderCheckAbortForTesting: String? { finderCheckAbort }
+
+    func finderCheckReportForTesting() async -> FinderCheckReport? {
+        await finderCheckReport?.value
+    }
+
+    func waitForFinderCheckForTesting() async {
+        await finderCheckInterruption?.value
+    }
+
+    func waitForFinderTaskForTesting() async {
+        await finderRun?.task.value
     }
 #endif
 
+    // MARK: - Finder on Apple's on-device model
+
+    private func beginFinderTurnIfNeeded() {
+        isFinderTurn = finderRunner?.beginListening() == true
+        steeredTurnID = activeTurn?.turnID
+        finderRun = nil
+    }
+
+    private func handleSpokenTranscript(_ transcript: String, isFinal: Bool = true) {
+        defer { isFinderTurn = false }
+        let isSteering = steeredTurnID != nil && steeredTurnID == activeTurn?.turnID
+#if DEBUG
+        if let finderVoice {
+            finderVoice.note("transcript final=\(isFinal ? "yes" : "no") sentence=\(finderVoice.number(of: transcript))")
+            guard isFinderTurn, !isSteering else { return endFinderCheck("the words were not for Finder") }
+        }
+#endif
+        guard isFinderTurn, !isSteering, let finderRunner else {
+            handleFinalTranscriptLocally(transcript)
+            return
+        }
+        guard isFinal else {
+            dropFinderRun()
+            cancelTranscribingWatchdog()
+            if !isAssistantTurnActive { runStatus = .idle }
+            showFinderMessage("I didn't get that. Try again.")
+#if DEBUG
+            finderVoice?.note("no transcript, cut short")
+#endif
+            return
+        }
+        startFinderRun(transcript, with: finderRunner)
+    }
+
+    @discardableResult
+    private func startFinderRun(_ transcript: String, with finderRunner: FinderCommandRunner) -> UUID {
+        cancelTranscribingWatchdog()
+        if !isAssistantTurnActive { runStatus = .working("Finder") }
+        let id = UUID()
+        let start = ContinuousClock.now
+        let run = finderRunner.start(transcript)
+#if DEBUG
+        let utterance = finderVoice?.utterance
+#endif
+        finderRun = (id, Task { @MainActor in
+            let outcome = await run.value
+#if DEBUG
+            noteEndOfVoiceRun(id, utterance: utterance, outcome: outcome)
+#endif
+            LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
+            guard finderRun?.id == id else { return }
+            finderRun = nil
+            if !isAssistantTurnActive { runStatus = .idle }
+            if let message = outcome.message { showFinderMessage(message) }
+        })
+        return id
+    }
+
+    private func dropFinderRun() {
+        finderRunner?.stop()
+        guard finderRun != nil else { return }
+        finderRun = nil
+        if !isAssistantTurnActive { runStatus = .idle }
+    }
+
+    private func showFinderMessage(_ message: String) {
+        if let presentFinderMessage {
+            presentFinderMessage(message)
+        } else {
+            dictationHUD.show(message, durationSeconds: 3)
+        }
+    }
+
     func stopCurrentRun() {
         speechOutput.stopSpeaking()
+        dropFinderRun()
+        voiceSession?.stopWork()
 
         guard currentResponseTask != nil
             || pendingCodexAppServerApproval != nil
@@ -973,6 +1391,7 @@ final class CompanionManager: ObservableObject {
     func simulateShortcutTransitionForTesting(_ transition: BuddyPushToTalkShortcut.ShortcutTransition) {
         switch transition {
         case .pressed:
+            beginFinderTurnIfNeeded()
             setRunStatusListening()
             if !isOverlayVisible {
                 overlayWindowManager.showOverlay(onScreens: NSScreen.screens, companionManager: self)
@@ -1083,6 +1502,7 @@ final class CompanionManager: ObservableObject {
         if drainingTurn?.taskID != responseTaskTracker.currentTaskID {
             currentResponseTask?.cancel()
         }
+        dropFinderRun()
         _ = resolvePendingCodexAppServerApproval(.cancel)
         lastTranscript = transcript
         if appendUserEntry {
@@ -1576,7 +1996,7 @@ final class CompanionManager: ObservableObject {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
         cancelTranscribingWatchdog()
-        let shouldPlayCue = runStatus != .listening
+        let shouldPlayCue = runStatus != .listening && !isFinderTurn
         runStatus = .listening
         if shouldPlayCue {
             audioFeedback.play(.listeningStarted, spokenSummary: nil)
@@ -1586,7 +2006,7 @@ final class CompanionManager: ObservableObject {
     private func setRunStatusTranscribing() {
         runStatusIdleReturnTask?.cancel()
         runStatusIdleReturnTask = nil
-        let shouldPlayCue = runStatus != .transcribing
+        let shouldPlayCue = runStatus != .transcribing && !isFinderTurn
         runStatus = .transcribing
         if shouldPlayCue {
             audioFeedback.play(.listeningEnded, spokenSummary: nil)
@@ -1598,6 +2018,7 @@ final class CompanionManager: ObservableObject {
         // Defense in depth: never steal an in-flight command turn's status.
         guard currentResponseTask == nil, pendingCodexAppServerApproval == nil else { return }
         ownsSystemDictationRunStatus = true
+        isFinderTurn = false
         setRunStatusListening()
     }
 
@@ -1902,6 +2323,7 @@ final class CompanionManager: ObservableObject {
             transport: liveCodexAppServerTransport,
             executor: codexAppServerExecutor
         )
+        dropFinderRun()
         currentResponseTask?.cancel()
         currentResponseTask = nil
         activeTurn = nil

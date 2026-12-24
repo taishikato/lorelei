@@ -18,6 +18,12 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         Never
     >()
 
+#if DEBUG
+    private(set) var commandKeyTimes: (down: ContinuousClock.Instant, up: ContinuousClock.Instant) = (.now, .now)
+#endif
+
+    let escapePublisher = PassthroughSubject<Void, Never>()
+
     private var globalEventTap: CFMachPort?
     private var globalEventTapRunLoopSource: CFRunLoopSource?
     private var releaseWatchdogTimer: Timer?
@@ -122,6 +128,9 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         }
 
         let eventKeyCode = UInt16(event.getIntegerValueField(.keyboardEventKeycode))
+        if eventType == .keyDown, eventKeyCode == 53, event.getIntegerValueField(.keyboardEventAutorepeat) == 0 {
+            escapePublisher.send()
+        }
         let taggedTransitions = BuddyPushToTalkShortcut.taggedShortcutTransitions(
             for: eventType,
             keyCode: eventKeyCode,
@@ -130,6 +139,11 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
             wasDictationShortcutPressed: isDictationShortcutPressed
         )
 
+#if DEBUG
+        for tagged in taggedTransitions where tagged.kind == .command {
+            noteCommandKey(tagged.transition, eventTimestamp: event.timestamp)
+        }
+#endif
         for tagged in taggedTransitions {
             let kind: BuddyPushToTalkShortcut.ShortcutKind = tagged.kind
             apply(kind: kind, transition: tagged.transition)
@@ -180,6 +194,17 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         }
     }
 
+#if DEBUG
+    private func noteCommandKey(_ transition: BuddyPushToTalkShortcut.ShortcutTransition, eventTimestamp: UInt64) {
+        // Both count nanoseconds of uptime.
+        let uptime = DispatchTime.now().uptimeNanoseconds
+        let age = uptime >= eventTimestamp ? uptime - eventTimestamp : .max
+        let oldestPlausibleAge: UInt64 = 2_000_000_000
+        let time = ContinuousClock.now - (age < oldestPlausibleAge ? .nanoseconds(Int64(age)) : .zero)
+        if transition == .pressed { commandKeyTimes.down = time } else { commandKeyTimes.up = time }
+    }
+#endif
+
     private func refreshCombinedPressedState() {
         isShortcutCurrentlyPressed = isCommandShortcutPressed || isDictationShortcutPressed
     }
@@ -220,6 +245,9 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
            ) {
             print("⚠️ Global push-to-talk: synthesizing missed command release (event tap dropped the key-up)")
             LoreleiDiagLog.log("shortcut: synthesizing missed command release")
+#if DEBUG
+            commandKeyTimes.up = .now
+#endif
             isCommandShortcutPressed = false
             taggedShortcutTransitionPublisher.send(
                 BuddyPushToTalkShortcut.TaggedShortcutTransition(kind: .command, transition: .released)

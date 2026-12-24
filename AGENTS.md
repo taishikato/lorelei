@@ -81,6 +81,7 @@ swift scripts/check-docs.swift
 
 - The tests need no real Codex process, microphone or macOS permission.
   Speech recognition, the App Server connection and desktop actions are protocols that the tests replace, for example with `FakeCodexAppServerTransport`.
+- Tests run inside the app, so guard code that shows a window or makes a sound with `UnitTestHost.isActive`.
 - A suite that touches `UserDefaults` uses its own suite name and calls `removePersistentDomain`.
 - New behavior gets tests in the style of the suites around it.
   A routing change extends the matrix in `CommandRouterTests`.

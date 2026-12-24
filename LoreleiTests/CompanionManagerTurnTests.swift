@@ -31,7 +31,8 @@ struct CompanionManagerTurnTests {
             workspaceSettingsStore: store,
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            overlayWindowManager: OverlayWindowManagerRecorder()
         )
 
         // Record every transition instead of polling: the scripted turn can
@@ -72,7 +73,8 @@ struct CompanionManagerTurnTests {
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            transcribingWatchdogDelay: .milliseconds(300)
+            transcribingWatchdogDelay: .milliseconds(300),
+            overlayWindowManager: OverlayWindowManagerRecorder()
         )
 
         manager.simulateShortcutTransitionForTesting(.pressed)
@@ -106,6 +108,7 @@ struct CompanionManagerTurnTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
+            overlayWindowManager: OverlayWindowManagerRecorder(),
             audioFeedback: audioFeedback
         )
 
@@ -140,6 +143,7 @@ struct CompanionManagerTurnTests {
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
             runStatusIdleReturnDelay: .seconds(60),
+            overlayWindowManager: OverlayWindowManagerRecorder(),
             audioFeedback: audioFeedback
         )
 
@@ -255,7 +259,8 @@ struct CompanionManagerTurnTests {
             workspaceSettingsStore: store,
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60)
+            runStatusIdleReturnDelay: .seconds(60),
+            overlayWindowManager: OverlayWindowManagerRecorder()
         )
 
         manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")

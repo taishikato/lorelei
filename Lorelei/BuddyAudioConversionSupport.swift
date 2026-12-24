@@ -8,7 +8,7 @@
 import AVFoundation
 import Foundation
 
-final class BuddyAudioBufferConverter {
+nonisolated final class BuddyAudioBufferConverter {
     private let targetAudioFormat: AVAudioFormat
     private var audioConverter: AVAudioConverter?
     private var currentInputFormatDescription: String?

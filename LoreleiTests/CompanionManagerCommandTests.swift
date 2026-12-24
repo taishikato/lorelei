@@ -626,7 +626,8 @@ struct CompanionManagerCommandTests {
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
             workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory()
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            overlayWindowManager: OverlayWindowManagerRecorder()
         )
 
         manager.seedConversationEntryForTesting(role: .user, text: "Hello")

@@ -37,15 +37,11 @@ final class BuddyAudioFeedback: BuddyAudioFeedbacking {
     func play(_ cue: BuddyAudioCue, spokenSummary: String?) {
         if cue == .listeningStarted {
             speechOutput.stopSpeaking()
-            if let soundName = soundName(for: cue) {
-                NSSound(named: soundName)?.play()
-            }
+            playSound(for: cue)
             return
         }
 
-        if let soundName = soundName(for: cue) {
-            NSSound(named: soundName)?.play()
-        }
+        playSound(for: cue)
 
         if cue == .approvalRequested {
             speechOutput.speak("Needs approval")
@@ -81,6 +77,11 @@ final class BuddyAudioFeedback: BuddyAudioFeedbacking {
         guard maxCharacters > 0 else { return "…" }
         let endIndex = sentence.index(sentence.startIndex, offsetBy: maxCharacters - 1)
         return "\(sentence[..<endIndex])…"
+    }
+
+    private func playSound(for cue: BuddyAudioCue) {
+        guard !UnitTestHost.isActive, let soundName = soundName(for: cue) else { return }
+        NSSound(named: soundName)?.play()
     }
 
     private func soundName(for cue: BuddyAudioCue) -> NSSound.Name? {

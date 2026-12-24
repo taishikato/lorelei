@@ -13,6 +13,13 @@ struct AXProbeRequest: Equatable {
     let wake: Bool
 }
 
+struct FinderCheckRequest {
+    let folder: String
+    let prompt: String
+    let expected: FinderGoal
+    let interruption: (delay: Duration, prompt: String?)?
+}
+
 enum LoreleiDebugURLHandler {
     static func debugPrompt(fromURL url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
@@ -34,6 +41,60 @@ enum LoreleiDebugURLHandler {
         }
         let wake = components.queryItems?.first(where: { $0.name == "wake" })?.value == "1"
         return AXProbeRequest(wake: wake)
+    }
+
+    static func finderCheckRequest(url: URL) -> FinderCheckRequest? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-check" else { return nil }
+        func value(_ name: String) -> String? {
+            components.queryItems?.first { $0.name == name }?.value
+        }
+        guard let folder = value("folder"), !folder.isEmpty, let prompt = value("prompt"),
+              let expect = value("expect") else { return nil }
+        var expected = FinderGoal()
+        for name in expect.split(separator: ",").map(String.init) where name != "none" {
+            if let view = FinderView(rawValue: name) {
+                expected.view = view
+            } else if let sort = FinderSort(rawValue: name) {
+                expected.sort = sort
+            } else {
+                return nil
+            }
+        }
+        let delay = value("after").flatMap(Int.init)
+        return FinderCheckRequest(
+            folder: folder,
+            prompt: prompt,
+            expected: expected,
+            interruption: delay.map { (.milliseconds($0), value("then")) }
+        )
+    }
+
+#if DEBUG
+    static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-voice",
+              let folder = components.queryItems?.first(where: { $0.name == "folder" })?.value, !folder.isEmpty
+        else { return nil }
+        let sentences = components.queryItems?.filter { $0.name == "say" }.compactMap(\.value) ?? []
+        return FinderVoiceTrialRequest(folder: folder, sentences: sentences, wordsFile: trialWordsFile())
+    }
+
+    static func trialWordsFile(
+        launchedWith arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
+    ) -> String? {
+        arguments["LoreleiFinderTrialWords"] as? String
+    }
+#endif
+
+    static func finderTraceFolder(url: URL) -> String? {
+        guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
+              components.scheme == "lorelei", components.host == "finder-trace" else { return nil }
+        return components.queryItems?.first { $0.name == "folder" }?.value
+    }
+
+    static func isFinderProbe(url: URL) -> Bool {
+        url.scheme == "lorelei" && url.host() == "finder-probe"
     }
 
     /// Parses `lorelei://wake-probe?on=1|0`. Returns nil when the host is not
@@ -79,18 +140,37 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
     private var onboardingWindowController: OnboardingWindowController?
     private var toolbarController: LoreleiToolbarController?
-    private let companionManager = CompanionManager()
+    private let companionManager = makeCompanionManager()
 #if DEBUG
     private let wakeWordProbe = WakeWordProbe()
 #endif
 
+    private static func makeCompanionManager() -> CompanionManager {
+        guard let runner = FinderCommandRunner.prototypeIfEnabled() else { return CompanionManager() }
+        guard !UserDefaults.standard.bool(forKey: "LoreleiFinderHoldToTalk") else {
+            return CompanionManager(finderRunner: runner)
+        }
+        let devices = AudioInputDeviceStore()
+        return CompanionManager(
+            buddyDictationManager: BuddyDictationManager(audioInputDeviceStore: devices),
+            finderRunner: runner,
+            voiceSession: VoiceSession(
+                runner: runner,
+                listener: AppleSpeechListener(capture: BuddyLiveMicrophoneCapture(audioInputDeviceStore: devices)),
+                requestAccess: BuddyLiveMicrophoneCapture.requestAccess
+            )
+        )
+    }
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        guard !UnitTestHost.isActive else { return }
         print("🎯 Lorelei: Starting...")
         print("🎯 Lorelei: Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown")")
 
         UserDefaults.standard.register(defaults: ["NSInitialToolTipDelay": 0])
 
         LoreleiAnalytics.capture(.appLaunched)
+        Task { await AudioPlugIns.list() }
 
         settingsWindowController = SettingsWindowController(companionManager: companionManager)
         onboardingWindowController = OnboardingWindowController(companionManager: companionManager)
@@ -101,6 +181,9 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             self?.toolbarController?.setExpanded(false)
             self?.settingsWindowController?.show()
         }
+#if DEBUG
+        if UserDefaults.standard.bool(forKey: "LoreleiFinderTrialOnly") { companionManager.keepSpeechForFinderTrial() }
+#endif
         companionManager.start()
 #if DEBUG
         NSAppleEventManager.shared().setEventHandler(
@@ -128,22 +211,7 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     /// Modern AppKit delivers scheme opens here; the kAEGetURL handler below
     /// stays as a fallback for Apple-Event senders.
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            if let request = LoreleiDebugURLHandler.axProbeRequest(url: url) {
-                AXFocusProbe.runAndLog(wake: request.wake)
-                continue
-            }
-            if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
-                if enabled {
-                    wakeWordProbe.start()
-                } else {
-                    wakeWordProbe.stop()
-                }
-                continue
-            }
-            guard let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) else { continue }
-            companionManager.handleDebugPrompt(prompt)
-        }
+        for url in urls { handleDebugURL(url) }
     }
 #endif
 
@@ -158,25 +226,29 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             return
         }
 
+        handleDebugURL(url)
+    }
+
+    private func handleDebugURL(_ url: URL) {
         if let request = LoreleiDebugURLHandler.axProbeRequest(url: url) {
             AXFocusProbe.runAndLog(wake: request.wake)
-            return
-        }
-
-        if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
+        } else if LoreleiDebugURLHandler.isFinderProbe(url: url) {
+            AXFinderWindow.probeAndLog()
+        } else if let folder = LoreleiDebugURLHandler.finderTraceFolder(url: url) {
+            Task { await AXFinderWindow.traceAndLog(inFolder: folder) }
+        } else if let check = LoreleiDebugURLHandler.finderCheckRequest(url: url) {
+            companionManager.runFinderCheck(check)
+        } else if let trial = LoreleiDebugURLHandler.finderVoiceTrialRequest(url: url) {
+            companionManager.startFinderVoiceTrial(trial)
+        } else if let enabled = LoreleiDebugURLHandler.wakeProbeRequest(url: url) {
             if enabled {
                 wakeWordProbe.start()
             } else {
                 wakeWordProbe.stop()
             }
-            return
+        } else if let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) {
+            companionManager.handleDebugPrompt(prompt)
         }
-
-        guard let prompt = LoreleiDebugURLHandler.debugPrompt(fromURL: url) else {
-            return
-        }
-
-        companionManager.handleDebugPrompt(prompt)
     }
 #endif
 
