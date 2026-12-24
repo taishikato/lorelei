@@ -1729,6 +1729,12 @@ struct SpeechEngineTests {
         #expect(await kinds() == ["began", "not heard"])
     }
 
+    @Test func aLostMicrophoneIsToldOnce() async {
+        engine.fail()
+        engine.fail()
+        #expect(await kinds() == ["failed"])
+    }
+
     /// The rest of a voice whose beginning is lost is no request.
     @Test func aNewVoiceIsHeardAfterALostOne() async {
         play(1, loud: false)
