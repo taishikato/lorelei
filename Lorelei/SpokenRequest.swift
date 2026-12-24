@@ -132,6 +132,12 @@ nonisolated struct SpokenRequest: Sendable {
         if isThanks { return .goOn }
 
         var text = words, before: String? = ""
+        // After a long pause the old half is all that was heard of a request
+        // that is now said again, or of another one.
+        if let old = unfinished, began > old.asks, Self.isBegun(spoken),
+           case let half = Self.plain(old.text), Self.isBegun(half), !Self.isNegated(half) {
+            unfinished = nil
+        }
         // 'Sort by' and then 'no, icons' does not sort by anything.
         let startsOver = unfinished.map { question != nil || Self.isBegun(Self.plain($0.text)) && !Self.isNegated(Self.plain($0.text)) } ?? false
             && Self.correction(in: spoken) != nil

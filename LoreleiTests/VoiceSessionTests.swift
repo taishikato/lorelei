@@ -1074,6 +1074,31 @@ struct SpokenRequestTests {
             == .request("Do not sort these files By size.", isAddressed: true))
     }
 
+    /// Half a request may be all that was heard of the last one.
+    @Test func aNewRequestDoesNotGoOnFromAnOldHalf() {
+        var spoken = SpokenRequest()
+        func hear(
+            _ words: String, from began: Int, to ended: Int, isMoreComing: Bool = false, together: HeardSpeech.Together? = nil
+        ) -> SpokenRequest.Meaning {
+            spoken.hear(
+                words, began: start + .milliseconds(began), ended: start + .milliseconds(ended),
+                isMoreComing: isMoreComing, together: together
+            )
+        }
+        #expect(hear("Switch", from: 0, to: 700) == .unfinished)
+        #expect(hear("Show these", from: 4_600, to: 4_900, isMoreComing: true) == .unfinished)
+        #expect(hear(
+            "as a lift and sort by kind", from: 5_100, to: 6_800,
+            together: .init(words: "Show these as a list and sort by kind", began: start + .milliseconds(4_600))
+        ) == .request("Show these as a list and sort by kind", isAddressed: true))
+    }
+
+    /// A 'no' is never dropped, however long the pause.
+    @Test func aNewRequestStillGoesOnFromARefusal() {
+        #expect(hear([(0, "Show these but do not"), (2_000, "sort by size")]).last
+            == .request("Show these but do not sort by size", isAddressed: true))
+    }
+
     @Test(arguments: ["actually no sort by size", "No sort by size", "sorry I meant sort by size"])
     func aCorrectionIsNoStory(_ words: String) {
         guard case .request(let text, _)? = hear([(0, "Sort by name"), (300, words)]).last else {
