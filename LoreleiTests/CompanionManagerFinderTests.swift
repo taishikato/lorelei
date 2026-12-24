@@ -300,14 +300,13 @@ struct FinderCheckTests {
         _ prompt: String = "Show this folder as a list and sort by size.",
         in folder: String = folder,
         expecting expected: FinderGoal = FinderGoal(view: .list, sort: .size),
-        then second: Second? = nil,
-        after delay: Duration = .milliseconds(1)
+        then second: Second? = nil
     ) -> Bool {
         manager.runFinderCheck(FinderCheckRequest(
             folder: folder,
             prompt: prompt,
             expected: expected,
-            interruption: second.map { (delay, $0 == .correction ? "Actually, sort by name." : nil) }
+            interruption: second.map { (.milliseconds(1), $0 == .correction ? "Actually, sort by name." : nil) }
         ))
     }
 
@@ -418,8 +417,10 @@ struct FinderCheckTests {
     }
 
     @Test func correctionAfterTheRunEndedDoesNothing() async {
-        #expect(check(then: .correction, after: .seconds(1)))
+        let moment = Moment()
+        #expect(checkCorrected(at: moment))
         await manager.waitForFinderTaskForTesting()
+        moment.fire()
         await manager.waitForFinderCheckForTesting()
         #expect(window.pressed == [.view(.list), .sort(.size)])
     }
@@ -451,7 +452,10 @@ struct FinderCheckTests {
     }
 
     @Test func reportsACorrectionThatCameTooLate() async throws {
-        #expect(check(expecting: Self.corrected, then: .correction, after: .seconds(2)))
+        let moment = Moment()
+        #expect(checkCorrected(at: moment))
+        await manager.waitForFinderTaskForTesting()
+        moment.fire()
         let report = try #require(await manager.finderCheckReportForTesting())
         #expect(report.events.last?.event == .tooLate)
         #expect(report.goal == .missed)
@@ -543,11 +547,11 @@ struct FinderCheckTests {
         window.afterPress = { step in
             guard step == .view(.list) else { return }
             window.move(to: nil)
-            moment.fire()
-            Task {
-                try? await Task.sleep(for: .milliseconds(50))
+            window.afterRead = {
+                window.afterRead = nil
                 window.move(to: home)
             }
+            moment.fire()
         }
         #expect(checkCorrected(at: moment))
         #expect(try #require(await manager.finderCheckReportForTesting()).goal == .reached)
