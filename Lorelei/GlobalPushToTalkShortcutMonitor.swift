@@ -199,7 +199,8 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
         // Both count nanoseconds of uptime.
         let uptime = DispatchTime.now().uptimeNanoseconds
         let age = uptime >= eventTimestamp ? uptime - eventTimestamp : .max
-        let time = ContinuousClock.now - (age < 2_000_000_000 ? .nanoseconds(Int64(age)) : .zero)
+        let oldestPlausibleAge: UInt64 = 2_000_000_000
+        let time = ContinuousClock.now - (age < oldestPlausibleAge ? .nanoseconds(Int64(age)) : .zero)
         if transition == .pressed { commandKeyTimes.down = time } else { commandKeyTimes.up = time }
     }
 #endif

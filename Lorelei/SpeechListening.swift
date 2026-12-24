@@ -217,7 +217,7 @@ nonisolated final class SpeechEngine: Sendable {
         var leftover: [Int16] = []
         var recent: [Slice] = []
         var trailing = 0
-        var isIgnoring = false
+        var hasLostBeginning = false
         var began = ContinuousClock.now
         var start: Int64 = 0
         var previous: Voice?
@@ -234,13 +234,14 @@ nonisolated final class SpeechEngine: Sendable {
     private static let rate = 16_000.0
     private static let sliceSamples = Int(rate * VoiceActivityDetector.sliceSeconds)
     private static let recentSlices = 15
-    private static let trailingSlices = 10
+    private static let slicesToPromptFinalizing = 10
     static let longestWait = Int(12 / VoiceActivityDetector.sliceSeconds)
-    private static let patience = Duration.seconds(1)
+    private static let finalizingTimeout = Duration.seconds(1)
     /// Results can arrive just after the call that asked for them returns.
     private static let grace = Duration.milliseconds(60)
     private static let shortPause = Duration.milliseconds(400)
-    private static let pairPatience = Duration.milliseconds(300)
+    private static let samplesNeverAskedFor: Int64 = 1
+    private static let pairTimeout = Duration.milliseconds(300)
 
     private let state = OSAllocatedUnfairLock(uncheckedState: State())
     private let heard: AsyncStream<HeardSpeech>.Continuation
@@ -345,17 +346,17 @@ nonisolated final class SpeechEngine: Sendable {
         let wasSpeaking = state.detector.isSpeaking
         let event = state.detector.hear(slice.level)
         if wasSpeaking {
-            if !state.isIgnoring { feed(slice, &state) }
-            if state.isIgnoring {
+            if !state.hasLostBeginning { feed(slice, &state) }
+            if state.hasLostBeginning {
                 guard event == .paused else { return [] }
-                state.isIgnoring = false
+                state.hasLostBeginning = false
                 heard.yield(.words(nil, began: state.began, ended: slice.heardAt))
                 return []
             }
         } else if state.trailing > 0 {
             state.trailing -= 1
             feed(slice, &state)
-            state.isIgnoring = false
+            state.hasLostBeginning = false
         } else {
             state.recent.append(slice)
             if state.recent.count > Self.recentSlices { state.recent.removeFirst() }
@@ -373,7 +374,7 @@ nonisolated final class SpeechEngine: Sendable {
             state.pairs.forget(before: state.start)
             return [(.whole, previous.end)]
         case .paused:
-            state.trailing = Self.trailingSlices
+            state.trailing = Self.slicesToPromptFinalizing
             let quiet = Double(VoiceActivityDetector.slicesToPause) * VoiceActivityDetector.sliceSeconds
             let ended = slice.heardAt - .seconds(quiet), end = state.fed
             state.parts.pause(at: end, began: state.began, ended: ended)
@@ -406,7 +407,7 @@ nonisolated final class SpeechEngine: Sendable {
         } else {
             state.parts.giveUp(at: state.fed).forEach { heard.yield($0) }
             forgetSound(&state)
-            state.isIgnoring = true
+            state.hasLostBeginning = true
         }
     }
 
@@ -432,7 +433,7 @@ nonisolated final class SpeechEngine: Sendable {
         Task {
             do {
                 // At the very end it would wait for sound that comes after.
-                try await analyzer.finalize(through: CMTime(value: end - 1, timescale: CMTimeScale(Self.rate)))
+                try await analyzer.finalize(through: CMTime(value: end - Self.samplesNeverAskedFor, timescale: CMTimeScale(Self.rate)))
                 try await Task.sleep(for: Self.grace)
                 deliver(from: ear) { $0.finish(through: end) }
             } catch {
@@ -440,7 +441,7 @@ nonisolated final class SpeechEngine: Sendable {
             }
         }
         Task {
-            try? await Task.sleep(for: ear == .quick ? Self.patience : Self.pairPatience)
+            try? await Task.sleep(for: ear == .quick ? Self.finalizingTimeout : Self.pairTimeout)
             deliver(from: ear) { $0.giveUp(at: end) }
         }
     }
@@ -448,7 +449,7 @@ nonisolated final class SpeechEngine: Sendable {
     private func take(_ words: SpeechParts.Word, from ear: Ear, finalizedThrough: Int64) {
         deliver(from: ear) { parts in
             parts.add(words)
-            return parts.finish(through: finalizedThrough + 1)
+            return parts.finish(through: finalizedThrough + Self.samplesNeverAskedFor)
         }
     }
 
@@ -469,7 +470,7 @@ nonisolated final class SpeechEngine: Sendable {
         let end = state.withLockUnchecked { state in
             state.detector = VoiceActivityDetector()
             state.leftover = []
-            state.isIgnoring = false
+            state.hasLostBeginning = false
             forgetSound(&state)
             state.level = 0
             return state.fed
