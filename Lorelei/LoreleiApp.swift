@@ -2,9 +2,6 @@
 //  LoreleiApp.swift
 //  Lorelei
 //
-//  Accessory companion app. It waits in the menu bar, whose menu opens the
-//  agent panel and a standard macOS settings window.
-//
 
 import AppKit
 import SwiftUI
@@ -144,8 +141,6 @@ struct LoreleiApp: App {
     }
 }
 
-/// Manages the companion lifecycle: creates the menu bar item, settings
-/// window controller, and companion voice pipeline on launch.
 @MainActor
 final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindowController: SettingsWindowController?
@@ -228,7 +223,6 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func openSettings() {
-        // Collapse the floating panel so it doesn't sit over the window.
         toolbarController?.setExpanded(false)
         settingsWindowController?.show()
     }

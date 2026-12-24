@@ -793,7 +793,6 @@ struct VoiceSessionShortcutTests {
         #expect(session.microphone == .listening)
     }
 
-    /// Dictation pastes into the field that has the keyboard.
     @Test(arguments: [true, false]) func opensNoFieldWhileDictationRecords(_ isActive: Bool) async throws {
         if isActive {
             try await start()
@@ -816,7 +815,6 @@ struct VoiceSessionShortcutTests {
         #expect(session.isTyping)
     }
 
-    /// The keyboard may be in the document again when dictation begins.
     @Test func leavesTheKeyboardWhereItIsWhileDictationRecords() async throws {
         try await start()
         session.beginTyping()

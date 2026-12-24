@@ -5,7 +5,6 @@
 
 import Foundation
 
-/// What Lorelei may say something about. It plays no sound effects.
 nonisolated enum BuddyAudioCue: Equatable, Sendable {
     case listeningStarted
     case runSucceeded

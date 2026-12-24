@@ -155,7 +155,6 @@ final class FakeDictationSelectionEditor: DictationSelectionEditing {
 
 @MainActor
 struct SystemDictationControllerTests {
-    /// The microphone is free long before the tidied up text is pasted.
     @Test func isBusyUntilTheLastPaste() async throws {
         let listener = FakeSystemDictationListener()
         let inserter = FakeDictationTextInserter()

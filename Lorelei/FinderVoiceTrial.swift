@@ -107,8 +107,6 @@ final class FinderVoiceTrial {
         note(FinderCheckReport.label(event), utterance: voices.isEmpty ? nil : requested)
     }
 
-    /// Nothing on the screen moves while the main thread is stuck, whatever
-    /// the session has got to by then.
     func watchMainThread(longerThan limit: Duration = .milliseconds(50)) {
         Task.detached(priority: .high) { [weak self] in
             while self != nil {
@@ -121,8 +119,6 @@ final class FinderVoiceTrial {
         }
     }
 
-    /// The quietest and the loudest sound of each second. Tells a noisy room
-    /// from a voice that was not understood.
     func watchSound(_ level: @escaping @MainActor () -> Float) {
         Task { [weak self] in
             while self != nil {

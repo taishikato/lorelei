@@ -40,7 +40,6 @@ enum BuddyPushToTalkShortcut {
             }
         }
 
-        /// As menus write it.
         var keySymbols: String {
             switch self {
             case .shiftFunction: "⇧fn"

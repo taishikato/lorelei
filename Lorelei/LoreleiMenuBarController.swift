@@ -2,9 +2,6 @@
 //  LoreleiMenuBarController.swift
 //  Lorelei
 //
-//  All that is left on the screen while nobody talks to Lorelei: its symbol
-//  in the menu bar, with a menu for everything that is not about talking.
-//
 
 import AppKit
 
@@ -36,7 +33,6 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
         self.item = item
     }
 
-    /// The menu says what is true at the moment it opens.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
         menu.autoenablesItems = false
@@ -52,7 +48,6 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
             }
             talk.badge = NSMenuItemBadge(string: keys)
             let type = ActionMenuItem("Type a Request…") { session.beginTyping() }
-            // What is on can always be turned off.
             talk.isEnabled = session.isActive || session.canListen()
             type.isEnabled = session.canType() && talk.isEnabled
             items += [talk, type]
@@ -99,8 +94,6 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
         return menu
     }
 
-    /// The ribbon of the app icon, folded over itself. Where the front part
-    /// passes over the back one a gap is cut, as in the symbols of macOS.
     static let symbol: NSImage = {
         let image = NSImage(size: NSSize(width: 18, height: 18), flipped: true) { _ in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
@@ -137,7 +130,6 @@ final class LoreleiMenuBarController: NSObject, NSMenuDelegate {
     }()
 }
 
-/// A menu item that carries its own action.
 final class ActionMenuItem: NSMenuItem {
     private let run: @MainActor @Sendable () -> Void
 
