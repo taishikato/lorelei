@@ -2,16 +2,12 @@
 //  AXFinderWindow.swift
 //  Lorelei
 //
-//  Reads and changes the front Finder window through its View menu.
-//
 
 import AppKit
 import ApplicationServices
 
 /// Finder gives its menu items no stable name for accessibility, only their
-/// titles, so this needs Finder in English. In another language nothing is
-/// found and nothing is pressed.
-/// The checkmarks tell the current view and sort order.
+/// titles, so this needs Finder in English.
 @MainActor
 final class AXFinderWindow: FinderWindowControlling {
     private static let views: [String: FinderView] = [
@@ -30,8 +26,8 @@ final class AXFinderWindow: FinderWindowControlling {
         "Date Last Opened": .dateLastOpened,
         "Tags": .tags
     ]
-    /// What the window draws, by identifier. The menu's checkmark for the
-    /// view follows up to a second later; the one for the order does not.
+    /// The menu's checkmark for the view follows up to a second later; the one
+    /// for the order does not.
     private static let drawnViews: [String: FinderView] = [
         "IconView": .icons, "ListView": .list, "ColumnView": .columns, "GalleryView": .gallery
     ]
@@ -40,9 +36,8 @@ final class AXFinderWindow: FinderWindowControlling {
         uniqueKeysWithValues: views.map { (.view($1), $0) } + sorts.map { (.sort($1), $0) }
     )
 
-    /// Found by the last read, for the press that follows it. Never kept
-    /// longer: a change of view rebuilds Sort By, and an old item then
-    /// stands for another command.
+    /// A change of view rebuilds Sort By, and an old item then stands for
+    /// another command.
     private var items: [FinderStep: AXUIElement] = [:]
 
     var isFinderInFront: Bool {
@@ -97,14 +92,11 @@ final class AXFinderWindow: FinderWindowControlling {
         })
     }
 
-    /// The path goes on to whatever is selected, past the folder the window
-    /// is named after. With that name in it twice, it could be either.
     nonisolated static func folder(titled title: String, inPath path: [(name: String, url: URL)]) -> String? {
         let matches = path.filter { $0.name == title }
         return matches.count == 1 ? matches[0].url.absoluteString : nil
     }
 
-    /// Everything beside the sidebar.
     private func content(of window: AXUIElement) throws -> AXUIElement? {
         guard let sides = try child(of: window, role: kAXSplitGroupRole) else { return nil }
         return try child(of: sides, role: kAXSplitGroupRole)
@@ -113,7 +105,6 @@ final class AXFinderWindow: FinderWindowControlling {
     private func drawnView(in element: AXUIElement, depth: Int = 0) throws -> FinderView? {
         for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
             if let id: String = try child.value(kAXIdentifierAttribute), let view = Self.drawnViews[id] { return view }
-            // The items are in there, and a folder can hold thousands.
             let role: String? = try child.value(kAXRoleAttribute)
             guard depth < 3, role != kAXListRole, role != kAXOutlineRole else { continue }
             if let view = try drawnView(in: child, depth: depth + 1) { return view }
@@ -151,11 +142,8 @@ final class AXFinderWindow: FinderWindowControlling {
         if let drawn {
             state.view = drawn
         } else if state.view == .icons || state.view == .list {
-            // These are always recognized, so this is an old mark.
             state.view = nil
         }
-        // Without any view command enabled this is the desktop, a sheet or
-        // another window that is not a folder.
         return state.available.contains(where: \.isView) ? state : nil
     }
 
@@ -179,7 +167,6 @@ final class AXFinderWindow: FinderWindowControlling {
         return found
     }
 
-    /// The items of the menu that opens from this item.
     private func entries(of item: AXUIElement) throws -> [(title: String, item: AXUIElement)] {
         let menus: [AXUIElement] = try item.value(kAXChildrenAttribute) ?? []
         return try menus.flatMap { menu -> [AXUIElement] in try menu.value(kAXChildrenAttribute) ?? [] }
@@ -192,8 +179,6 @@ final class AXFinderWindow: FinderWindowControlling {
 
 #if DEBUG
 extension AXFinderWindow {
-    /// Reads the front Finder window twice, presses nothing, and logs what
-    /// was found without the folder's name.
     static func probeAndLog() {
         let window = AXFinderWindow()
         guard window.isFinderInFront else {
@@ -223,8 +208,6 @@ extension AXFinderWindow {
         window.logWhetherItemsTellTheFolder()
     }
 
-    /// The path bar is hidden by default, so it matters whether the files in
-    /// the window tell their folder too. Logs roles only, never a name.
     private func logWhetherItemsTellTheFolder() {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let front: AXUIElement = try? AXUIElementCreateApplication(app.processIdentifier)
@@ -257,8 +240,6 @@ extension AXFinderWindow {
     }
 }
 
-/// How Finder itself behaves around a command, with nothing of the runner in
-/// between. Changes the view and sort order of one test folder.
 extension AXFinderWindow {
     static func traceAndLog(inFolder path: String) async {
         func log(_ text: String) { LoreleiDiagLog.log("finder-trace: \(text)") }
@@ -317,14 +298,12 @@ extension AXFinderWindow {
             + FinderSort.allCases.map { describe($0.rawValue, .sort($0)) }).joined(separator: ", ")
     }
 
-    /// Which view the window really draws, and which column a list sorts by.
     private func contentLabel() throws -> String {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let front: AXUIElement = try AXUIElementCreateApplication(app.processIdentifier)
                   .value(kAXFocusedWindowAttribute),
               let content = try content(of: front) else { return "none" }
         var found: [String] = [], outline: [String] = []
-        // Identifiers of items are file names, so only two kinds are kept.
         func look(_ element: AXUIElement, _ depth: Int) throws {
             for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
                 let role: String? = try child.value(kAXRoleAttribute)
@@ -356,8 +335,8 @@ private extension FinderStep {
 private struct FinderNotResponding: Error {}
 
 private extension AXUIElement {
-    /// Finder can hang on a slow volume. The timeout holds for one element
-    /// only, and the first one missed ends the whole read.
+    /// The timeout holds for one element only, and the first one missed ends
+    /// the whole read.
     func value<T>(_ attribute: String) throws -> T? {
         AXUIElementSetMessagingTimeout(self, 0.5)
         var value: CFTypeRef?

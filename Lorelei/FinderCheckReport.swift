@@ -2,16 +2,12 @@
 //  FinderCheckReport.swift
 //  Lorelei
 //
-//  What a finder-check did on the way, not only how the window ended up.
-//
 
 #if DEBUG
 import Foundation
 
-/// Whether the front window is still the one a check started in.
 nonisolated enum FinderCheckPlace: String, Sendable {
     case same, lost
-    /// Finder does not tell right now, so nothing can be said about it.
     case unknown
 
     init(_ now: FinderWindowState.Place?, comparedWith start: FinderWindowState.Place) {
@@ -22,22 +18,14 @@ nonisolated enum FinderCheckPlace: String, Sendable {
     }
 }
 
-/// Scores several things apart: whether it stayed in its window, whether the
-/// interruption landed, what was understood, how the window ended up and
-/// which presses nobody wanted. A window that ends up right can still have
-/// flickered through a wrong sort order, or be right by accident.
 nonisolated struct FinderCheckReport: Sendable {
     enum Understood: String, Sendable {
         case change, question, stop, unsupported, unclear, incomplete, failed
     }
 
-    /// How the words were turned into a request.
     enum Reading: String, Sendable {
-        /// A set phrase, read without the model.
         case phrase
-        /// The model had begun while the user was still speaking.
         case guess
-        /// It had, but the words then came out different.
         case wrongGuess
         case model
     }
@@ -47,15 +35,11 @@ nonisolated struct FinderCheckReport: Sendable {
         case reading(Reading)
         case understood(Understood)
         case pressed(FinderStep)
-        /// The window was seen to show it.
         case shown(FinderStep)
-        /// Finder's menu does not offer it in this window.
         case unavailable(FinderStep)
-        /// It was sent, and the window never showed it.
         case unchanged(FinderStep)
         case corrected
         case stopped
-        /// The request had ended before it could be interrupted.
         case tooLate
         case lost
     }
@@ -66,7 +50,6 @@ nonisolated struct FinderCheckReport: Sendable {
 
     let expected: FinderGoal
     let start: FinderWindowState
-    /// Whatever window is in front at the end. Nil when none can be read.
     var end: FinderWindowState?
     private(set) var events: [(event: Event, at: Duration)] = []
 
@@ -79,7 +62,6 @@ nonisolated struct FinderCheckReport: Sendable {
         events.append((event, time))
     }
 
-    /// Being back at the end does not make up for having left.
     var place: FinderCheckPlace {
         events.contains { $0.event == .lost } ? .lost : FinderCheckPlace(end?.place, comparedWith: start.place)
     }
@@ -95,16 +77,13 @@ nonisolated struct FinderCheckReport: Sendable {
         events.compactMap { if case .understood(let kind) = $0.event { kind } else { nil } }
     }
 
-    /// Already sent when the user changed their mind. Slow, not wrong.
     var unwantedBefore: [FinderStep] { presses(in: events[..<interruption]).filter(isUnwanted) }
 
-    /// Sent once they had. Always a bug, and after Stop so is any press.
     var unwantedAfter: [FinderStep] {
         let later = events[interruption...]
         return later.first?.event == .stopped ? presses(in: later) : presses(in: later).filter(isUnwanted)
     }
 
-    /// Without the folder or the words, like every log line.
     var summary: String {
         let interrupted = events.indices.contains(interruption) ? "\(events[interruption].event)" : "none"
         let kinds = understood.isEmpty ? "none" : understood.map(\.rawValue).joined(separator: ",")

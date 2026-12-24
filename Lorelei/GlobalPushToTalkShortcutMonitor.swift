@@ -19,8 +19,6 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
     >()
 
 #if DEBUG
-    /// When the keys moved, which is before anything here ran if the main
-    /// thread was busy.
     private(set) var commandKeyTimes: (down: ContinuousClock.Instant, up: ContinuousClock.Instant) = (.now, .now)
 #endif
 
@@ -198,8 +196,7 @@ final class GlobalPushToTalkShortcutMonitor: ObservableObject {
 
 #if DEBUG
     private func noteCommandKey(_ transition: BuddyPushToTalkShortcut.ShortcutTransition, eventTimestamp: UInt64) {
-        // Both count nanoseconds of uptime. An event from the future, or an
-        // old one, means they do not after all.
+        // Both count nanoseconds of uptime.
         let uptime = DispatchTime.now().uptimeNanoseconds
         let age = uptime >= eventTimestamp ? uptime - eventTimestamp : .max
         let time = ContinuousClock.now - (age < 2_000_000_000 ? .nanoseconds(Int64(age)) : .zero)

@@ -2,9 +2,6 @@
 //  VoiceSessionTests.swift
 //  LoreleiTests
 //
-//  A whole conversation with one press of the shortcut, with a scripted
-//  listener in place of the microphone and the recognizer.
-//
 
 import AppKit
 import AVFoundation
@@ -44,7 +41,6 @@ private final class ScriptedListener: SpeechListening {
 
     func fail() { onHeard?(.failed) }
 
-    /// Spoken now, heard of only when the result is called.
     func delayed(_ words: String) -> () -> Void {
         let voice = ContinuousClock.now
         return { [onHeard] in
@@ -110,7 +106,6 @@ struct VoiceSessionTests {
         #expect(interpreter.asked == ["Actually, sort by name"])
     }
 
-    /// Finished, still going on, or waiting for an answer.
     @Test(arguments: ["done", "running", "asked"], [
         ("Never mind the list.", nil), ("No icons.", "Which view?"), ("No, icons.", "Which view?"),
         ("Forget it, no tags.", "Sort by what?"), ("Never mind the size", nil)
@@ -149,7 +144,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.sort(.name), .view(.columns)])
     }
 
-    /// What the correction left alone still counts.
     @Test func anAnswerKeepsTheRestOfWhatWasHeld() async throws {
         try await start()
         var voice: ContinuousClock.Instant?
@@ -163,7 +157,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.view(.list), .view(.icons), .sort(.size)])
     }
 
-    /// The view was misheard. Nothing is done by halves, and one word is enough.
     @Test(arguments: ["List.", "As a list", "the list, please"]) func asksOnlyForWhatWasMisheard(_ answer: String) async throws {
         let words = "Show this folder as a lift and sort by size."
         interpreter.answers[words] = .incomplete(FinderAsk(sort: .set(.size)), .view)
@@ -193,7 +186,6 @@ struct VoiceSessionTests {
         #expect(session.message != "Which view?")
     }
 
-    /// Nothing moves in the window, so it has to be said.
     @Test func saysWhatWasLikeThatAlready() async throws {
         try await start()
         say("Sort by kind")
@@ -208,7 +200,6 @@ struct VoiceSessionTests {
         #expect(session.message == "Already in list view" && session.detail == "Sorted by size")
     }
 
-    /// A word overheard next would complete it.
     @Test func halfARequestInAConversationIsNotAskedAbout() async throws {
         let talk = "Put everyone's lunch orders in a list before you go."
         interpreter.answers[talk] = .incomplete(FinderAsk(view: .set(.list)), .sort)
@@ -233,7 +224,6 @@ struct VoiceSessionTests {
         #expect(session.message == "Sorted by name" && session.detail == nil)
     }
 
-    /// Nothing may be sent once someone speaks, long before the words come.
     @Test func aVoiceHoldsTheRestBeforeItsWordsAreKnown() async throws {
         try await start()
         var voice: ContinuousClock.Instant?
@@ -248,8 +238,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// 'Stop' has been heard as nothing at all, so silence is no permission
-    /// to go on.
     @Test(arguments: ["", "thought my aim", nil]) func neverResumesWhatWasHeld(_ words: String?) async throws {
         interpreter.answers["show these files in rows of text"] = .change(FinderAsk(FinderGoal(view: .list)))
         let gate = SleepGate()
@@ -264,10 +252,8 @@ struct VoiceSessionTests {
         #expect(session.microphone == .listening)
     }
 
-    /// 'Please' after a pause takes nothing back.
     @Test func pleaseLetsItGoOn() async throws {
         try await start()
-        // Both arrive before the first request gets to do anything.
         say("sort this folder by name")
         say("Please.")
         try await settle()
@@ -275,7 +261,6 @@ struct VoiceSessionTests {
         #expect(session.message == "Sorted by name")
     }
 
-    /// Someone in the room said something like a request, and went on.
     @Test func doesNotTalkIntoAConversation() async throws {
         interpreter.slow["Could you crack the window open?"] = SleepGate()
         try await start()
@@ -318,7 +303,6 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// The second half began in another folder before the first was heard.
     @Test func wordsBelongWhereTheirVoiceBegan() async throws {
         try await start()
         let first = listener.begin()
@@ -330,7 +314,6 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// 'Stop' is understood only after the next sentence began.
     @Test(arguments: [0, 1, 2, 3]) func aLateStopDoesNotMoveTheNextRequest(_ step: Int) async throws {
         let isMoving = step > 0
         try await start()
@@ -342,7 +325,6 @@ struct VoiceSessionTests {
         listener.finish(first, "Stop.")
         listener.finish(second, "Sort by name.")
         try await settle()
-        // Staying, or starting to speak in the other folder, is fine.
         #expect(window.pressed == (isMoving && step != 3 ? [] : [.sort(.name)]))
         #expect(session.work == .none)
     }
@@ -367,7 +349,6 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// The words are known, so no voice is left to drop. The list is.
     @Test(arguments: [true, false]) func muteForgetsWhatAVoiceHeld(_ isMuted: Bool) async throws {
         try await start()
         var voice: ContinuousClock.Instant?
@@ -384,7 +365,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.view(.list), .view(.icons)] + (isMuted ? [] : [.sort(.size)]))
     }
 
-    /// The question goes away in another folder, and all it was about with it.
     @Test func aHeldRequestGoesWithItsQuestion() async throws {
         try await start()
         let gate = SleepGate()
@@ -403,7 +383,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.sort(.name)])
     }
 
-    /// Someone else talks while the question is on screen.
     @Test(arguments: ["They lined the pumpkins up", "they lined the pumpkins off", "What a day", "No big deal"])
     func talkIsNoAnswer(_ talk: String) async throws {
         try await start()
@@ -452,7 +431,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.sort(.name)])
     }
 
-    /// 'Oh.' alone neither lets the held request go on nor ends it for good.
     @Test func hesitationResumesNothing() async throws {
         try await start()
         say("Sort by size")
@@ -462,7 +440,6 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// A cough neither ends the wait nor makes it longer.
     @Test func aCoughDoesNotLeaveWordsWaiting() async throws {
         try await start()
         say("Sort this by")
@@ -511,7 +488,6 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.sort(.size)])
     }
 
-    /// The Mac was slow, and everything arrives after the unmute.
     @Test func aVoiceFromWhileMutedIsTooLate() async throws {
         try await start()
         session.toggleMute()
@@ -522,7 +498,6 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// The work stops at once and the session follows.
     @Test func stopListeningInTwoPartsEndsTheSession() async throws {
         try await start()
         say("Stop")
@@ -548,7 +523,6 @@ struct VoiceSessionTests {
         #expect(session.message == nil)
     }
 
-    /// After a request too, once the talk turns to something else.
     @Test func talkEndsTheTopic() async throws {
         try await start()
         say("Sort by size")
@@ -603,7 +577,6 @@ struct VoiceSessionTests {
         #expect(session.microphone == .listening)
     }
 
-    /// The Stop button, in the middle of a sentence.
     @Test func whatWasBeingSaidWhenStoppedDoesNotCount() async throws {
         try await start()
         let voice = listener.begin()
@@ -645,14 +618,12 @@ struct VoiceSessionTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// A locked or sleeping Mac must not go on listening to the room.
     @Test func endsWhenNobodyIsThere() async throws {
         try await start()
         workspace.post(name: .init("away"), object: nil)
         try await wait("the end") { session.microphone == .off }
         #expect(!listener.isOn)
 
-        // And not only the first time.
         try await start()
         workspace.post(name: .init("away"), object: nil)
         try await wait("the second end") { session.microphone == .off }
@@ -701,7 +672,6 @@ private final class ScriptedAccess {
     var beforeAnswer: (() -> Void)?
 }
 
-/// The session behind the real shortcut handling.
 @MainActor
 struct VoiceSessionShortcutTests {
     private let window = FakeFinderWindow(sort: .kind)
@@ -766,7 +736,6 @@ struct VoiceSessionShortcutTests {
         #expect(launches.value == 0)
     }
 
-    /// Each of them would take the other's words.
     @Test func doesNotStartWhileDictationRecords() async throws {
         await dictation.startPersistentDictationFromMicrophoneButton(
             currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }
@@ -778,7 +747,6 @@ struct VoiceSessionShortcutTests {
         try await start()
     }
 
-    /// Muted, the session leaves the microphone to dictation.
     @Test func doesNotUnmuteWhileDictationRecords() async throws {
         try await start()
         session.toggleMute()
@@ -834,7 +802,6 @@ struct VoiceSessionShortcutTests {
         #expect(launches.value == 0)
     }
 
-    /// Coming back does not start it again.
     @Test(arguments: [true, false]) func aTrialEndsWithItsWindow(_ isOtherApp: Bool) async throws {
         startTrial(StringRecorder())
         try await start()
@@ -879,8 +846,6 @@ struct VoiceSessionShortcutTests {
         #expect(session.target == nil && session.work == .none && session.message == nil)
     }
 
-    /// The window is back in the test folder before anyone looks again, so
-    /// only the look that found another one can end the trial.
     @Test(arguments: ["voice", "request", "end"]) func aTrialEndsWhoeverFindsAnotherFolder(_ look: String) async throws {
         interpreter.slow["show these files in rows of text"] = SleepGate()
         startTrial(StringRecorder())
@@ -895,8 +860,6 @@ struct VoiceSessionShortcutTests {
             window.glimpse = "file:///Users/test/Other/"
             listener.finish(voice, "Sort by size")
         default:
-            // Nothing to change, so the read after the one for the request
-            // is the one for the log.
             var reads = 0
             window.afterRead = { [window] in
                 reads += 1
@@ -935,13 +898,11 @@ struct VoiceSessionShortcutTests {
         #expect(session.microphone == .off)
     }
 
-    /// The microphone must not come on once the trial is over.
     @Test func aTrialLostWhileItStartsStaysSilent() async throws {
         startTrial(StringRecorder())
         var looks = 0
         window.beforePlace = { [window] in
             looks += 1
-            // The shortcut and the session have looked, the panel has not.
             if looks == 3 { window.move(to: "file:///Users/test/Other/") }
         }
         press()
@@ -952,8 +913,6 @@ struct VoiceSessionShortcutTests {
         try await waitForTheEnd()
     }
 
-    /// Asking for the microphone takes a while, and the window can go
-    /// meanwhile. Off again right after is too late.
     @Test(arguments: ["file:///Users/test/Other/", nil])
     func aTrialLooksAgainBeforeItOpensTheMicrophone(_ folder: String?) async throws {
         startTrial(StringRecorder())
@@ -973,7 +932,6 @@ struct VoiceSessionShortcutTests {
         #expect(listener.starts == 0)
     }
 
-    /// Finder may not tell its folder for a moment.
     @Test func aTrialOutlivesAMomentWithoutItsFolder() async throws {
         startTrial(StringRecorder())
         try await start()
@@ -1000,7 +958,6 @@ struct VoiceSessionShortcutTests {
         #expect(!session.isActive && listener.starts == 1)
     }
 
-    /// Everyday use would act in whatever folder is in front.
     @Test func aRefusedTrialLeavesTheShortcutDead() async throws {
         window.move(to: "file:///Users/test/Other/")
         #expect(!manager.startFinderVoiceTrial(.init(folder: "/Users/test/Example", sentences: []), log: { _ in }))
@@ -1024,7 +981,6 @@ struct VoiceSessionShortcutTests {
         try await start()
     }
 
-    /// Whoever begins to speak is waiting for the work to be held.
     @Test func writingItDownTakesNoSecondLook() async throws {
         func looksAtAVoice() async throws -> Int {
             try await start()
@@ -1040,7 +996,6 @@ struct VoiceSessionShortcutTests {
         #expect(try await looksAtAVoice() == everyday)
     }
 
-    /// Whatever Finder cannot do stays on this Mac.
     @Test func nothingIsHandedToCodex() async throws {
         try await start()
         interpreter.answers["Open the finder folder with my taxes and email it"] = .unsupported
@@ -1055,7 +1010,6 @@ struct VoiceSessionShortcutTests {
 struct SpokenRequestTests {
     private let start = ContinuousClock.now
 
-    /// Parts of speech with these pauses, in milliseconds, before them.
     private func hear(_ parts: [(pause: Int, words: String)]) -> [SpokenRequest.Meaning] {
         var spoken = SpokenRequest()
         var time = start
@@ -1066,7 +1020,6 @@ struct SpokenRequestTests {
         }
     }
 
-    /// Alone, 'by size' would do what was just ruled out.
     @Test func aNegationReachesOverAPause() {
         #expect(hear([(0, "Don't sort these files"), (400, "by size")]).last
             == .request("Don't sort these files by size", isAddressed: true))
@@ -1074,7 +1027,6 @@ struct SpokenRequestTests {
             == .request("Do not sort these files By size.", isAddressed: true))
     }
 
-    /// Half a request may be all that was heard of the last one.
     @Test func aNewRequestDoesNotGoOnFromAnOldHalf() {
         var spoken = SpokenRequest()
         func hear(
@@ -1093,7 +1045,6 @@ struct SpokenRequestTests {
         ) == .request("Show these as a list and sort by kind", isAddressed: true))
     }
 
-    /// A 'no' is never dropped, however long the pause.
     @Test func aNewRequestStillGoesOnFromARefusal() {
         #expect(hear([(0, "Show these but do not"), (2_000, "sort by size")]).last
             == .request("Show these but do not sort by size", isAddressed: true))
@@ -1108,8 +1059,6 @@ struct SpokenRequestTests {
         #expect(!text.lowercased().contains("no sort"))
     }
 
-    /// Whoever just said not to sort did not ask for anything that 'by size'
-    /// could go on from.
     @Test(arguments: [1_500, 1_700, 4_000, 29_999]) func aNegationIsNoTopic(_ pause: Int) {
         #expect(hear([(0, "Don't sort these files."), (pause, "By size.")]).last == .nothing)
         #expect(hear([(0, "Sort by name."), (3_000, "Don't sort these files."), (pause, "By size.")]).last == .nothing)
@@ -1118,7 +1067,6 @@ struct SpokenRequestTests {
         #expect(hear([(0, "Sort by name."), (pause, "By size.")]).last == .request("By size.", isAddressed: false))
     }
 
-    /// What the last request led to decides what may go on from it.
     @Test func onlyWhatWasForFinderIsATopic() {
         func hearBySize(after first: String, _ outcome: FinderOutcome) -> SpokenRequest.Meaning {
             var spoken = SpokenRequest()
@@ -1160,7 +1108,6 @@ struct SpokenRequestTests {
         #expect(hear([(0, "so I can see the pictures")]) == [.nothing])
     }
 
-    /// The second half has the shape of a request, the whole does not.
     @Test(arguments: [
         ["Could you boil the patient charts", "and arrange them by name before noon"],
         ["Whoever wrote the lunch orders didn't", "line them up in columns at all"],
@@ -1175,7 +1122,6 @@ struct SpokenRequestTests {
             == .request("and sort by name", isAddressed: true))
     }
 
-    /// Saying nothing would leave the wrong order without a word.
     @Test func aLostCorrectionIsAskedFor() {
         #expect(hear([(0, "Sort by date created"), (400, "sorry"), (400, "I meant dig modified")]).last == .unclear)
         #expect(hear([(0, "What a day"), (400, "sorry"), (400, "I meant dig modified")]).last == .nothing)
@@ -1209,8 +1155,6 @@ struct SpokenRequestTests {
         "icons", "icon view", "list", "list view", "columns", "gallery view", "name", "size", "kind", "type", "tags", "date modified"
     ]
 
-    /// 'No icons' and 'no, icons' sound the same, and the recognizer guesses
-    /// the comma. So neither changes anything, and one more word settles it.
     @Test(arguments: ["No", "Oh no", "Actually no", "Sorry, no", "Wait, no", "No no", "Never mind", "Forget it", "Scratch that", "Forget it, no"], names)
     func aNameThatMayBeTakenBackIsAskedFor(_ cue: String, _ name: String) {
         for words in ["\(cue) \(name).", "\(cue), \(name).", "\(cue). \(name) please."] {
@@ -1229,7 +1173,6 @@ struct SpokenRequestTests {
         #expect(hear([(0, "Sort by name."), (900, "\(cue) the \(name)."), (900, name)]).suffix(2) == [.stop, .nothing])
     }
 
-    /// What was asked for is no reason to take 'not size' for 'size'.
     @Test(arguments: ["No size.", "Not size.", "Never by size.", "Not by size."]) func aRefusalIsNoAnswer(_ words: String) {
         var spoken = SpokenRequest()
         _ = spoken.hear("Sort by", began: start, ended: start)
@@ -1251,7 +1194,6 @@ struct SpokenRequestTests {
         if case .request = rest { Issue.record("it is talk") }
     }
 
-    /// 'By size' after a misheard 'do not' may be what is not wanted.
     @Test func aLostNegationIsNoTopic() {
         #expect(hear([(0, "Sort by name."), (600, "Actually no, sword not by kind"), (2_000, "By size.")]).suffix(2)
             == [.unclear, .nothing])
@@ -1268,19 +1210,16 @@ struct SpokenRequestTests {
         #expect(heard[2] == .nothing)
     }
 
-    /// Thinking about it is not talk.
     @Test(arguments: ["Actually,", "No, wait", "Hmm.", "Could you sort"]) func aPauseBeforeAChangeKeepsTheTopic(_ words: String) {
         #expect(hear([(0, "Sort by size."), (600, words), (5_000, "By name.")]).last
             == .request("By name.", isAddressed: false))
     }
 
-    /// What was said is lost, so what answers it could be anything.
     @Test func aCorrectionWithNothingOfFinderInItIsAskedForButNotAnswered() {
         #expect(hear([(0, "Sort by size."), (600, "Sorry."), (400, "I meant dig"), (2_000, "By name.")]).suffix(2)
             == [.unclear, .nothing])
     }
 
-    /// Two voices 300 ms apart, and what they are when heard as one.
     private func hear(_ first: String, _ second: String, together: String, isMoreComing: Bool = true) -> SpokenRequest.Meaning {
         var spoken = SpokenRequest()
         let next = start + .milliseconds(1_300)
@@ -1295,7 +1234,6 @@ struct SpokenRequestTests {
             == .request("Show this in columns and sort by date modified.", isAddressed: true))
     }
 
-    /// Only the quick reading has the pause, and either may lose a 'not'.
     @Test func whatTakesSomethingBackCountsInEitherReading() {
         #expect(hear("Don't sort these", "by size.", together: "Sort these by size.") == .request("Don't sort these by size.", isAddressed: true))
         #expect(hear("Sort these by name", "switch to icons.", together: "Sort these by name but don't switch to icons.")
@@ -1304,11 +1242,9 @@ struct SpokenRequestTests {
         #expect(hear("Sort by kind", "Stop.", together: "Sort by kind stock.") == .stop)
     }
 
-    /// What may change once a request was carried out and this was heard.
     private func changes(_ first: String, _ second: String, together: String) -> FinderGoal? {
         guard case .request(let text, _) = hear(first, second, together: together, isMoreComing: false) else { return nil }
         if let goal = FinderPhraseParser.parse(text) { return goal }
-        // The model at its worst wants everything that was named.
         let all = FinderGoal(view: text.lowercased().contains("icon") ? .icons : nil, sort: text.contains("tags") ? .tags : .name)
         guard case .change(let ask) = FinderEvidence.request(all, from: text) else { return nil }
         return ask.goal()
@@ -1324,7 +1260,6 @@ struct SpokenRequestTests {
         #expect(changes("Switch to icon view.", askedTags, together: "Switch to icon view \(refusedTags)")?.sort == nil)
     }
 
-    /// The name was misheard as well, so only the 'no' tells.
     @Test func aRefusalOfSomethingMisheardCounts() {
         #expect(changes("Sort by name.", "And no lift.", together: "Sort by name and list.")?.view == nil)
         #expect(changes("Sort by name.", "Icons.", together: "Sort by name, don't eye cons.")?.view == nil)
@@ -1334,7 +1269,6 @@ struct SpokenRequestTests {
         #expect(hear("Sort by name.", "And icons, no tags.", together: "Sort by name and tags, no icons.", isMoreComing: false) == .unclear)
     }
 
-    /// Alone, 'make this a list' passes for talk.
     @Test func aRefusalCountsAfterWhatPassedForTalk() {
         #expect(changes("Make this a list.", "And by tags.", together: "Make this a list and no tags.")?.sort == nil)
         #expect(changes("Make this a list.", "And no tags.", together: "Make this a list and by tags.")?.sort == nil)
@@ -1342,8 +1276,6 @@ struct SpokenRequestTests {
             == .request("Make this a list and arrange it by kind.", isAddressed: true))
     }
 
-    /// Only the whole has the 'no'. It takes nothing back but what was done,
-    /// and needs no model.
     @Test(arguments: [
         ("By name.", "No, by name."), ("By name.", "no by name."), ("Sort by name.", "No, sort by name."),
         ("I meant name.", "No, I meant name."), ("Sorry, by name.", "No, sorry, by name."), ("By name instead.", "No, by name instead.")
@@ -1360,7 +1292,6 @@ struct SpokenRequestTests {
         #expect(hear("Switch to list view.", "Icon view.", together: "Switch to list view. No, icon view.", isMoreComing: false) == .unclear)
     }
 
-    /// 'Stop' is easily a misheard 'sort', and that part was carried out.
     @Test func aMisheardSortRefusesNothing() {
         #expect(hear("Sort by size.", "By name.", together: "Stop by size by name.", isMoreComing: false) == .request("By name.", isAddressed: true))
     }
@@ -1376,7 +1307,6 @@ struct SpokenRequestTests {
             == .request("Organize these by type and show them in a list.", isAddressed: false))
     }
 
-    /// 'Sort by name' was carried out before 'but don't' was heard.
     @Test(arguments: ["But", "But don't", ""]) func aNegationThatBeginsLateReachesTheRest(_ second: String) {
         var spoken = SpokenRequest()
         let times = [0, 1_300, 2_600].map { start + .milliseconds($0) }
@@ -1426,7 +1356,6 @@ struct SpokenRequestTests {
         #expect(hear([(0, "Sort by name"), (4000, "and open the first one")]).last == .nothing)
     }
 
-    /// Said slowly, it is still one request.
     @Test(arguments: [
         ("Could you sort these", "by size please", "Could you sort these by size please"),
         ("Please show these", "files as a list", "Please show these files as a list"),
@@ -1496,20 +1425,17 @@ struct VoiceActivityDetectorTests {
         #expect(events([(0.0005, 50), (0.05, 10), (0.0005, 6), (0.05, 10)]).map(\.0) == [.began])
     }
 
-    /// A fan is not a voice for long, and a voice still stands out from it.
     @Test func getsUsedToNoise() {
         #expect(events([(0.0005, 50), (0.008, 1000), (0.06, 25), (0.008, 50)]).map(\.0)
             == [.began, .paused, .began, .paused])
     }
 
-    /// A microphone can start without any sound, and no room is that quiet.
     @Test func learnsTheRoomAfterASilentStart() throws {
         let events = events([(0, 15), (0.006, 400), (0.06, 25), (0.006, 50)])
         #expect(events.map(\.0) == [.began, .paused, .began, .paused])
         #expect(try #require(events.dropFirst().first).slice < 150)
     }
 
-    /// Noise is uneven. One quiet moment tells nothing about the room.
     @Test func aQuietMomentDoesNotMakeNoiseAVoice() {
         let events = events([(0.006, 200), (0.0005, 1), (0.06, 25), (0.006, 200)])
         #expect(events.suffix(2).map(\.0) == [.began, .paused])
@@ -1520,7 +1446,6 @@ struct VoiceActivityDetectorTests {
 struct LoudnessTests {
     private func loudness(of hertz: Float) -> Float {
         var loudness = Loudness()
-        // The first second is for the filter to settle.
         return (0..<100).map { slice in
             loudness.hear((0..<320).map { Int16(sin(2 * .pi * hertz * Float(slice * 320 + $0) / 16_000) * 3_277) })
         }.last!
@@ -1543,8 +1468,6 @@ struct SpeechPartsTests {
         SpeechParts.Word(text: text, start: start, end: end)
     }
 
-    /// The recognizer works in steps of 960 samples, so it reports an end of
-    /// 87040 for speech that ended at 86720.
     @Test func wordsStayWithTheirSpeechWhenTheirEndIsRoundedUp() {
         var parts = SpeechParts()
         parts.pause(at: 86_720, began: now, ended: now)
@@ -1581,7 +1504,6 @@ struct SpeechPartsTests {
         #expect(words(parts.finish(through: 24_000)) == [""])
     }
 
-    /// A part owns the words that start in it, also after it is gone.
     @Test(arguments: ["drop", "give up", "finish"]) func aLateWordOverTheEdgeIsOld(_ how: String) {
         var parts = SpeechParts()
         parts.pause(at: 16_000, began: now, ended: now)
@@ -1647,7 +1569,6 @@ struct SpeechQueueTests {
     }
 }
 
-/// Without `open`, as when the recognizer is not ready yet.
 struct SpeechEngineTests {
     private let engine: SpeechEngine
     private let heard: AsyncStream<HeardSpeech>
@@ -1659,7 +1580,6 @@ struct SpeechEngineTests {
         engine = SpeechEngine(heard: continuation)
     }
 
-    /// A voice has a short gap in every syllable or two. A steady sound is a fan.
     private func play(_ seconds: Double, loud: Bool) {
         for slice in 0..<Int(seconds / 0.02) {
             let isLoud = loud && slice % 20 < 15
@@ -1693,7 +1613,6 @@ struct SpeechEngineTests {
         #expect(await kinds() == ["began", "not heard"])
     }
 
-    /// The rest of a voice whose beginning is lost is no request.
     @Test func aNewVoiceIsHeardAfterALostOne() async {
         play(1, loud: false)
         play(20, loud: true)

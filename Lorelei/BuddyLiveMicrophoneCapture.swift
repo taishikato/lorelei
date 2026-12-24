@@ -2,8 +2,8 @@
 //  BuddyLiveMicrophoneCapture.swift
 //  Lorelei
 //
-//  The microphone in small pieces. AVAudioEngine's tap holds sound back for
-//  about a tenth of a second, which a correction would have to wait for.
+//  AVAudioEngine's tap holds sound back for about a tenth of a second, which
+//  a correction would have to wait for.
 //
 
 import AVFoundation
@@ -24,7 +24,6 @@ final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
     }
 
     static func requestAccess() async -> Bool {
-        // `start` looks for the microphone on the main thread.
         await AudioPlugIns.list()
         return await AVCaptureDevice.requestAccess(for: .audio)
     }
@@ -62,7 +61,6 @@ final class BuddyLiveMicrophoneCapture: BuddyAudioCapturing {
     }
 
     private nonisolated final class Receiver: NSObject, AVCaptureAudioDataOutputSampleBufferDelegate, Sendable {
-        /// Nothing said after Mute may get through, however long stopping takes.
         let isStopped = OSAllocatedUnfairLock(initialState: false)
         private let onBuffer: @Sendable (AVAudioPCMBuffer) -> Void
 

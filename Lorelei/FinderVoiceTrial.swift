@@ -2,27 +2,17 @@
 //  FinderVoiceTrial.swift
 //  Lorelei
 //
-//  Times the user's own voice against the real Finder, in one test window
-//  and nowhere else.
-//
 
 #if DEBUG
 import AVFoundation
 import Foundation
 
 struct FinderVoiceTrialRequest: Equatable {
-    /// The full path. A name could also be some other folder.
     let folder: String
-    /// What the user is going to say. Tells a misheard sentence from a
-    /// misunderstood one without keeping either.
     let sentences: [String]
-    /// A file for the recognized words, only when the user agreed to it. They
-    /// go nowhere else, the log included.
     var wordsFile: String?
 }
 
-/// The only window a trial may touch. Whoever looks and finds another one
-/// ends the trial, and nothing is sent after that.
 @MainActor
 final class FinderTrialWindow: FinderWindowControlling {
     private let window: any FinderWindowControlling
@@ -69,14 +59,11 @@ final class FinderTrialWindow: FinderWindowControlling {
     }
 }
 
-/// One line per event, all on one clock. The log never gets a word that was said.
 @MainActor
 final class FinderVoiceTrial {
     let place: FinderWindowState.Place
-    /// Counts the presses that were taken, or in a session the voices.
     private(set) var utterance = 0
     private var voices: [ContinuousClock.Instant] = []
-    /// The voice whose request is being carried out.
     private var requested = 0
     private(set) var isUnderstood = false
     private let sentences: [[String]]
@@ -135,17 +122,12 @@ final class FinderVoiceTrial {
         try? file.close()
     }
 
-    /// What the session made of it. The end of a request comes after other
-    /// voices may have been heard.
-    /// Only then is the window looked at: a look takes time, and the other
-    /// events come while the user waits.
     func noteSession(_ event: String, window: () -> String) {
         if event == "request" || event == "go on" { requested = utterance }
         let isEnd = event.hasPrefix("ended")
         note(isEnd ? "\(event) \(window())" : event, utterance: isEnd ? requested : nil)
     }
 
-    /// Which of the sentences this is, counted from 1, or 0 for none.
     func number(of transcript: String) -> Int {
         (sentences.firstIndex(of: Self.words(transcript)) ?? -1) + 1
     }
@@ -155,15 +137,10 @@ final class FinderVoiceTrial {
     }
 }
 
-/// When the user's voice was last heard, from the sound alone. Fed on the
-/// audio thread and read on the main one.
 nonisolated final class BuddyVoiceMeter: @unchecked Sendable {
     struct Reading: Equatable, Sendable {
         let voiceEnd: ContinuousClock.Instant
-        /// Sound after this never reached the recognizer.
         let audioEnd: ContinuousClock.Instant
-        /// The quietest moments against the loudest. Near zero the room was
-        /// too loud to tell where the voice ended.
         let noiseDecibels: Double
     }
 
@@ -174,7 +151,6 @@ nonisolated final class BuddyVoiceMeter: @unchecked Sendable {
         lock.withLock { slices = [] }
     }
 
-    /// `time` is when the buffer arrived, so its last sample is that old.
     func add(_ buffer: AVAudioPCMBuffer, at time: ContinuousClock.Instant = .now) {
         guard let samples = buffer.floatChannelData?[0], buffer.format.sampleRate > 0 else { return }
         let count = Int(buffer.frameLength)

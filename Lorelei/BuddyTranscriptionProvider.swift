@@ -10,8 +10,6 @@ import Foundation
 
 protocol BuddyStreamingTranscriptionSession: AnyObject {
     var finalTranscriptFallbackDelaySeconds: TimeInterval { get }
-    /// False when the transcript was handed over before the recognizer was
-    /// done with it, so its end may be missing or misheard.
     var hasFinalTranscript: Bool { get }
     func appendAudioBuffer(_ audioBuffer: AVAudioPCMBuffer)
     func requestFinalTranscript()

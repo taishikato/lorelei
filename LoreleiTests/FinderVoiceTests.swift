@@ -2,9 +2,6 @@
 //  FinderVoiceTests.swift
 //  LoreleiTests
 //
-//  Finder requests from the shortcut to the window, with a scripted
-//  recognizer in place of the microphone.
-//
 
 import AVFoundation
 import Foundation
@@ -19,7 +16,6 @@ final class SilentAudioCapture: BuddyAudioCapturing {
     func stop() { isRunning = false }
 }
 
-/// Says what a test tells it to, when it tells it to.
 @MainActor
 final class ScriptedSpeech: BuddyTranscriptionProvider, BuddyStreamingTranscriptionSession {
     let displayName = "Scripted"
@@ -121,8 +117,6 @@ struct FinderVoiceTests {
         await manager.waitForFinderTaskForTesting()
     }
 
-    /// 'Actually, sort by name.' after everything is done is a new request
-    /// that leaves the view alone.
     @Test func correctsARequestThatIsAlreadyDone() async throws {
         try await say(Self.both)
         #expect(window.pressed == [.view(.list), .sort(.size)])
@@ -153,8 +147,6 @@ struct FinderVoiceTests {
         #expect(window.pressed == [.view(.list), .sort(.name)])
     }
 
-    /// The end is where people take things back, so half a sentence is not
-    /// a request.
     @Test func changesNothingWhenTheRecognizerIsCutShort() async throws {
         speech.finalTranscriptFallbackDelaySeconds = 0.02
         try await press()
@@ -167,8 +159,6 @@ struct FinderVoiceTests {
         #expect(launches.value == 0)
     }
 
-    /// Known limit: the press is lost while the last words are written down.
-    /// Its release must not disturb the request that goes on.
     @Test func aPressWhileTranscribingIsIgnored() async throws {
         #expect(startTrial())
         try await press()
@@ -195,7 +185,6 @@ struct FinderVoiceTests {
         )
     }
 
-    /// Without the times.
     private var events: [String] {
         lines.values.map { $0.replacing(try! Regex("^finder-voice: -?[0-9.]+ "), with: "") }
     }
@@ -264,7 +253,6 @@ struct FinderVoiceTests {
         #expect(window.pressed.isEmpty)
     }
 
-    /// Nothing said in a trial goes anywhere else, whatever is in front.
     @Test(arguments: [
         { $0.isFinderInFront = false }, { $0.move(to: "file:///Users/test/Other/") },
         { $0.switchWindow(view: .icons, sort: .kind) }
@@ -302,7 +290,6 @@ struct FinderVoiceTests {
         #expect(launches.value == 0)
     }
 
-    /// The press looks twice, and only the second look finds it gone.
     @Test func doesNotRecordWhenThePressItselfLosesTheWindow() async throws {
         #expect(startTrial())
         window.glimpse = "file:///Users/test/Other/"
@@ -339,7 +326,6 @@ struct FinderVoiceTests {
 }
 
 struct BuddyVoiceMeterTests {
-    /// 300 ms of tone, then 200 ms of near silence.
     @Test func findsWhereTheVoiceEnds() throws {
         let format = try #require(AVAudioFormat(standardFormatWithSampleRate: 16_000, channels: 1))
         let buffer = try #require(AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 8_000))
