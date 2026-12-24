@@ -63,8 +63,7 @@ final class VoiceSessionPanelController {
 
     private func update() {
         guard isShown else { return close() }
-        let panel = panel ?? makePanel()
-        self.panel = panel
+        guard let panel else { return }
         if !panel.isVisible { screen = Self.screenOfPointer() }
         place(panel)
         if !panel.isVisible, !UnitTestHost.isActive { panel.orderFrontRegardless() }
