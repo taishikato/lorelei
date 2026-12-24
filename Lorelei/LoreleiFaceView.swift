@@ -12,7 +12,6 @@ enum LoreleiFaceExpression: Equatable, Sendable {
     case listening
     case thinking
     case working
-    case questioning
     case happy
     case sad
 
@@ -28,8 +27,6 @@ enum LoreleiFaceExpression: Equatable, Sendable {
             .working
         case .working:
             .working
-        case .needsApproval:
-            .questioning
         case .finished(let success):
             success ? .happy : .sad
         }
@@ -47,10 +44,6 @@ struct LoreleiFaceView: View {
         ZStack {
             eyes
             mouth
-
-            if expression == .questioning {
-                questioningMark
-            }
         }
         .foregroundStyle(faceTint)
         .frame(width: 54, height: 26)
@@ -101,18 +94,6 @@ struct LoreleiFaceView: View {
                     .frame(width: 10, height: 2)
             }
             .offset(y: -5)
-        case .questioning:
-            HStack(spacing: 15) {
-                Capsule()
-                    .frame(width: 8, height: 8)
-                Capsule()
-                    .frame(width: 8, height: 8)
-            }
-            .offset(y: -4)
-            Capsule()
-                .frame(width: 12, height: 2)
-                .rotationEffect(.degrees(-13))
-                .offset(x: -13, y: -13)
         default:
             HStack(spacing: expression == .listening ? 14 : 15) {
                 eye
@@ -152,11 +133,6 @@ struct LoreleiFaceView: View {
                 .frame(width: 16, height: 4)
                 .offset(x: workingLookOffset * 0.25, y: 7)
                 .animation(.easeInOut(duration: 1.15), value: workingLookOffset)
-        case .questioning:
-            NeutralMouthShape()
-                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
-                .frame(width: 14, height: 4)
-                .offset(y: 7)
         case .happy:
             SmileShape()
                 .stroke(style: StrokeStyle(lineWidth: 2.4, lineCap: .round))
@@ -175,16 +151,8 @@ struct LoreleiFaceView: View {
         }
     }
 
-    private var questioningMark: some View {
-        Text("?")
-            .font(.system(size: 10, weight: .semibold, design: .rounded))
-            .offset(x: 20, y: -8)
-    }
-
     private var faceTint: Color {
         switch expression {
-        case .questioning:
-            .orange
         case .sad:
             .red
         default:

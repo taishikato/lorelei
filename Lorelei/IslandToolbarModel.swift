@@ -13,7 +13,6 @@ nonisolated enum IslandActivity: Equatable, Sendable {
     case listening
     case transcribing
     case working
-    case needsApproval
     case finished(success: Bool)
 
     static func activity(for status: LoreleiRunStatus) -> IslandActivity {
@@ -26,21 +25,9 @@ nonisolated enum IslandActivity: Equatable, Sendable {
             .transcribing
         case .working:
             .working
-        case .needsApproval:
-            .needsApproval
         case .finished(let success):
             .finished(success: success)
         }
-    }
-
-    static func activity(
-        for status: LoreleiRunStatus,
-        pendingApprovalTitle: String?
-    ) -> IslandActivity {
-        if pendingApprovalTitle != nil, status != .listening {
-            return .needsApproval
-        }
-        return activity(for: status)
     }
 
     var isShown: Bool { self != .idle }
@@ -53,18 +40,6 @@ nonisolated enum IslandGeometry {
     static let islandBottomRadius: CGFloat = 14
     static let shadowMargin: CGFloat = 12
     static let expandedPanelSize = CGSize(width: 460, height: 268)
-    /// Extra room while an approval is pending. The approval block costs about
-    /// 100pt with its spacing, which on a compact panel would leave the
-    /// conversation with nothing at the one moment the user needs to read it.
-    static let approvalPanelExtraHeight: CGFloat = 140
-
-    /// The panel's height for the current state. Two fixed heights, not a
-    /// content fit: sizing the window from SwiftUI content would resize it on
-    /// every streaming delta, and the hosting view must never drive the window
-    /// (docs/investigations/swiftui-window-sizing-crash.md).
-    static func expandedPanelHeight(hasPendingApproval: Bool) -> CGFloat {
-        expandedPanelSize.height + (hasPendingApproval ? approvalPanelExtraHeight : 0)
-    }
     static let minNotchWidth: CGFloat = 150
     static let maxNotchWidth: CGFloat = 260
     static let fallbackNotchWidth: CGFloat = 190

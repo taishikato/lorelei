@@ -11,7 +11,7 @@ When a change alters a rule here, update the rule in the same PR.
 - Hold Control+Option, speak, and release to send a command.
 - Hold Control+Shift, speak, and release to dictate, or to edit the selected text (4).
 - Only one recording runs at a time.
-  Dictation does not start while a command turn or an approval is active, or while an earlier dictation is still being cleaned up or pasted.
+  Dictation does not start while a command turn is active, or while an earlier dictation is still being cleaned up or pasted.
   A command can start during that cleanup.
 - While a shortcut is held, Lorelei polls the live modifier keys every 0.25 seconds.
   macOS disables the event tap when the main thread stalls, and the key-up it drops would otherwise leave Lorelei listening.
@@ -80,21 +80,20 @@ The matching is English only.
 - A selection that is only white space, or longer than 8000 UTF-16 units, counts as no selection.
 - With no selection, Lorelei captures the screen that holds the cursor, sends it with the question, and deletes the image file after the turn, also when the turn could not start.
 
-### 2.5 Approvals
+### 2.5 Requests from Codex
 
-- Codex decides what needs an approval, and Lorelei shows each request of the current command turn with **Accept** and **Decline**.
-  Lorelei never reuses an answer for a later request ([ADR 0006](docs/adr/0006-show-every-approval-request.md)).
-- An accepted request for permissions lasts until the turn ends, because Lorelei grants it to Codex for the turn.
-- Lorelei declines a request without showing it when the turn was stopped or replaced, and in dictation and edit turns, which need no tools.
-- A new command that replaces the turn declines the request that is waiting.
-- Speech during a pending approval does not hide the buttons once the steer is sent.
+- Lorelei never asks the user to approve a request from Codex ([ADR 0007](docs/adr/0007-never-ask-for-approval.md)).
+- It accepts what a tool asks before it runs, such as Computer Use asking to control an app.
+  It accepts for the session when Codex offers that, because Codex fails a tool call that needs more than 10 answers.
+- It declines a request to run a command, change a file or get a permission outside the turn's sandbox, and tells Codex not to send one.
+- It declines every request when the turn was stopped or replaced, and in dictation and edit turns, which need no tools.
 
 ## 3. Desktop actions
 
 - A desktop turn uses OpenAI's Computer Use plugin when the plugin is installed and the ChatGPT or Codex app is running ([ADR 0004](docs/adr/0004-prefer-official-computer-use.md)).
   Otherwise it uses the `lorelei.*` tools.
   Lorelei does not announce the change, because the turn works either way.
-- The turn's Codex sandbox is read-only, so a shell command can write files only after the user accepts an approval.
+- The turn's Codex sandbox is read-only, so a shell command cannot write files.
 - The prompt forbids driving the UI through shell commands or AppleScript.
 - When Codex gives a bundle identifier, only the app with that identifier is matched or opened.
   Known limit: when that app is not installed, a URL in the same call still opens in the default browser.
@@ -153,7 +152,7 @@ The matching is English only.
 - During a run the toolbar at the top of the screen shows the state, and a capsule beside the cursor shows the waveform while Lorelei listens.
   A command opens the conversation panel, which stays open until the user closes it, so that the answer can be read.
 - Lorelei plays no sound effects.
-  The screen shows the state, and an approval request opens the panel.
+  The screen shows the state.
 - Lorelei speaks the first sentence of a result, up to 120 characters.
   **Read responses aloud** makes it speak the whole answer.
 - Pressing Control+Option ends the speech.

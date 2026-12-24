@@ -9,7 +9,6 @@ nonisolated enum BuddyAudioCue: Equatable, Sendable {
     case listeningStarted
     case runSucceeded
     case runFailed
-    case approvalRequested
 }
 
 @MainActor
@@ -35,11 +34,6 @@ final class BuddyAudioFeedback: BuddyAudioFeedbacking {
     func play(_ cue: BuddyAudioCue, spokenSummary: String?) {
         if cue == .listeningStarted {
             speechOutput.stopSpeaking()
-            return
-        }
-
-        if cue == .approvalRequested {
-            speechOutput.speak("Needs approval")
             return
         }
 

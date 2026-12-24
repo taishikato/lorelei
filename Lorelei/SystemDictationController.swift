@@ -87,7 +87,7 @@ final class SystemDictationController {
     private let markSessionFinished: () -> Void
     private let frontmostProcessID: () -> pid_t?
     private let frontmostAppContext: () -> DictationAppContext?
-    /// False while a command turn or approval owns the toolbar - dictation
+    /// False while a command turn owns the toolbar - dictation
     /// must not start and clobber that runStatus.
     private let canStartSession: () -> Bool
     private let now: () -> ContinuousClock.Instant

@@ -126,7 +126,6 @@ struct CompanionManagerCommandTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(manager.pendingApprovalTitle == nil)
         #expect(recorder.calls.count == 1)
         let call = try #require(recorder.calls.first)
         #expect(call.prompt.contains("Codex App Server"))
@@ -555,7 +554,6 @@ struct CompanionManagerCommandTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(manager.pendingApprovalTitle == nil)
         let call = try #require(recorder.calls.first)
         #expect(call.prompt.contains("Codex App Server"))
         #expect(call.prompt.contains("lorelei.desktop_snapshot"))
@@ -590,7 +588,6 @@ struct CompanionManagerCommandTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(manager.pendingApprovalTitle == nil)
         let call = try #require(recorder.calls.first)
         #expect(call.prompt.contains("Codex App Server"))
         #expect(call.prompt.contains("lorelei.desktop_snapshot"))
@@ -677,7 +674,6 @@ struct CompanionManagerCommandTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(manager.pendingApprovalTitle == nil)
         #expect(overlayWindowManager.events == ["show", "hide"])
         #expect(!manager.isOverlayVisible)
         #expect(manager.latestResultSummary == "Desktop action finished.")
@@ -719,7 +715,6 @@ struct CompanionManagerCommandTests {
         let params = try #require(turnStart["params"] as? [String: Any])
         let input = try #require(params["input"] as? [[String: Any]])
 
-        #expect(manager.pendingApprovalTitle == nil)
         #expect(manager.latestResultSummary == "Updated README.")
         #expect((params["sandboxPolicy"] as? [String: Any])?["type"] as? String == "workspaceWrite")
         #expect(textItems(input) == CodexPromptBuilder.workspaceWritePrompt(for: "update the readme").textItems)
@@ -748,7 +743,6 @@ struct CompanionManagerCommandTests {
             try await Task.sleep(for: .milliseconds(50))
         }
 
-        #expect(manager.pendingApprovalTitle == nil)
         #expect(manager.debugLogText.contains("Transcript: Open chatgpt.com in a new tab on chrome browser"))
         #expect(manager.debugLogText.contains("Route: Codex desktop action"))
         #expect(manager.debugLogText.contains("Codex App Server desktop action started"))

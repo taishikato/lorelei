@@ -231,7 +231,7 @@ final class DictationTextFormatter: DictationTextFormatting {
             makeTransport: makeTransport,
             dynamicToolSpecsResolver: { [] },
             developerInstructionsResolver: { _ in nil },
-            approvalHandler: { _ in .cancel }
+            acceptsToolPrompts: false
         )
     }
 }

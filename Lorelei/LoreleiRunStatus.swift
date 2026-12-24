@@ -12,7 +12,6 @@ nonisolated enum LoreleiRunStatus: Equatable, Sendable {
     case listening
     case transcribing
     case working(String)
-    case needsApproval(String)
     case finished(success: Bool)
 }
 

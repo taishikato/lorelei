@@ -38,10 +38,10 @@ struct AppServerProtocolTests {
         #expect(textInput["type"] as? String == "text")
         #expect(textInput["text"] as? String == "open TextEdit")
         #expect((textInput["text_elements"] as? [Any])?.isEmpty == true)
-        #expect(granular["sandbox_approval"] as? Bool == true)
-        #expect(granular["rules"] as? Bool == true)
-        #expect(granular["skill_approval"] as? Bool == true)
-        #expect(granular["request_permissions"] as? Bool == true)
+        #expect(granular["sandbox_approval"] as? Bool == false)
+        #expect(granular["rules"] as? Bool == false)
+        #expect(granular["skill_approval"] as? Bool == false)
+        #expect(granular["request_permissions"] as? Bool == false)
         #expect(granular["mcp_elicitations"] as? Bool == true)
     }
 
@@ -244,8 +244,6 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 42,
                 kind: .toolUserInput,
-                title: "Computer Use",
-                detail: "Allow Codex to control Google Chrome?",
                 acceptPayload: .toolUserInput(questionID: "approval", answer: "Accept"),
                 declinePayload: .toolUserInput(questionID: "approval", answer: "Decline")
             )
@@ -263,9 +261,7 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 43,
                 kind: .commandExecution,
-                title: "Codex command approval",
-                detail: "Need to open a local app.\n/usr/bin/open -a TextEdit",
-                acceptPayload: .commandDecision("accept"),
+                acceptPayload: nil,
                 declinePayload: .commandDecision("cancel")
             )
         ))
@@ -282,12 +278,26 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 0,
                 kind: .mcpElicitation,
-                title: "MCP server approval",
-                detail: "Allow Codex to inspect Google Chrome?\nServer: example-server",
-                acceptPayload: .mcpElicitationAccept,
+                acceptPayload: .mcpElicitationAccept(forSession: false),
                 declinePayload: .mcpElicitationDecline
             )
         ))
+    }
+
+    @Test func computerUsePromptIsAcceptedForTheSession() throws {
+        let line = """
+        {"id":7,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"cua_repl","mode":"form","_meta":{"codex_approval_kind":"mcp_tool_call","persist":["session","always"],"tool_name":"get_app_state"},"message":"Allow Computer Use to use Keynote?","requestedSchema":{"type":"object","properties":{}}}}
+        """
+
+        guard case .approvalRequest(let request) = try CodexAppServerProtocol.parseInboundLine(line) else {
+            Issue.record("not parsed as a request")
+            return
+        }
+        let payload = try #require(request.acceptPayload)
+        let result = CodexAppServerProtocol.approvalResponse(id: 7, payload: payload)["result"] as? [String: Any]
+
+        #expect(result?["action"] as? String == "accept")
+        #expect((result?["_meta"] as? [String: Any])?["persist"] as? String == "session")
     }
 
     @Test func appServerProtocolParsesPermissionsApprovalRequest() throws {
@@ -301,16 +311,7 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 46,
                 kind: .permissions,
-                title: "Codex permissions approval",
-                detail: "Need network access for this desktop action.\nPermissions: network",
-                acceptPayload: .permissionsGranted(
-                    .object([
-                        "network": .object([
-                            "enabled": .bool(true)
-                        ])
-                    ]),
-                    scope: "turn"
-                ),
+                acceptPayload: nil,
                 declinePayload: .permissionsDenied
             )
         ))

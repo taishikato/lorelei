@@ -242,68 +242,6 @@ struct CompanionManagerTurnTests {
         #expect(manager.conversationLog.filter { $0.role == .assistant }.count == 1)
     }
 
-    @Test func companionManagerRestoresApprovalStatusAfterSteerSubmits() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalSteerStatusTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalSteerStatusTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = HangingAfterLinesCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-9","items":[],"status":"inProgress"}}}"#,
-            Self.computerUseApprovalRequestLine(id: 44),
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Approved"}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
-        ])
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            overlayWindowManager: OverlayWindowManagerRecorder()
-        )
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<200 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-        #expect(manager.pendingApprovalTitle == "Computer Use")
-
-        manager.simulateShortcutTransitionForTesting(.pressed)
-        manager.simulateShortcutTransitionForTesting(.released)
-        #expect(manager.runStatus == .transcribing)
-        manager.handleFinalTranscriptForTesting("actually the other window")
-
-        for _ in 0..<200 {
-            let sentMessages = try await transport.sentJSONMessages()
-            if sentMessages.contains(where: { $0["method"] as? String == "turn/steer" }),
-               manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        let sentMessages = try await transport.sentJSONMessages()
-        #expect(sentMessages.contains(where: { $0["method"] as? String == "turn/steer" }))
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-        #expect(manager.pendingApprovalTitle == "Computer Use")
-
-        manager.acceptPendingApproval()
-        for _ in 0..<200 {
-            if manager.runStatus == .finished(success: true) {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(manager.runStatus == .finished(success: true))
-        #expect(manager.pendingApprovalTitle == nil)
-        #expect(manager.latestResultSummary == "Approved")
-    }
-
     @Test func companionManagerStartsNewTurnWhenIdle() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerIdleStartsNewTurnTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerIdleStartsNewTurnTests")
@@ -542,46 +480,6 @@ struct CompanionManagerTurnTests {
         return remaining.isEmpty
     }
 
-    @Test func companionManagerShowsNeedsApprovalStatusDuringApprovalBridge() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalRunStatusTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalRunStatusTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"id":44,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
-        ])
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(5)
-        )
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<20 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-
-        manager.acceptPendingApproval()
-        for _ in 0..<20 {
-            if case .working = manager.runStatus {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(manager.runStatus == .working("Thinking…"))
-        await transport.enqueue(#"{"method":"item/agentMessage/delta","params":{"delta":"Approved"}}"#)
-        await transport.enqueue(#"{"method":"turn/completed","params":{"status":"completed"}}"#)
-    }
-
     @Test func companionManagerStopTerminatesLiveTransport() async throws {
         let defaults = UserDefaults(suiteName: "CompanionManagerStopRunTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerStopRunTests")
@@ -662,37 +560,6 @@ struct CompanionManagerTurnTests {
         #expect(audioFeedback.events.contains(expectedEvent))
     }
 
-    @Test func companionManagerPlaysApprovalCue() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerAudioApprovalTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerAudioApprovalTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"id":44,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
-        ])
-        let audioFeedback = BuddyAudioFeedbackRecorder()
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            audioFeedback: audioFeedback
-        )
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<20 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 1)
-        #expect(audioFeedback.events.first { $0.cue == .approvalRequested }?.spokenSummary == nil)
-    }
-
     @Test func companionManagerStopWithoutRunIsNoOp() {
         let defaults = UserDefaults(suiteName: "CompanionManagerStopWithoutRunTests")!
         defaults.removePersistentDomain(forName: "CompanionManagerStopWithoutRunTests")
@@ -708,7 +575,6 @@ struct CompanionManagerTurnTests {
 
         #expect(manager.runStatus == .idle)
         #expect(manager.latestResultSummary == nil)
-        #expect(manager.pendingApprovalTitle == nil)
     }
 
     @Test func companionManagerRecordsCompletedTurnWhenHistoryEnabled() async throws {
@@ -789,198 +655,45 @@ struct CompanionManagerTurnTests {
         #expect(manager.streamText == "Hello")
     }
 
-    @Test func companionManagerSurfacesApprovalAgainAfterDecline() async throws {
-        let defaults = UserDefaults(suiteName: "CompanionManagerApprovalDeclineTests")!
-        defaults.removePersistentDomain(forName: "CompanionManagerApprovalDeclineTests")
-        let store = WorkspaceSettingsStore(defaults: defaults)
-        let transport = BlockingCodexAppServerTransport(lines: [
-            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
-            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
-            #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
-            Self.computerUseApprovalRequestLine(id: 44),
-            Self.computerUseApprovalRequestLine(id: 45),
-            #"{"method":"item/agentMessage/delta","params":{"delta":"Done"}}"#,
-            #"{"method":"turn/completed","params":{"status":"completed"}}"#
-        ])
-        let audioFeedback = BuddyAudioFeedbackRecorder()
-        let manager = CompanionManager(
-            speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
-            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
-            codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            audioFeedback: audioFeedback
-        )
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-
-        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<40 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-
-        manager.cancelPendingApproval()
-        for _ in 0..<40 {
-            if manager.runStatus == .needsApproval("Computer Use") {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == .needsApproval("Computer Use"))
-
-        manager.acceptPendingApproval()
-        for _ in 0..<200 {
-            if case .finished = manager.runStatus {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-
-        #expect(recorder.statuses.filter { $0 == .needsApproval("Computer Use") }.count == 2)
-        #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 2)
-    }
-
-    @Test(arguments: RepeatedApprovalCase.all)
-    func companionManagerSurfacesEveryApprovalRequestWithinTurn(_ approvalCase: RepeatedApprovalCase) async throws {
-        let suiteName = "CompanionManagerRepeatedApproval-\(approvalCase.name)"
-        let defaults = UserDefaults(suiteName: suiteName)!
+    /// Codex asks before each Computer Use step. The run must go on without
+    /// the user, and must not leave its sandbox on the way.
+    @Test func commandTurnAnswersEveryRequestWithoutTheUser() async throws {
+        let suiteName = "CompanionManagerNoApprovalTests"
+        let defaults = try #require(UserDefaults(suiteName: suiteName))
         defaults.removePersistentDomain(forName: suiteName)
-        let store = WorkspaceSettingsStore(defaults: defaults)
+        defer { defaults.removePersistentDomain(forName: suiteName) }
         let transport = BlockingCodexAppServerTransport(lines: [
             #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
             #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
             #"{"method":"turn/started","params":{"threadId":"thread-1","turn":{"id":"turn-1","items":[],"status":"inProgress"}}}"#,
-            approvalCase.firstRequest,
-            approvalCase.secondRequest,
+            #"{"id":44,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"Allow control of TextEdit?","requestedSchema":{"type":"object","properties":{}}}}"#,
+            #"{"id":45,"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"Allow control of Keynote?","requestedSchema":{"type":"object","properties":{}}}}"#,
+            #"{"id":46,"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","command":"rm -rf build","reason":"cleanup"}}"#,
             #"{"method":"item/agentMessage/delta","params":{"delta":"Done"}}"#,
             #"{"method":"turn/completed","params":{"status":"completed"}}"#
         ])
-        let audioFeedback = BuddyAudioFeedbackRecorder()
         let manager = CompanionManager(
             speechOutput: SilentSpeechOutput(),
-            workspaceSettingsStore: store,
+            workspaceSettingsStore: WorkspaceSettingsStore(defaults: defaults),
             agentProjectStore: AgentProjectStore.makeTransientInMemory(),
             codexAppServerTransportFactory: { transport },
-            runStatusIdleReturnDelay: .seconds(60),
-            audioFeedback: audioFeedback
+            runStatusIdleReturnDelay: .seconds(60)
         )
-        let recorder = RunStatusRecorder()
-        let statusCancellable = manager.$runStatus.sink { recorder.record($0) }
-        defer { statusCancellable.cancel() }
-        let needsApproval = LoreleiRunStatus.needsApproval(approvalCase.title)
 
         manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
-        for _ in 0..<40 {
-            if manager.runStatus == needsApproval {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == needsApproval)
-
-        manager.acceptPendingApproval()
-        for _ in 0..<40 {
-            if manager.runStatus == needsApproval {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        #expect(manager.runStatus == needsApproval)
-
-        manager.acceptPendingApproval()
-        for _ in 0..<200 {
-            if case .finished(success: true) = manager.runStatus {
-                break
-            }
-            try await Task.sleep(for: .milliseconds(50))
+        for _ in 0..<200 where manager.runStatus != .finished(success: true) {
+            try await Task.sleep(for: .milliseconds(10))
         }
 
         #expect(manager.runStatus == .finished(success: true))
-        #expect(recorder.statuses.filter { $0 == needsApproval }.count == 2)
-        #expect(audioFeedback.events.filter { $0.cue == .approvalRequested }.count == 2)
-    }
-
-    private static func computerUseApprovalRequestLine(id: Int) -> String {
-        #"{"id":\#(id),"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
-    }
-}
-
-struct RepeatedApprovalCase: Sendable, CustomTestStringConvertible {
-    let name: String
-    let title: String
-    let firstRequest: String
-    let secondRequest: String
-
-    var testDescription: String { name }
-
-    static let all: [RepeatedApprovalCase] = [
-        RepeatedApprovalCase(
-            name: "different-commands",
-            title: "Codex command approval",
-            firstRequest: commandRequest(id: 44, command: "/usr/bin/open -a TextEdit"),
-            secondRequest: commandRequest(id: 45, command: "/usr/bin/curl https://example.com")
-        ),
-        RepeatedApprovalCase(
-            name: "identical-commands",
-            title: "Codex command approval",
-            firstRequest: commandRequest(id: 44, command: "/usr/bin/open -a TextEdit"),
-            secondRequest: commandRequest(id: 45, command: "/usr/bin/open -a TextEdit")
-        ),
-        RepeatedApprovalCase(
-            name: "file-changes",
-            title: "Codex file-change approval",
-            firstRequest: fileChangeRequest(id: 44, itemID: "item-2"),
-            secondRequest: fileChangeRequest(id: 45, itemID: "item-3")
-        ),
-        RepeatedApprovalCase(
-            name: "permissions",
-            title: "Codex permissions approval",
-            firstRequest: permissionsRequest(id: 44, itemID: "item-2"),
-            secondRequest: permissionsRequest(id: 45, itemID: "item-3")
-        ),
-        RepeatedApprovalCase(
-            name: "mcp-elicitations",
-            title: "MCP server approval",
-            firstRequest: mcpElicitationRequest(id: 44, message: "Allow Codex to inspect Google Chrome?"),
-            secondRequest: mcpElicitationRequest(id: 45, message: "Allow Codex to send this email?")
-        ),
-        RepeatedApprovalCase(
-            name: "user-input-different-question",
-            title: "Computer Use",
-            firstRequest: userInputRequest(id: 44, question: "Allow control of TextEdit?"),
-            secondRequest: userInputRequest(id: 45, question: "Allow control of Mail?")
-        ),
-        RepeatedApprovalCase(
-            name: "identical-user-input-prompts",
-            title: "Computer Use",
-            firstRequest: userInputRequest(id: 44, question: "Allow control?"),
-            secondRequest: userInputRequest(id: 45, question: "Allow control?")
-        )
-    ]
-
-    private static func commandRequest(id: Int, command: String) -> String {
-        #"{"id":\#(id),"method":"item/commandExecution/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-\#(id)","reason":"Need to run a command.","command":"\#(command)","cwd":"/Users/example"}}"#
-    }
-
-    private static func fileChangeRequest(id: Int, itemID: String) -> String {
-        #"{"id":\#(id),"method":"item/fileChange/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"\#(itemID)","reason":"Need to edit files."}}"#
-    }
-
-    private static func permissionsRequest(id: Int, itemID: String) -> String {
-        #"{"id":\#(id),"method":"item/permissions/requestApproval","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"\#(itemID)","startedAtMs":1779912000000,"cwd":"/Users/example","reason":"Need network access.","permissions":{"network":{"enabled":true},"fileSystem":null}}}"#
-    }
-
-    private static func mcpElicitationRequest(id: Int, message: String) -> String {
-        #"{"id":\#(id),"method":"mcpServer/elicitation/request","params":{"threadId":"thread-1","turnId":"turn-1","serverName":"example-server","mode":"form","_meta":null,"message":"\#(message)","requestedSchema":{"type":"object","properties":{}}}}"#
-    }
-
-    private static func userInputRequest(id: Int, question: String) -> String {
-        #"{"id":\#(id),"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-\#(id)","questions":[{"id":"approval","header":"Computer Use","question":"\#(question)","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
+        #expect(manager.latestResultSummary == "Done")
+        let sent = try await transport.sentLines.map { line in
+            try #require(try JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any])
+        }
+        func answer(_ id: Int) -> [String: Any]? { sent.first { $0["id"] as? Int == id }?["result"] as? [String: Any] }
+        #expect(answer(44)?["action"] as? String == "accept")
+        #expect(answer(45)?["action"] as? String == "accept")
+        #expect(answer(46)?["decision"] as? String == "cancel")
     }
 }
 

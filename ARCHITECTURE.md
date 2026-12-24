@@ -19,7 +19,7 @@ LoreleiCommandRouter (screen question / git / desktop action / Codex)
       │
       ▼
 codex app-server subprocess (JSON-RPC 2.0 over stdio, model pinned in CodexAppServerModel)
-      │ streams deltas, tool calls, approval requests → glass toolbar
+      │ streams deltas, tool calls → glass toolbar
       │ dynamic tool calls
       ▼
 Lorelei.app executes in-process via lorelei.* tools:
