@@ -21,10 +21,13 @@ struct VoiceSessionViewTests {
     init() { window.move(to: "file:///Users/test/Quarterly%20Reports/") }
 
     /// Work counts as slow at once, or never, so that no test depends on time.
-    private func makeSession(everythingIsSlow: Bool = false, access: Bool = true) -> VoiceSession {
+    private func makeSession(
+        everythingIsSlow: Bool = false, access: Bool = true, overheardDuration: Duration = .seconds(30)
+    ) -> VoiceSession {
         VoiceSession(
             runner: makeFinderRunner(window, interpreter), listener: listener, requestAccess: { access }, absences: [],
-            patience: .milliseconds(30), messageDuration: .seconds(30), slowAfter: everythingIsSlow ? .zero : .seconds(60)
+            patience: .milliseconds(30), messageDuration: .seconds(30), overheardDuration: overheardDuration,
+            slowAfter: everythingIsSlow ? .zero : .seconds(60)
         )
     }
 
@@ -155,6 +158,57 @@ struct VoiceSessionViewTests {
         say(words)
         try await wait("the question") { session.reply != nil }
         #expect(session.reply == .question("Which view?", detail: "'Show this folder as a lift and sort by size'"))
+    }
+
+    // MARK: Words that ask for nothing
+
+    @Test func showsAFewWordsThatAskForNothing() async throws {
+        let session = makeSession()
+        try await start(session)
+        say("Bless you.")
+        #expect(session.reply == .overheard("'Bless you'"))
+        // A cough takes nothing away.
+        say("")
+        #expect(session.reply == .overheard("'Bless you'"))
+        say("Sort by size")
+        #expect(session.overheard == nil)
+        try await wait("the result") { session.reply == .done("Sorted by size") }
+        #expect(window.pressed == [.sort(.size)])
+    }
+
+    @Test func theWordsGoAwayByThemselves() async throws {
+        let session = makeSession(overheardDuration: .milliseconds(30))
+        try await start(session)
+        say("Bless you.")
+        #expect(session.reply != nil)
+        try await wait("the end of it") { session.reply == nil }
+    }
+
+    @Test func keepsTalkToOthersOffTheScreen() async throws {
+        let session = makeSession()
+        try await start(session)
+        say("I told him to call me back later")
+        #expect(session.reply == nil)
+        window.isFinderInFront = false
+        say("Bless you.")
+        #expect(session.reply == nil)
+    }
+
+    @Test func aResultIsNotReplacedByOtherWords() async throws {
+        let session = makeSession()
+        try await start(session)
+        say("Sort by size")
+        try await wait("the result") { session.reply == .done("Sorted by size") }
+        say("Bless you.")
+        #expect(session.reply == .done("Sorted by size"))
+    }
+
+    @Test func theEndTakesTheWordsAway() async throws {
+        let session = makeSession()
+        try await start(session)
+        say("Bless you.")
+        session.end()
+        #expect(session.reply == nil)
     }
 
     // MARK: Typing

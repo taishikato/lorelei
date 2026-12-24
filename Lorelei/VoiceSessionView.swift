@@ -17,6 +17,7 @@ extension VoiceSession {
         case said(String, detail: String?)
         case question(String, detail: String?)
         case needsMicrophone(String)
+        case overheard(String)
     }
 
     /// Never tells about the work: one can talk while it goes on. Nil for the
@@ -40,6 +41,7 @@ extension VoiceSession {
             if message == Self.needsMicrophone { return .needsMicrophone(message) }
             return isAsking ? .question(message, detail: detail) : .said(message, detail: detail)
         }
+        if let overheard { return .overheard(overheard) }
         guard isSlow else { return nil }
         switch work {
         case .none: return nil
@@ -240,6 +242,8 @@ struct VoiceSessionView: View {
                     Text(text).font(.system(size: 15, weight: .semibold))
                     heard(detail)
                 }
+            case .overheard(let words):
+                heard(words)
             case .needsMicrophone(let text):
                 VStack(spacing: 8) {
                     Text(text).font(.system(size: 13, weight: .medium))

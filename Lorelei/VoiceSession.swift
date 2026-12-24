@@ -50,6 +50,9 @@ final class VoiceSession: ObservableObject {
     @Published private(set) var detail: String?
     /// The message says that the window is as wanted.
     @Published private(set) var isDone = false
+    /// A few words that asked for nothing. Often a request that was misheard,
+    /// which otherwise looks as if nobody listened.
+    @Published private(set) var overheard: String?
 
     var isActive: Bool { microphone != .off }
     var level: Float { microphone == .listening ? listener.level : 0 }
@@ -72,6 +75,7 @@ final class VoiceSession: ObservableObject {
     private let requestAccess: () async -> Bool
     private let absences: [Absence]
     private let messageDuration: Duration
+    private let overheardDuration: Duration
     private let slowAfter: Duration
     /// A short start would only flash its name.
     private let slowStartAfter = Duration.milliseconds(150)
@@ -115,6 +119,7 @@ final class VoiceSession: ObservableObject {
     private var run = UUID()
     private var waiting: Task<Void, Never>?
     private var hiding: Task<Void, Never>?
+    private var fading: Task<Void, Never>?
     private var watching: Task<Void, Never>?
     private var slowStart: Task<Void, Never>?
     private var slowWork: Task<Void, Never>?
@@ -133,6 +138,7 @@ final class VoiceSession: ObservableObject {
         absences: [Absence] = Absence.all,
         patience: Duration = .milliseconds(1500),
         messageDuration: Duration = .seconds(4),
+        overheardDuration: Duration = .milliseconds(1500),
         slowAfter: Duration = .milliseconds(250)
     ) {
         self.runner = runner
@@ -141,6 +147,7 @@ final class VoiceSession: ObservableObject {
         self.absences = absences
         spoken = SpokenRequest(patience: patience)
         self.messageDuration = messageDuration
+        self.overheardDuration = overheardDuration
         self.slowAfter = slowAfter
     }
 
@@ -381,7 +388,12 @@ final class VoiceSession: ObservableObject {
         case .nothing:
             // Nothing is taken up again by itself. 'Stop' has been heard as
             // no words at all.
-            if !isMoreComing, runner.isHolding { misunderstand(words.isEmpty ? "no words" : "other words", heard: words) } else { note("ignored") }
+            if !isMoreComing, runner.isHolding {
+                misunderstand(words.isEmpty ? "no words" : "other words", heard: words)
+            } else {
+                note("ignored")
+                if voice.isFinderInFront { overhear(words) }
+            }
         case .unclear:
             note("misunderstood, a correction")
             waiting?.cancel()
@@ -530,7 +542,20 @@ final class VoiceSession: ObservableObject {
         clearMessage()
     }
 
+    /// Longer talk is surely meant for someone else.
+    private func overhear(_ words: String) {
+        guard message == nil, work == .none, words.split(separator: " ").count <= 4, let quoted = Self.quoted(words) else { return }
+        fading?.cancel()
+        overheard = quoted
+        fading = Task {
+            try? await Task.sleep(for: overheardDuration)
+            if !Task.isCancelled { overheard = nil }
+        }
+    }
+
     private func clearMessage() {
+        fading?.cancel()
+        overheard = nil
         message = nil
         detail = nil
         isDone = false
