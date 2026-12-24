@@ -819,7 +819,7 @@ struct VoiceSessionShortcutTests {
         try await start()
         session.beginTyping()
         var requests = 0
-        let watch = session.fieldRequests.sink { requests += 1 }
+        let watch = session.fieldFocusRequests.sink { requests += 1 }
         defer { watch.cancel() }
         await dictation.startPersistentDictationFromMicrophoneButton(
             currentDraftText: "", updateDraftText: { _ in }, submitDraftText: { _ in }

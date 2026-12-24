@@ -227,7 +227,7 @@ struct VoiceSessionViewTests {
         try await start(session)
         session.beginTyping()
         var requests = 0
-        let watch = session.fieldRequests.sink { requests += 1 }
+        let watch = session.fieldFocusRequests.sink { requests += 1 }
         session.beginTyping()
         watch.cancel()
         #expect(requests == 1 && session.isTyping)

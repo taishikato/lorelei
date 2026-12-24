@@ -14,7 +14,7 @@ final class VoiceSessionPanel: NSPanel {
 
 @MainActor
 final class VoiceSessionPanelController {
-    static let margin: CGFloat = 24
+    static let shadowMargin: CGFloat = 24
     private static let topGap: CGFloat = 8
     private static let fieldHeight: CGFloat = 96
     private static let replyHeight: CGFloat = 84
@@ -27,7 +27,7 @@ final class VoiceSessionPanelController {
     private var screen: NSScreen?
     private var changes: AnyCancellable?
     private var screenChanges: AnyCancellable?
-    private var fieldRequests: AnyCancellable?
+    private var fieldFocusRequests: AnyCancellable?
 
     init(session: VoiceSession, openMicrophoneSettings: @escaping @MainActor @Sendable () -> Void) {
         self.session = session
@@ -39,7 +39,7 @@ final class VoiceSessionPanelController {
         screenChanges = NotificationCenter.default
             .publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.moveToScreenOfPointer() } }
-        fieldRequests = session.fieldRequests.sink { [weak self] in self?.takeKeyboard() }
+        fieldFocusRequests = session.fieldFocusRequests.sink { [weak self] in self?.takeKeyboard() }
         panel = makePanel()
     }
 
@@ -47,11 +47,11 @@ final class VoiceSessionPanelController {
     /// (docs/investigations/swiftui-window-sizing-crash.md). What they leave
     /// empty stays clear, so clicks there reach the app below.
     static func size(isActive: Bool, isTyping: Bool, hasReply: Bool) -> CGSize {
-        var height = topGap + margin
+        var height = topGap + shadowMargin
         if isActive { height += VoiceSessionView.rowHeight }
         if isTyping { height += fieldHeight }
         if hasReply { height += replyHeight + (isActive ? VoiceSessionView.gap : 0) }
-        return CGSize(width: VoiceSessionView.width + margin * 2, height: height)
+        return CGSize(width: VoiceSessionView.width + shadowMargin * 2, height: height)
     }
 
     static func frame(for size: CGSize, screen: CGRect, visible: CGRect, safeAreaTop: CGFloat) -> CGRect {

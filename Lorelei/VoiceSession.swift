@@ -13,7 +13,7 @@ import Foundation
 @MainActor
 final class VoiceSession: ObservableObject {
     enum Microphone: Equatable {
-        case off, starting, listening, muted, paused
+        case off, starting, listening, muted, pausedForTyping
     }
 
     enum Work: Equatable {
@@ -34,7 +34,7 @@ final class VoiceSession: ObservableObject {
     @Published private(set) var isSlowToStart = false
     @Published private(set) var isSlow = false
     @Published private(set) var isTyping = false
-    let fieldRequests = PassthroughSubject<Void, Never>()
+    let fieldFocusRequests = PassthroughSubject<Void, Never>()
     /// The folder a request would act on. Nil when Finder is not in front.
     @Published private(set) var target: String?
     @Published private(set) var message: String?
@@ -67,6 +67,7 @@ final class VoiceSession: ObservableObject {
     private let messageDuration: Duration
     private let overheardDuration: Duration
     private let slowAfter: Duration
+    private let mostWordsOverheard = 4
     private let slowStartAfter = Duration.milliseconds(150)
     private let doneDuration = Duration.milliseconds(1500)
     /// Nothing moved in the window, so this is all there is to notice.
@@ -82,6 +83,7 @@ final class VoiceSession: ObservableObject {
 
     private enum Listening { case off, starting, on }
     private var listening = Listening.off
+    private var isTypedOnly: Bool { isActive && listening == .off }
 
     private var spoken: SpokenRequest
     /// Where the words in `spoken` were said. They mean nothing elsewhere.
@@ -139,9 +141,9 @@ final class VoiceSession: ObservableObject {
     // MARK: What the user can do
 
     func toggle() {
-        if isActive, listening == .off {
+        if isTypedOnly {
             isTyping = false
-            listen()
+            resumeListening()
         } else if isActive { end() } else { start() }
     }
 
@@ -212,19 +214,19 @@ final class VoiceSession: ObservableObject {
             // what a voice held.
             forgetSpeech()
             microphone = .muted
-        case .paused:
+        case .pausedForTyping:
             microphone = .muted
         case .muted where isTyping && listening != .off:
-            microphone = .paused
+            microphone = .pausedForTyping
         case .muted:
             isTyping = false
-            listen()
+            resumeListening()
         case .off, .starting:
             break
         }
     }
 
-    private func listen() {
+    private func resumeListening() {
         microphone = .muted
         guard canListen() else { return show("Finish dictating first.") }
         deafUntil = .now
@@ -254,7 +256,7 @@ final class VoiceSession: ObservableObject {
 
     func beginTyping() {
         guard canType() else { return show("Finish dictating first.") }
-        guard !isTyping else { return fieldRequests.send() }
+        guard !isTyping else { return fieldFocusRequests.send() }
         if !isActive { begin(as: .muted) }
         guard isActive else { return }
         isTyping = true
@@ -263,13 +265,13 @@ final class VoiceSession: ObservableObject {
         voices = []
         deafUntil = .now
         if !isAsking { forgetWords() }
-        microphone = .paused
+        microphone = .pausedForTyping
     }
 
     func endTyping() {
         guard isTyping else { return }
         isTyping = false
-        if microphone == .paused { listen() }
+        if microphone == .pausedForTyping { resumeListening() }
         endIfOnlyTyped()
     }
 
@@ -280,12 +282,12 @@ final class VoiceSession: ObservableObject {
         guard isActive, let voice = voices.popLast() else { return }
         isTyping = false
         take(words, together: nil, from: voice, ended: .now)
-        if microphone == .paused { listen() }
+        if microphone == .pausedForTyping { resumeListening() }
         endIfOnlyTyped()
     }
 
     private func endIfOnlyTyped() {
-        guard isActive, listening == .off, !isTyping, work == .none, message == nil else { return }
+        guard isTypedOnly, !isTyping, work == .none, message == nil else { return }
         end()
     }
 
@@ -515,7 +517,7 @@ final class VoiceSession: ObservableObject {
     }
 
     private func overhear(_ words: String) {
-        guard message == nil, work == .none, words.split(separator: " ").count <= 4, let quoted = Self.quoted(words) else { return }
+        guard message == nil, work == .none, words.split(separator: " ").count <= mostWordsOverheard, let quoted = Self.quoted(words) else { return }
         fading?.cancel()
         overheard = quoted
         fading = Task {

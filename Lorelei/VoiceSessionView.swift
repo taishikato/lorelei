@@ -21,7 +21,7 @@ extension VoiceSession {
         case .starting: isSlowToStart ? "Starting…" : nil
         case .listening: "Listening"
         case .muted: "Muted"
-        case .paused: "Paused"
+        case .pausedForTyping: "Paused"
         }
     }
 
@@ -59,6 +59,7 @@ struct VoiceSessionView: View {
     static let width: CGFloat = 352
     static let rowHeight: CGFloat = 42
     static let gap: CGFloat = 8
+    private static let longestStatusWidth: CGFloat = 62
 
     @ObservedObject var session: VoiceSession
     let openMicrophoneSettings: @MainActor @Sendable () -> Void
@@ -114,7 +115,7 @@ struct VoiceSessionView: View {
             Text(session.status ?? " ")
                 .font(.system(size: 13, weight: .semibold))
                 .contentTransition(.opacity)
-                .frame(width: 62, alignment: .leading)
+                .frame(width: Self.longestStatusWidth, alignment: .leading)
             HStack(spacing: 5) {
                 if session.target != nil { Image(systemName: "folder").font(.system(size: 11)) }
                 Text(session.place ?? "").font(.system(size: 12)).truncationMode(.middle)
