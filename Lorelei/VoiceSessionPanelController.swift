@@ -49,6 +49,7 @@ final class VoiceSessionPanelController {
         fieldRequests = session.fieldRequests.sink { [weak self] in self?.takeKeyboard() }
         // Made ahead, so that the first session appears like any other.
         panel = makePanel()
+        session.hasKeyboard = { [weak self] in self?.panel?.isKeyWindow == true }
     }
 
     /// The rows are laid out from fixed heights, never measured from SwiftUI

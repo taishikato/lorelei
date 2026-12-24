@@ -110,6 +110,7 @@ final class VoiceSession: ObservableObject {
     /// False until dictation has pasted its last text, which goes to whatever
     /// field has the keyboard.
     var canType: () -> Bool = { true }
+    var hasKeyboard: () -> Bool = { false }
     /// What the current request changed so far.
     private var taken: [FinderStep] = []
     /// The request that a new voice may hold.
@@ -269,7 +270,7 @@ final class VoiceSession: ObservableObject {
         let wasWorking = work != .none || runner.isHolding
         forgetSpeech()
         endWork()
-        if wasWorking { show("Stopped", for: doneDuration) }
+        if wasWorking { show("Stopped", for: doneDuration) } else { endIfOnlyTyped() }
     }
 
     // MARK: Typing
@@ -587,7 +588,11 @@ final class VoiceSession: ObservableObject {
         let front = runner.frontPlace
         guard isActive else { return }
         // An answer here would be about another folder.
-        if isAsking, front != spokenPlace { forgetWords() }
+        if isAsking, front != spokenPlace {
+            forgetWords()
+            endIfOnlyTyped()
+            guard isActive else { return }
+        }
         let folder = front?.folder.flatMap(URL.init(string:))
         let name = folder.map { $0.lastPathComponent.removingPercentEncoding ?? $0.lastPathComponent }
         if name != target { target = name }

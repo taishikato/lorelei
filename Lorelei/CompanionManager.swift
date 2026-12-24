@@ -778,18 +778,20 @@ final class CompanionManager: ObservableObject {
             markSessionFinished: { [weak self] in
                 self?.endSystemDictationRunStatus()
             },
-            canStartSession: { [weak self] in
-                guard let self else { return false }
-                // Keep command-turn UI (.working / .needsApproval) intact.
-                return self.currentResponseTask == nil
-                    && self.finderRun == nil
-                    // One of them would take the other's words.
-                    && ![.starting, .listening].contains(self.voiceSession?.microphone)
-                    && self.pendingCodexAppServerApproval == nil
-            }
+            canStartSession: { [weak self] in self?.canStartSystemDictation == true }
         )
         systemDictationController = controller
         return controller
+    }
+
+    var canStartSystemDictation: Bool {
+        // Keep command-turn UI (.working / .needsApproval) intact.
+        currentResponseTask == nil
+            && finderRun == nil
+            // One of them would take the other's words.
+            && ![.starting, .listening].contains(voiceSession?.microphone)
+            && voiceSession?.hasKeyboard() != true
+            && pendingCodexAppServerApproval == nil
     }
 
     // MARK: - Local Command Routing Pipeline

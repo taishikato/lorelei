@@ -340,6 +340,16 @@ struct VoiceSessionViewTests {
         #expect(listener.starts == 0)
     }
 
+    @Test(arguments: [true, false]) func typingAloneEndsWithItsQuestion(_ isStopped: Bool) async throws {
+        let session = makeSession()
+        session.beginTyping()
+        session.submit("Sort by")
+        session.endTyping()
+        #expect(session.isActive && session.isAsking)
+        if isStopped { session.stopWork() } else { window.move(to: "file:///Users/test/Other/") }
+        try await wait("the end") { !session.isActive }
+    }
+
     @Test func aQuestionTakesNoKeyboardFromDictation() async throws {
         let session = makeSession()
         session.beginTyping()

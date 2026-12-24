@@ -206,7 +206,11 @@ struct VoiceSessionView: View {
         .padding(.bottom, 8)
     }
 
-    private func send() { session.submit(draft) }
+    private func send() {
+        let words = draft
+        draft = ""
+        session.submit(words)
+    }
 
     // MARK: The request
 

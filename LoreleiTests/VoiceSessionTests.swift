@@ -830,6 +830,15 @@ struct VoiceSessionShortcutTests {
         #expect(requests == 0 && session.isTyping)
     }
 
+    @Test func dictationNeverPastesIntoTheSessionsOwnField() async throws {
+        try await start()
+        session.beginTyping()
+        session.hasKeyboard = { true }
+        #expect(!manager.canStartSystemDictation)
+        session.hasKeyboard = { false }
+        #expect(manager.canStartSystemDictation)
+    }
+
     @Test func escapeTwiceStopsTheWorkOnly() async throws {
         interpreter.slow["show these files in rows of text"] = SleepGate()
         try await start()
