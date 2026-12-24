@@ -247,6 +247,7 @@ nonisolated final class SpeechEngine: Sendable {
     }
 
     private struct State {
+        var loudness = Loudness()
         var detector = VoiceActivityDetector()
         var converter: BuddyAudioBufferConverter?
         var leftover: [Int16] = []
@@ -383,7 +384,7 @@ nonisolated final class SpeechEngine: Sendable {
                 let samples = Array(state.leftover.prefix(Self.sliceSamples))
                 state.leftover.removeFirst(Self.sliceSamples)
                 let age = Double(state.leftover.count) / Self.rate
-                let slice = Slice(samples: samples, level: Self.level(samples), heardAt: now - .seconds(age))
+                let slice = Slice(samples: samples, level: state.loudness.hear(samples), heardAt: now - .seconds(age))
                 ends += hear(slice, &state)
             }
             return ends
@@ -561,10 +562,5 @@ nonisolated final class SpeechEngine: Sendable {
 
     private static func samples(_ time: CMTime) -> Int64 {
         time.isNumeric ? time.convertScale(CMTimeScale(rate), method: .roundHalfAwayFromZero).value : 0
-    }
-
-    private static func level(_ samples: [Int16]) -> Float {
-        let sum = samples.reduce(Float(0)) { $0 + Float($1) * Float($1) }
-        return (sum / Float(max(samples.count, 1))).squareRoot() / 32_768
     }
 }

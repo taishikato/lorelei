@@ -1476,6 +1476,35 @@ struct VoiceActivityDetectorTests {
         #expect(events([(0.0005, 50), (0.008, 1000), (0.06, 25), (0.008, 50)]).map(\.0)
             == [.began, .paused, .began, .paused])
     }
+
+    /// A microphone can start without any sound, and no room is that quiet.
+    @Test func learnsTheRoomAfterASilentStart() throws {
+        let events = events([(0, 15), (0.006, 400), (0.06, 25), (0.006, 50)])
+        #expect(events.map(\.0) == [.began, .paused, .began, .paused])
+        #expect(try #require(events.dropFirst().first).slice < 150)
+    }
+
+    /// Noise is uneven. One quiet moment tells nothing about the room.
+    @Test func aQuietMomentDoesNotMakeNoiseAVoice() {
+        let events = events([(0.006, 200), (0.0005, 1), (0.06, 25), (0.006, 200)])
+        #expect(events.suffix(2).map(\.0) == [.began, .paused])
+        #expect(events.last?.slice == 200 + 1 + 25 + 10)
+    }
+}
+
+struct LoudnessTests {
+    private func loudness(of hertz: Float) -> Float {
+        var loudness = Loudness()
+        // The first second is for the filter to settle.
+        return (0..<100).map { slice in
+            loudness.hear((0..<320).map { Int16(sin(2 * .pi * hertz * Float(slice * 320 + $0) / 16_000) * 3_277) })
+        }.last!
+    }
+
+    @Test func hearsAVoiceAndNotTheHumOfAFan() {
+        #expect(abs(loudness(of: 500) - 0.0707) < 0.002)
+        #expect(loudness(of: 40) < 0.0707 / 10)
+    }
 }
 
 struct SpeechPartsTests {
@@ -1605,11 +1634,13 @@ struct SpeechEngineTests {
         engine = SpeechEngine(heard: continuation)
     }
 
+    /// A voice has a short gap in every syllable or two. A steady sound is a fan.
     private func play(_ seconds: Double, loud: Bool) {
-        for _ in 0..<Int(seconds / 0.02) {
+        for slice in 0..<Int(seconds / 0.02) {
+            let isLoud = loud && slice % 20 < 15
             let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 320)!
             buffer.frameLength = 320
-            for index in 0..<320 { buffer.int16ChannelData![0][index] = loud ? (index % 2 == 0 ? 3_000 : -3_000) : 3 }
+            for index in 0..<320 { buffer.int16ChannelData![0][index] = isLoud ? (index % 2 == 0 ? 3_000 : -3_000) : 3 }
             engine.hear(buffer)
         }
     }
