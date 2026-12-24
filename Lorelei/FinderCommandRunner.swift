@@ -2,37 +2,24 @@
 //  FinderCommandRunner.swift
 //  Lorelei
 //
-//  Carries out spoken requests on the front Finder window, one checked step
-//  at a time, with Apple's on-device technology only.
-//
 
 import Foundation
 
 @MainActor
 protocol FinderWindowControlling: AnyObject {
     var isFinderInFront: Bool { get }
-    /// Nil when there is no folder window or it cannot be read.
     func read() -> FinderWindowState?
-    /// Where a command sent now would land. Unlike `read` this is a quick
-    /// look, and nil when Finder is not in front.
     func placeNow() -> FinderWindowState.Place?
-    /// Sends the change. Whether it happened is read back afterwards.
     func press(_ step: FinderStep) -> Bool
 }
 
 nonisolated enum FinderOutcome: Equatable, Sendable {
-    /// The window shows what was asked, which is the reply.
     case done
-    /// It did so before, which nobody can see from the window.
     case already(FinderGoal)
-    /// The user spoke again or pressed Stop. Whatever they did owns the UI.
     case interrupted
     case stopped
     case unsupported
-    /// A correction that was not understood. Neither it nor what it corrected
-    /// is carried out.
     case unclear
-    /// Everything but this part is clear, and nothing is carried out yet.
     case incomplete(FinderPart)
     case answer(String)
     case say(String)
@@ -47,7 +34,6 @@ nonisolated enum FinderOutcome: Equatable, Sendable {
         }
     }
 
-    /// Never the message, which can describe the user's window.
     var debugLabel: String {
         switch self {
         case .done: return "done"
@@ -72,33 +58,22 @@ final class FinderCommandRunner {
     private let partialSettleDelay: Duration
 
     private struct Listening {
-        /// Nil when Finder was in front but its window could not be read.
         let place: FinderWindowState.Place?
     }
 
     private struct Request {
         let place: FinderWindowState.Place
         let interpretation: Task<FinderRequest, Error>
-        /// How the window should end up, including what this request kept
-        /// from the one it corrected. Nil unless it asks for a change.
         var goal: Task<FinderGoal?, Never>
-        /// Of the request this one corrected.
         let earlierGoal: Task<FinderGoal?, Never>?
     }
 
-    /// Changes whenever the user takes over: they started to speak, or
-    /// pressed Stop. A run acts only while the turn it started in is current.
     private var turn = 0
-    /// What the next transcript belongs to. Used up by `start`, and gone
-    /// after Stop, so words from before a Stop do nothing.
     private var listening: Listening?
     private var current: Request?
-    /// The request new speech interrupted in this same window, so a
-    /// correction can keep the part it does not mention.
-    private var interrupted: Request?
+    private var held: Request?
     private var guess: (words: [String], task: Task<FinderRequest, Error>)?
     private var guessDelay: Task<Void, Never>?
-    /// A change is being sent.
     var onStep: ((FinderStep) -> Void)?
 #if DEBUG
     var onCheckEvent: ((FinderCheckReport.Event) -> Void)?
@@ -118,24 +93,13 @@ final class FinderCommandRunner {
         self.partialSettleDelay = partialSettleDelay
     }
 
-    /// The prototype, when it is turned on with
-    /// `defaults write dev.taishi.lorelei LoreleiFinderPrototypeEnabled -bool YES`.
-    /// Speech then goes on for a whole session. To compare it with holding
-    /// the shortcut, `-bool YES` for LoreleiFinderHoldToTalk.
     static func prototypeIfEnabled() -> FinderCommandRunner? {
         guard UserDefaults.standard.bool(forKey: "LoreleiFinderPrototypeEnabled") else { return nil }
         return FinderCommandRunner(window: AXFinderWindow(), interpreter: AppleFinderRequestInterpreter())
     }
 
-    /// The user began to speak. Holds any run at its current step and
-    /// remembers the window they are looking at. False when another app is in
-    /// front, and the request belongs elsewhere.
-    /// `keepingHeld` keeps a request that speech held before, for speech that
-    /// did not turn out to be a request.
     func beginListening(keepingHeld: Bool = false) -> Bool {
         let isFinderInFront = window.isFinderInFront
-        // Finder that cannot be read still owns the request: `run` says so
-        // rather than letting it reach an outside AI.
         let place = isFinderInFront ? window.read()?.place : nil
         beginListening(isFinderInFront ? Listening(place: place) : nil, keepingHeld: keepingHeld)
         return isFinderInFront
@@ -146,9 +110,9 @@ final class FinderCommandRunner {
         dropGuess()
         listening = next
         let place = next?.place
-        if !keepingHeld || interrupted?.place != place { dropHeld() }
+        if !keepingHeld || held?.place != place { dropHeld() }
         if let current, current.place == place {
-            interrupted = current
+            held = current
         } else {
             current?.interpretation.cancel()
         }
@@ -157,12 +121,10 @@ final class FinderCommandRunner {
     }
 
 #if DEBUG
-    /// From here on every look at Finder also checks that it is this window.
     func confine(to place: FinderWindowState.Place, onLost: @escaping () -> Void) {
         window = FinderTrialWindow(window, place: place, onLost: onLost)
     }
 
-    /// The front window, if it shows the folder at this path.
     func frontState(atPath path: String) -> FinderWindowState? {
         guard window.isFinderInFront, let state = window.read(),
               let front = state.place.folder.flatMap(URL.init(string:)), front.isFileURL,
@@ -171,7 +133,6 @@ final class FinderCommandRunner {
         return state
     }
 
-    /// Whatever Finder window is in front.
     func frontState() -> FinderWindowState? {
         window.isFinderInFront ? window.read() : nil
     }
@@ -180,15 +141,11 @@ final class FinderCommandRunner {
         window.isFinderInFront ? FinderCheckPlace(window.placeNow(), comparedWith: place) : .lost
     }
 
-    /// Listens in a place already checked, with no second look that could
-    /// find another window.
     func beginListening(at place: FinderWindowState.Place) {
         beginListening(Listening(place: place))
     }
 #endif
 
-    /// Words so far. Starts working out what they mean once they pause, but
-    /// changes nothing until the final transcript says the same.
     func hearPartial(_ transcript: String) {
         let words = Self.spoken(transcript)
         guard !words.isEmpty, words != guess?.words, FinderPhraseParser.parse(transcript) == nil else { return }
@@ -203,46 +160,38 @@ final class FinderCommandRunner {
         }
     }
 
-    /// Where the next transcript would act.
     var listeningPlace: FinderWindowState.Place? { listening?.place }
 
-    /// Speech stopped a request that has not been replaced.
-    var isHolding: Bool { interrupted != nil }
+    var isHolding: Bool { held != nil }
 
-    /// What was held may be the very thing the user took back.
     func dropHeld() {
-        interrupted?.interpretation.cancel()
-        interrupted = nil
+        held?.interpretation.cancel()
+        held = nil
     }
 
-    /// The part that is asked about is in doubt, the other one is not.
     func keepHeld(besides part: FinderPart) {
-        guard let held = interrupted else { return }
-        interrupted?.goal = Task { await held.goal.value?.without(part) }
+        guard let request = held else { return }
+        held?.goal = Task { await request.goal.value?.without(part) }
     }
 
-    /// The front window, when Finder is in front.
     var frontPlace: FinderWindowState.Place? { window.placeNow() }
 
     func stop() {
         turn += 1
         dropGuess()
         current?.interpretation.cancel()
-        interrupted?.interpretation.cancel()
+        held?.interpretation.cancel()
         current = nil
-        interrupted = nil
+        held = nil
         listening = nil
     }
 
-    /// Acts where the words were said, whatever was looked at since.
     func start(_ transcript: String, saidIn place: FinderWindowState.Place?) -> Task<FinderOutcome, Never> {
-        if interrupted?.place != place { dropHeld() }
+        if held?.place != place { dropHeld() }
         listening = Listening(place: place)
         return start(transcript)
     }
 
-    /// Takes the request before returning, so that Stop, new speech or
-    /// another window right after this call already finds it owned.
     func start(_ transcript: String) -> Task<FinderOutcome, Never> {
         guard let listening else { return Task { .interrupted } }
         self.listening = nil
@@ -254,7 +203,7 @@ final class FinderCommandRunner {
 #endif
         let interpretation = takeGuess(for: transcript)
             ?? Task { [interpreter] in try await interpreter.interpret(transcript) }
-        let goal = Task { [interrupted] () -> FinderGoal? in
+        let goal = Task { [held] () -> FinderGoal? in
             let ask: FinderAsk, missing: FinderPart?
             switch try? await interpretation.value {
             case .change(let all): (ask, missing) = (all, nil)
@@ -262,13 +211,13 @@ final class FinderCommandRunner {
             default: return nil
             }
             var goal = ask.goal()
-            if ask.view == .unmentioned || ask.sort == .unmentioned { goal = ask.goal(after: await interrupted?.goal.value) }
+            if ask.view == .unmentioned || ask.sort == .unmentioned { goal = ask.goal(after: await held?.goal.value) }
             return missing.map(goal.without) ?? goal
         }
         let request = Request(
-            place: place, interpretation: interpretation, goal: goal, earlierGoal: interrupted?.goal
+            place: place, interpretation: interpretation, goal: goal, earlierGoal: held?.goal
         )
-        interrupted = nil
+        held = nil
         current = request
         return Task { [turn] in
             let outcome = await self.carryOut(request, turn: turn)
@@ -300,15 +249,13 @@ final class FinderCommandRunner {
         case .unsupported:
             return .unsupported
         case .unclear:
-            // Its view still stands, for an answer to 'Sort by what?'.
-            interrupted = request.earlierGoal.map {
+            held = request.earlierGoal.map {
                 Request(place: request.place, interpretation: request.interpretation, goal: $0, earlierGoal: nil)
             }
             keepHeld(besides: .sort)
             return .unclear
         case .incomplete(_, let part):
-            // An answer goes on from what was clear.
-            interrupted = Request(place: request.place, interpretation: request.interpretation, goal: request.goal, earlierGoal: nil)
+            held = Request(place: request.place, interpretation: request.interpretation, goal: request.goal, earlierGoal: nil)
             return .incomplete(part)
         case .question:
             guard let state = window.read(), state.place == request.place else { return .say("That window is gone.") }
@@ -326,7 +273,6 @@ final class FinderCommandRunner {
         var pressed: Set<FinderStep> = []
         var pending: (step: FinderStep, deadline: ContinuousClock.Instant)?
         while true {
-            // Finder that does not tell the folder is as good as unreadable.
             let state = window.read().flatMap { $0.place.folder == nil ? nil : $0 }
             guard window.isFinderInFront, state == nil || state?.place == place else {
                 return moved()
@@ -348,7 +294,6 @@ final class FinderCommandRunner {
             } else {
                 guard let state else { return .say("I can't read this Finder window.") }
                 guard let step = goal.nextStep(from: state) else { return pressed.isEmpty ? .already(goal) : .done }
-                // Needed again after it worked: the user changed it back.
                 guard pressed.insert(step).inserted else { return .stopped }
                 guard state.available.contains(step) else {
 #if DEBUG
@@ -359,7 +304,6 @@ final class FinderCommandRunner {
                 // The menu command acts on whatever is in front by now, and
                 // the read above took a while.
                 guard window.placeNow() == place else { return moved() }
-                // Nothing suspends between the turn check below and here.
                 LoreleiDiagLog.log("finder: press \(step)")
 #if DEBUG
                 onCheckEvent?(.pressed(step))
@@ -368,8 +312,6 @@ final class FinderCommandRunner {
                 guard window.press(step) else { return .say("Finder didn't change.") }
                 pending = (step, .now + changeTimeout)
             }
-            // Even when Finder changes at once, a real pause lets the
-            // shortcut and the Stop button in before the next step.
             try? await Task.sleep(for: pollInterval)
             guard turn == myTurn else { return .interrupted }
         }
@@ -382,8 +324,6 @@ final class FinderCommandRunner {
         return .say("Stopped. You moved to another window.")
     }
 
-    /// The guess belongs to the run from here on, so later speech cannot
-    /// cancel it by dropping its own.
     private func takeGuess(for transcript: String) -> Task<FinderRequest, Error>? {
         guard let guess, guess.words == Self.spoken(transcript) else {
             dropGuess()
@@ -409,8 +349,6 @@ final class FinderCommandRunner {
         guess = nil
     }
 
-    /// Words and pauses: 'never mind, all icons' and 'never mind all icons'
-    /// are different requests. Only a period at the very end says nothing new.
     private static func spoken(_ transcript: String) -> [String] {
         let text = transcript.lowercased()
         var parts = text.matches(of: try! Regex("[\\p{L}\\p{N}'’]+|[^\\s\\p{L}\\p{N}'’]")).map { String(text[$0.range]) }

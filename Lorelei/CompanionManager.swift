@@ -158,15 +158,10 @@ final class CompanionManager: ObservableObject {
     private let stopEscalationWait: @Sendable () async throws -> Void
     /// Tests inject a fake so no real accessibility action ever runs.
     private let desktopActionExecutorOverride: (any DesktopActionExecuting)?
-    /// Handles requests made in Finder with Apple's on-device model alone.
-    /// Nil, and Finder requests go to Codex, unless the prototype is on.
     private let finderRunner: FinderCommandRunner?
-    /// Finder was in front when the shortcut was pressed.
     private var isFinderTurn = false
-    /// The Codex turn that was running at that press, which speech steers.
     private var steeredTurnID: String?
     private var finderRun: (id: UUID, task: Task<Void, Never>)?
-    /// Takes over the shortcut: one press starts it and the next ends it.
     let voiceSession: VoiceSession?
     private var escapeCancellable: AnyCancellable?
     private var lastEscape: ContinuousClock.Instant?
@@ -175,12 +170,8 @@ final class CompanionManager: ObservableObject {
     private var finderCheckReport: Task<FinderCheckReport, Never>?
     private var finderCheck: (report: FinderCheckReport, start: ContinuousClock.Instant, runs: Set<UUID>)?
     private var finderCheckWatch: Task<Void, Never>?
-    /// The one window that checks may touch until Lorelei quits.
     private var finderCheckPlace: FinderWindowState.Place?
-    /// Once set, every later check is refused until Lorelei starts again.
     private var finderCheckAbort: String?
-    /// Lorelei was started for a trial, so speech never works anywhere else,
-    /// also before the trial starts and when it is refused.
     private var isForFinderTrial = false
     private var finderVoice: FinderVoiceTrial?
 #endif
@@ -225,8 +216,6 @@ final class CompanionManager: ObservableObject {
     private var audioPowerCancellable: AnyCancellable?
     private var accessibilityCheckTimer: Timer?
     private var pendingKeyboardShortcutStartTask: Task<Void, Never>?
-    /// The press being held was taken. The release of one that was not must
-    /// leave whatever is going on alone.
     private var isCommandPressTaken = false
     private var runStatusIdleReturnTask: Task<Void, Never>?
     private var transcribingWatchdogTask: Task<Void, Never>?
@@ -375,7 +364,6 @@ final class CompanionManager: ObservableObject {
         self.finderRunner = finderRunner
         self.voiceSession = voiceSession
         self.presentFinderMessage = presentFinderMessage
-        // Ctrl+Shift dictation has the microphone until it is done.
         voiceSession?.canListen = { [weak self] in
             guard let self else { return false }
 #if DEBUG
@@ -598,7 +586,6 @@ final class CompanionManager: ObservableObject {
             .sink { [weak self] in self?.handleEscape() }
     }
 
-    /// Twice within a second stops the work. Once belongs to the app in front.
     func handleEscape() {
         guard let voiceSession, voiceSession.isActive else { return }
         let now = ContinuousClock.now
@@ -811,8 +798,6 @@ final class CompanionManager: ObservableObject {
         handleSpokenTranscript(prompt)
     }
 
-    /// Runs a request in one test folder and nowhere else. It has no way to
-    /// Codex. A refused check changes nothing, not even a run in progress.
     @discardableResult
     func runFinderCheck(
         _ check: FinderCheckRequest,
@@ -847,8 +832,6 @@ final class CompanionManager: ObservableObject {
             Task {
                 await sleep(interruption.delay)
                 guard finderCheckAbort == nil else { return }
-                // Stop, New Session, another request and the end of the run
-                // all leave nothing to interrupt.
                 guard finderRun?.id == id, !isAssistantTurnActive else {
                     addToFinderCheck(.tooLate)
                     return
@@ -859,10 +842,8 @@ final class CompanionManager: ObservableObject {
                     return
                 }
                 addToFinderCheck(.corrected)
-                // Holds the old steps, whatever comes of the new ones.
                 finderRunner.beginListening(at: place)
                 guard await isInFinderCheckPlace(place, with: finderRunner) else { return }
-                // The user may have taken over meanwhile.
                 guard !isAssistantTurnActive, runStatus != .listening, runStatus != .transcribing else {
                     endFinderCheck("Lorelei is busy")
                     return
@@ -888,14 +869,10 @@ final class CompanionManager: ObservableObject {
     private func addToFinderCheck(_ event: FinderCheckReport.Event) {
         guard let start = finderCheck?.start else { return }
         finderCheck?.report.add(event, at: start.duration(to: .now))
-        // At once, whoever noticed: the next step or a correction may
-        // already be waiting its turn.
         if event == .lost { endFinderCheck("the test window was lost") }
         if finderCheck?.report.unwantedAfter.isEmpty == false { endFinderCheck("something taken back was still sent") }
     }
 
-    /// Finder may be rebuilding its path bar, so an unknown folder gets a
-    /// second to come back. Ends the whole check otherwise.
     private func isInFinderCheckPlace(
         _ place: FinderWindowState.Place, with finderRunner: FinderCommandRunner
     ) async -> Bool {
@@ -918,8 +895,6 @@ final class CompanionManager: ObservableObject {
         return id
     }
 
-    /// Looks all the time, between requests too: a window that was left and
-    /// came back is no longer one nobody touched.
     private func watchFinderCheck(in place: FinderWindowState.Place, with finderRunner: FinderCommandRunner) {
         guard finderCheckPlace == nil else { return }
         finderCheckPlace = place
@@ -932,7 +907,6 @@ final class CompanionManager: ObservableObject {
                 case .lost:
                     addToFinderCheck(.lost)
                     endFinderCheck("the test window was lost")
-                // Finder may be slow to tell. A longer silence ends it.
                 case .unknown where finderVoice != nil:
                     let since = unreadableSince ?? .now
                     unreadableSince = since
@@ -959,7 +933,6 @@ final class CompanionManager: ObservableObject {
 
     // MARK: Finder by voice
 
-    /// From here until Lorelei quits, speech works in a trial or not at all.
     func keepSpeechForFinderTrial() {
         guard !isForFinderTrial else { return }
         isForFinderTrial = true
@@ -967,8 +940,6 @@ final class CompanionManager: ObservableObject {
         dropSpeech()
     }
 
-    /// Speech then works in this one window only and never reaches Codex. A
-    /// refused trial can be asked for again.
     @discardableResult
     func startFinderVoiceTrial(
         _ request: FinderVoiceTrialRequest,
@@ -976,7 +947,6 @@ final class CompanionManager: ObservableObject {
     ) -> Bool {
         keepSpeechForFinderTrial()
         guard let finderRunner, finderVoice == nil, finderCheckAbort == nil, !isAssistantTurnActive,
-              // Asking would open a dialog over Finder.
               !buddyDictationManager.needsInitialPermissionPrompt,
               let place = finderRunner.frontState(atPath: request.folder)?.place,
               finderCheckPlace == nil || finderCheckPlace == place else {
@@ -1003,7 +973,6 @@ final class CompanionManager: ObservableObject {
     private func handleShortcutTransition(
         _ tagged: BuddyPushToTalkShortcut.TaggedShortcutTransition, in trial: FinderVoiceTrial
     ) {
-        // The other shortcut has its text tidied up by Codex.
         guard tagged.kind == .command, let finderRunner else { return }
         let keys = globalPushToTalkShortcutMonitor.commandKeyTimes
         switch tagged.transition {
@@ -1031,13 +1000,11 @@ final class CompanionManager: ObservableObject {
             trial.note("key down", at: keys.down)
             trial.note("press \(isTaken ? "taken" : "ignored") while=\(moment)")
             handleCommandShortcutTransition(.pressed)
-            // It looked at Finder once more before it began to record.
             if finderCheckAbort != nil { dropSpeech() }
         case .released:
             guard voiceSession == nil else { return }
             guard isCommandPressTaken else { return trial.note("ignored press released") }
             trial.note("key up", at: keys.up)
-            // Before the microphone is stopped, which takes a while.
             trial.note("released")
             handleCommandShortcutTransition(.released)
             if let sound = buddyDictationManager.voiceMeter.reading {
@@ -1049,7 +1016,6 @@ final class CompanionManager: ObservableObject {
         }
     }
 
-    /// What a press finds going on.
     private var finderVoiceMoment: String {
         if buddyDictationManager.isFinalizingTranscript { return "transcribing" }
         if buddyDictationManager.isDictationInProgress { return "speaking" }
@@ -1100,18 +1066,14 @@ final class CompanionManager: ObservableObject {
 
     // MARK: - Finder on Apple's on-device model
 
-    /// Decides at the press, while the window the user means is in front.
     private func beginFinderTurnIfNeeded() {
         isFinderTurn = finderRunner?.beginListening() == true
         steeredTurnID = activeTurn?.turnID
-        // A run that new speech holds never resumes, even if nothing is said.
         finderRun = nil
     }
 
     private func handleSpokenTranscript(_ transcript: String, isFinal: Bool = true) {
         defer { isFinderTurn = false }
-        // Only a Codex turn the user already saw running at the press takes
-        // words spoken over Finder. One that began or ended since does not.
         let isSteering = steeredTurnID != nil && steeredTurnID == activeTurn?.turnID
 #if DEBUG
         if let finderVoice {
@@ -1124,8 +1086,6 @@ final class CompanionManager: ObservableObject {
             return
         }
         guard isFinal else {
-            // Its end may be missing, and that is where people correct
-            // themselves.
             dropFinderRun()
             cancelTranscribingWatchdog()
             if !isAssistantTurnActive { runStatus = .idle }
@@ -1141,7 +1101,6 @@ final class CompanionManager: ObservableObject {
     @discardableResult
     private func startFinderRun(_ transcript: String, with finderRunner: FinderCommandRunner) -> UUID {
         cancelTranscribingWatchdog()
-        // A Codex turn that is starting or winding down keeps its status.
         if !isAssistantTurnActive { runStatus = .working("Finder") }
         let id = UUID()
         let start = ContinuousClock.now
@@ -1155,7 +1114,6 @@ final class CompanionManager: ObservableObject {
             noteEndOfVoiceRun(id, utterance: utterance, outcome: outcome)
 #endif
             LoreleiDiagLog.log("finder: \(outcome.debugLabel) after \(start.duration(to: .now))")
-            // Whatever replaced this run owns the UI now.
             guard finderRun?.id == id else { return }
             finderRun = nil
             if !isAssistantTurnActive { runStatus = .idle }

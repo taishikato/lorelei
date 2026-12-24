@@ -337,7 +337,6 @@ private enum BuddyDictationStartSource {
 private struct BuddyDictationDraftCallbacks {
     let updateDraftText: (String) -> Void
     let submitDraftText: (String) -> Void
-    /// Words so far, while the user is still speaking.
     let hearPartialTranscript: ((String) -> Void)?
 }
 
@@ -365,11 +364,9 @@ final class BuddyDictationManager: NSObject, ObservableObject {
     @Published private(set) var microphoneButtonRecordingStartedAt: Date?
     @Published private(set) var transcriptionProviderDisplayName = ""
     @Published var lastErrorMessage: String?
-    /// Whether the recognizer was done with the transcript handed over last.
     private(set) var wasLastTranscriptFinal = false
 #if DEBUG
     let voiceMeter = BuddyVoiceMeter()
-    /// Speech that ends without a transcript would otherwise leave no trace.
     var onNoTranscript: ((String) -> Void)?
 #endif
     @Published private(set) var currentPermissionProblem: BuddyDictationPermissionProblem?

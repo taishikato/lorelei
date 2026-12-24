@@ -2,9 +2,6 @@
 //  BuddyAudioCapture.swift
 //  Lorelei
 //
-//  Where the user's voice comes from. The microphone in the app, a recording
-//  or nothing at all in checks.
-//
 
 import AudioToolbox
 import AVFoundation
@@ -13,14 +10,11 @@ import Foundation
 
 @MainActor
 protocol BuddyAudioCapturing: AnyObject {
-    /// Whether macOS has to allow it first.
     var needsMicrophoneAccess: Bool { get }
-    /// `onBuffer` runs on an audio thread.
     func start(onBuffer: @escaping @Sendable (AVAudioPCMBuffer) -> Void) throws
     func stop()
 }
 
-/// Stays on for minutes, so the microphone can go away meanwhile.
 @MainActor
 protocol LiveAudioCapturing: BuddyAudioCapturing {
     var onLost: (() -> Void)? { get set }
@@ -34,7 +28,6 @@ nonisolated enum AudioPlugIns {
         _ = AudioComponentCount(&any)
     }
 
-    /// Lists them once, however often it is called.
     static func list() async { await listing.value }
 }
 

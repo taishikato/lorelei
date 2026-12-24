@@ -11,10 +11,8 @@ struct AXProbeRequest: Equatable {
 }
 
 struct FinderCheckRequest {
-    /// The full path. A name could also be some other folder.
     let folder: String
     let prompt: String
-    /// How the window should end up. What it leaves out should not change.
     let expected: FinderGoal
     let interruption: (delay: Duration, prompt: String?)?
 }
@@ -42,9 +40,6 @@ enum LoreleiDebugURLHandler {
         return AXProbeRequest(wake: wake)
     }
 
-    /// Parses `lorelei://finder-check?folder=PATH&prompt=...&expect=list,name`,
-    /// optionally with `after=MS` and `then=...` for a correction, or
-    /// `after=MS` alone for Stop. `expect=none` is for requests to refuse.
     static func finderCheckRequest(url: URL) -> FinderCheckRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-check" else { return nil }
@@ -73,8 +68,6 @@ enum LoreleiDebugURLHandler {
     }
 
 #if DEBUG
-    /// Parses `lorelei://finder-voice?folder=PATH`, with one `say=...` for
-    /// each sentence the user is going to say.
     static func finderVoiceTrialRequest(url: URL) -> FinderVoiceTrialRequest? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-voice",
@@ -84,9 +77,6 @@ enum LoreleiDebugURLHandler {
         return FinderVoiceTrialRequest(folder: folder, sentences: sentences, wordsFile: trialWordsFile())
     }
 
-    /// `open Lorelei.app --args -LoreleiFinderTrialWords FILE`, for one trial
-    /// the user agreed to. Any app can open a link and settings outlive the
-    /// trial, so neither can ask for words to be kept.
     static func trialWordsFile(
         launchedWith arguments: [String: Any] = UserDefaults.standard.volatileDomain(forName: UserDefaults.argumentDomain)
     ) -> String? {
@@ -94,7 +84,6 @@ enum LoreleiDebugURLHandler {
     }
 #endif
 
-    /// Parses `lorelei://finder-trace?folder=PATH`.
     static func finderTraceFolder(url: URL) -> String? {
         guard let components = URLComponents(url: url, resolvingAgainstBaseURL: false),
               components.scheme == "lorelei", components.host == "finder-trace" else { return nil }
@@ -171,7 +160,6 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        // Unit tests bring their own objects.
         guard !UnitTestHost.isActive else { return }
         print("🎯 Lorelei: Starting...")
         print("🎯 Lorelei: Version \(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "unknown")")
@@ -198,8 +186,6 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
             openSettings: { [weak self] in self?.openSettings() }
         ))
 #if DEBUG
-        // `open Lorelei.app --args -LoreleiFinderTrialOnly YES`. The shortcut
-        // does nothing until a trial is ready.
         if UserDefaults.standard.bool(forKey: "LoreleiFinderTrialOnly") { companionManager.keepSpeechForFinderTrial() }
 #endif
         companionManager.start()

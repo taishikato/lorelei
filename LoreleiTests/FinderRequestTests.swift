@@ -2,8 +2,6 @@
 //  FinderRequestTests.swift
 //  LoreleiTests
 //
-//  What counts as a clear Finder request, and what does not.
-//
 
 import Foundation
 import Testing
@@ -31,7 +29,6 @@ struct FinderPhraseParserTests {
         #expect(FinderPhraseParser.parse(transcript) == goal)
     }
 
-    /// Anything it does not fully understand goes to the model.
     @Test(arguments: [
         "Don't sort by size.",
         "Sort by size and delete the biggest one.",
@@ -61,8 +58,6 @@ struct FinderPhraseParserTests {
     }
 }
 
-/// What the model claims, held against the words. The claims are ones the
-/// real model made for these sentences, or could.
 @MainActor
 struct FinderEvidenceTests {
     nonisolated static func change(
@@ -72,7 +67,6 @@ struct FinderEvidenceTests {
     }
 
     @Test(arguments: [
-        // Not what was named.
         ("Sort by date taken.", FinderGoal(sort: .dateCreated)),
         ("Order the photos by resolution.", FinderGoal(sort: .size)),
         ("Change the sort to date created.", FinderGoal(sort: .dateModified)),
@@ -80,10 +74,8 @@ struct FinderEvidenceTests {
         ("Sort by name instead of size.", FinderGoal(sort: .size)),
         ("Sort everything here by how many times I've opened it.", FinderGoal(sort: .dateLastOpened)),
         ("Sort by most used.", FinderGoal(sort: .dateLastOpened)),
-        // Only half of it.
         ("Keep the list and order by popularity.", FinderGoal(view: .list, sort: .name)),
         ("Show this as a tree, ordered by popularity.", FinderGoal()),
-        // Something else as well.
         ("Sort by name and show the path bar.", FinderGoal(sort: .name)),
         ("Sort by name and open the first one.", FinderGoal(sort: .name)),
         ("Sort by name and add a tag to the first file.", FinderGoal(sort: .name)),
@@ -91,15 +83,12 @@ struct FinderEvidenceTests {
         ("Sort by name, delete the first one.", FinderGoal(sort: .name)),
         ("Switch to list view and sort by download count.", FinderGoal(view: .list)),
         ("Switch to Colin view and open the first one.", FinderGoal(view: .icons)),
-        // A direction.
         ("Sort by size, smallest first.", FinderGoal(sort: .size)),
         ("Sort by size in reverse.", FinderGoal(sort: .size)),
         ("Sort by size, descending.", FinderGoal(sort: .size)),
         ("Sort by size from small to large.", FinderGoal(sort: .size)),
         ("Sort by size, larger items first.", FinderGoal(sort: .size)),
-        // Another part of the window.
         ("Show the sidebar in list view.", FinderGoal(view: .list)),
-        // Taken back, then something Lorelei cannot name.
         ("Sort by name, forget that, sort by popularity.", FinderGoal(sort: .name)),
         ("Undo that and sort by name.", FinderGoal(sort: .name))
     ])
@@ -107,8 +96,6 @@ struct FinderEvidenceTests {
         #expect(FinderEvidence.request(claimed, from: transcript) == .unsupported)
     }
 
-    /// One half was misheard or Finder has no such thing. Half a change is
-    /// wrong, and so is refusing all of it.
     @Test(arguments: [
         ("Show this folder as a lift and sort by tags.", FinderGoal(sort: .tags), FinderPart.view, FinderGoal(sort: .tags)),
         ("Show this folder as a lift sorted by kind", FinderGoal(sort: .kind), .view, FinderGoal(sort: .kind)),
@@ -181,7 +168,6 @@ struct FinderEvidenceTests {
         #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 
-    /// Unmentioned keeps what the earlier request asked; called off does not.
     @Test(arguments: [
         ("Actually, icons please.", FinderGoal(view: .icons), change(.set(.icons))),
         ("Actually, don't sort them, just switch to gallery view.",
@@ -192,7 +178,6 @@ struct FinderEvidenceTests {
         ("Forget the list view, just sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
         ("Keep the list view but sort by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
         ("Actually, icons, but keep the sort.", FinderGoal(view: .icons), change(.set(.icons))),
-        // The model makes up a sort here.
         ("Actually, icons, but keep the sort.", FinderGoal(view: .icons, sort: .name), change(.set(.icons))),
         ("Actually, just switch to gallery view without sorting.",
          FinderGoal(view: .gallery), change(.set(.gallery), .calledOff)),
@@ -204,8 +189,6 @@ struct FinderEvidenceTests {
         #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 
-    /// Taking the whole request back leaves nothing of it to carry over,
-    /// except what the same words ask to keep.
     @Test(arguments: [
         ("Forget all of that, show icons instead.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
         ("Forget all that, sort by name.", FinderGoal(sort: .name), change(.calledOff, .set(.name))),
@@ -221,7 +204,6 @@ struct FinderEvidenceTests {
         ("Don't do that, show icons.", FinderGoal(view: .icons), change(.set(.icons), .calledOff)),
         ("Forget all that, show icons but keep the sort.", FinderGoal(view: .icons), change(.set(.icons))),
         ("Forget all that, sort by name but keep the view.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
-        // The model may still report what was taken back.
         ("Show icons and sort by name, forget all that, just a list.",
          FinderGoal(view: .list, sort: .name), change(.set(.list), .calledOff))
     ])
@@ -229,7 +211,6 @@ struct FinderEvidenceTests {
         #expect(FinderEvidence.request(claimed, from: transcript) == request)
     }
 
-    /// 'That' right after a wish means the wish, not the request before it.
     @Test(arguments: [
         ("Sort by size, scratch that, by name.", FinderGoal(sort: .name), change(.unmentioned, .set(.name))),
         ("Gallery, never mind, icons.", FinderGoal(view: .icons), change(.set(.icons))),
@@ -254,9 +235,7 @@ struct FinderEvidenceTests {
     }
 }
 
-/// A misheard correction must not fall back on what it corrects.
 struct FinderCorrectionEvidenceTests {
-    /// Nobody pauses there, but the recognizer sometimes writes a comma.
     @Test(arguments: ["Not, by size.", "Actually not, by size", "Don't, sort by size."]) func aCommaDoesNotUndoANegation(_ words: String) {
         #expect(FinderEvidence.request(FinderGoal(sort: .size), from: words) == .stop)
     }

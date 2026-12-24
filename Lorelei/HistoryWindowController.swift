@@ -36,7 +36,6 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.accessory)
     }
 
-    /// Made for each showing, because the records load when it appears.
     private func makeContent() -> NSView {
         // Fixed-size AppKit window with a plain NSHostingView.
         // Do NOT use NSHostingController, WindowFittingHostingView, or any
