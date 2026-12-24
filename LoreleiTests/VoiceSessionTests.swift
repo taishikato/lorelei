@@ -473,6 +473,31 @@ struct VoiceSessionTests {
         #expect(window.pressed == [.sort(.name)])
     }
 
+    /// The noise may have been 'stop', so the request is not carried out.
+    @Test(arguments: ["Sort by name.", "Show this as a list."])
+    func aNoiseRightAfterARequestAsksForItAgain(_ words: String) async throws {
+        try await start()
+        let request = listener.begin()
+        let noise = listener.begin()
+        listener.finish(request, words)
+        listener.finish(noise, "")
+        #expect(session.message == "Say that again?")
+        #expect(session.detail == "'\(words.dropLast())'")
+        #expect(window.pressed.isEmpty)
+        say(words)
+        try await settle()
+        #expect(window.pressed.count == 1)
+    }
+
+    @Test func aNoiseAfterTalkSaysNothing() async throws {
+        try await start()
+        let talk = listener.begin()
+        let noise = listener.begin()
+        listener.finish(talk, "I told them about it.")
+        listener.finish(noise, "")
+        #expect(session.message == nil)
+    }
+
     @Test func unfinishedTalkIsForgottenInTime() async throws {
         try await start()
         say("She told me to")
@@ -1091,6 +1116,17 @@ struct SpokenRequestTests {
             "as a lift and sort by kind", from: 5_100, to: 6_800,
             together: .init(words: "Show these as a list and sort by kind", began: start + .milliseconds(4_600))
         ) == .request("Show these as a list and sort by kind", isAddressed: true))
+    }
+
+    /// 'List' alone is the rest of a request, 'list these files' is a new one.
+    @Test(arguments: ["Show this as a", "Put these in a", "Can you make it a"])
+    func aListAfterALongPauseCompletesARequest(_ half: String) {
+        guard case .request("\(half) list.", _)? = hear([(0, half), (2_000, "list.")]).last else {
+            Issue.record("'\(half)' and 'list' are one request")
+            return
+        }
+        #expect(hear([(0, half), (2_000, "list these files by size")]).last
+            == .request("list these files by size", isAddressed: true))
     }
 
     /// A 'no' is never dropped, however long the pause.
