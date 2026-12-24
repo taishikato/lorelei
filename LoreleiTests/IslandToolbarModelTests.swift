@@ -126,7 +126,6 @@ struct IslandToolbarModelTests {
         #expect(state.showsIsland(during: .working) && !state.showsIsland(during: .idle))
         state.isVoiceSessionShown = true
         #expect(!state.showsIsland(during: .working))
-        // An approval opens the panel.
         state.isExpanded = true
         #expect(state.showsIsland(during: .needsApproval))
     }

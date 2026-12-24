@@ -2,15 +2,11 @@
 //  VoiceSessionPanelController.swift
 //  Lorelei
 //
-//  Keeps the voice session under the menu bar, over whatever app is in
-//  front, and never makes Lorelei the app in front.
-//
 
 import AppKit
 import Combine
 import SwiftUI
 
-/// Takes the keyboard only while the user types into it.
 final class VoiceSessionPanel: NSPanel {
     var isTyping = false
     override var canBecomeKey: Bool { isTyping }
@@ -18,12 +14,9 @@ final class VoiceSessionPanel: NSPanel {
 
 @MainActor
 final class VoiceSessionPanelController {
-    /// Room around the rows for their shadows.
-    static let margin: CGFloat = 24
+    static let shadowMargin: CGFloat = 24
     private static let topGap: CGFloat = 8
-    /// Up to four lines of text, and the padding around them.
     private static let fieldHeight: CGFloat = 96
-    /// The tallest reply: a sentence and a button, or two lines of words.
     private static let replyHeight: CGFloat = 84
     private static let closingTime: TimeInterval = 0.35
 
@@ -34,7 +27,7 @@ final class VoiceSessionPanelController {
     private var screen: NSScreen?
     private var changes: AnyCancellable?
     private var screenChanges: AnyCancellable?
-    private var fieldRequests: AnyCancellable?
+    private var fieldFocusRequests: AnyCancellable?
 
     init(session: VoiceSession, openMicrophoneSettings: @escaping @MainActor @Sendable () -> Void) {
         self.session = session
@@ -46,8 +39,7 @@ final class VoiceSessionPanelController {
         screenChanges = NotificationCenter.default
             .publisher(for: NSApplication.didChangeScreenParametersNotification)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.moveToScreenOfPointer() } }
-        fieldRequests = session.fieldRequests.sink { [weak self] in self?.takeKeyboard() }
-        // Made ahead, so that the first session appears like any other.
+        fieldFocusRequests = session.fieldFocusRequests.sink { [weak self] in self?.takeKeyboard() }
         panel = makePanel()
         session.hasKeyboard = { [weak self] in self?.panel?.isKeyWindow == true }
     }
@@ -56,14 +48,13 @@ final class VoiceSessionPanelController {
     /// (docs/investigations/swiftui-window-sizing-crash.md). What they leave
     /// empty stays clear, so clicks there reach the app below.
     static func size(isActive: Bool, isTyping: Bool, hasReply: Bool) -> CGSize {
-        var height = topGap + margin
+        var height = topGap + shadowMargin
         if isActive { height += VoiceSessionView.rowHeight }
         if isTyping { height += fieldHeight }
         if hasReply { height += replyHeight + (isActive ? VoiceSessionView.gap : 0) }
-        return CGSize(width: VoiceSessionView.width + margin * 2, height: height)
+        return CGSize(width: VoiceSessionView.width + shadowMargin * 2, height: height)
     }
 
-    /// Below the menu bar, or below the notch when the menu bar is hidden.
     static func frame(for size: CGSize, screen: CGRect, visible: CGRect, safeAreaTop: CGFloat) -> CGRect {
         let top = min(visible.maxY, screen.maxY - safeAreaTop)
         return CGRect(x: (screen.midX - size.width / 2).rounded(), y: top - size.height, width: size.width, height: size.height)
@@ -73,8 +64,7 @@ final class VoiceSessionPanelController {
 
     private func update() {
         guard isShown else { return close() }
-        let panel = panel ?? makePanel()
-        self.panel = panel
+        guard let panel else { return }
         if !panel.isVisible { screen = Self.screenOfPointer() }
         place(panel)
         if !panel.isVisible, !UnitTestHost.isActive { panel.orderFrontRegardless() }
@@ -85,7 +75,6 @@ final class VoiceSessionPanelController {
         Self.size(isActive: session.isActive, isTyping: session.isTyping, hasReply: session.reply != nil)
     }
 
-    /// Grows at once and shrinks when the rows have gone.
     private func place(_ panel: NSPanel) {
         let size = wantedSize
         guard size.height < panel.frame.height, panel.isVisible else { return setFrame(of: panel, size: size) }
@@ -112,8 +101,6 @@ final class VoiceSessionPanelController {
         }
     }
 
-    /// The panel gets the keyboard without activating Lorelei. The app in
-    /// front stays in front, because a request acts on its window.
     private func setTyping(_ isTyping: Bool, in panel: VoiceSessionPanel) {
         guard panel.isTyping != isTyping else { return }
         panel.isTyping = isTyping

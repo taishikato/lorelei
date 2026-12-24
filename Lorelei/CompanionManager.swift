@@ -386,12 +386,13 @@ final class CompanionManager: ObservableObject {
 #endif
             return !self.buddyDictationManager.isDictationInProgress
         }
-        // Tidied up text comes later than the words, when the microphone is
-        // free again.
         voiceSession?.canType = { [weak self] in
-            guard let self else { return false }
-            return !self.buddyDictationManager.isDictationInProgress && systemDictationController?.isPipelineBusy != true
+            self?.isDictationFinished ?? false
         }
+    }
+
+    private var isDictationFinished: Bool {
+        !buddyDictationManager.isDictationInProgress && systemDictationController?.isPipelineBusy != true
     }
 
     func start() {

@@ -2,9 +2,6 @@
 //  LoreleiToolbarController.swift
 //  Lorelei
 //
-//  Owns the island: what a run is doing, its approvals, and the conversation
-//  panel. With none of them to show, it is off the screen.
-//
 
 import AppKit
 import Combine
@@ -13,14 +10,12 @@ import SwiftUI
 @MainActor
 final class LoreleiToolbarExpansionState: ObservableObject {
     @Published var isExpanded = false
-    /// The voice session has the same place on the screen.
     @Published var isVoiceSessionShown = false
     /// The island's true size for the current screen, published by the
     /// controller so the view never has to re-derive it from window bounds
     /// (the expanded window is wider than the island).
     @Published var islandSize: CGSize = .zero
 
-    /// An approval expands the panel, so it is never held back.
     func showsIsland(during activity: IslandActivity) -> Bool {
         isExpanded || activity.isShown && !isVoiceSessionShown
     }
@@ -131,7 +126,6 @@ final class LoreleiToolbarController {
             positionPanel(panel)
             panel.orderFrontRegardless()
         } else if panel.isVisible {
-            // Once it has faded.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in
                 guard let self, !self.isShown else { return }
                 panel.orderOut(nil)
@@ -154,7 +148,6 @@ final class LoreleiToolbarController {
             panel?.keyFocusAllowed = true
             if let panel { positionPanel(panel) }
             updateVisibility()
-            // Neither may cover the other.
             companionManager.voiceSession?.end()
             LoreleiAnalytics.capture(.toolbarExpanded)
         } else {

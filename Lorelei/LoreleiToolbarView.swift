@@ -810,9 +810,6 @@ func deferredAction(_ action: @escaping @MainActor @Sendable () -> Void) {
 }
 
 
-/// Hit-test region for the island button (the island band only - the drop
-/// zone below is outside the button entirely). The empty sides of the
-/// fixed-width window must NOT be clickable.
 private struct IslandHitShape: Shape {
     let islandWidth: CGFloat
 

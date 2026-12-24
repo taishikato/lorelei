@@ -43,7 +43,6 @@ nonisolated enum IslandActivity: Equatable, Sendable {
         return activity(for: status)
     }
 
-    /// With nothing to tell, only the menu bar shows that Lorelei runs.
     var isShown: Bool { self != .idle }
 }
 
@@ -98,8 +97,6 @@ nonisolated enum IslandGeometry {
         return CGSize(width: notchWidth + edgeOverhang * 2, height: height)
     }
 
-    /// One fixed window that fits the island, its shadow on both sides and
-    /// the tray drop below - never resized by SwiftUI state.
     static func windowSize(islandSize: CGSize) -> CGSize {
         CGSize(width: islandSize.width + shadowMargin * 2, height: islandSize.height + trayHeight)
     }

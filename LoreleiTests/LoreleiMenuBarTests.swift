@@ -2,8 +2,6 @@
 //  LoreleiMenuBarTests.swift
 //  LoreleiTests
 //
-//  What the menu bar item offers.
-//
 
 import AppKit
 import Foundation
@@ -61,7 +59,6 @@ struct LoreleiMenuBarTests {
         #expect(controller.makeItems().prefix(2).allSatisfy { !$0.isEnabled })
     }
 
-    /// The microphone is free by then, the keyboard is not.
     @Test func offersOnlyTalkingUntilDictationHasPasted() throws {
         let session = VoiceSession(
             runner: makeFinderRunner(FakeFinderWindow(), FakeFinderInterpreter()), listener: ScriptedListener(), absences: []

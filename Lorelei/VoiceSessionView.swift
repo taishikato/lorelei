@@ -2,15 +2,10 @@
 //  VoiceSessionView.swift
 //  Lorelei
 //
-//  Two rows under the menu bar. The upper one is about the session: whether
-//  it hears you, and in which folder it would act. The lower one is about the
-//  request of now, and is there only while it has something to say.
-//
 
 import SwiftUI
 
 extension VoiceSession {
-    /// What the lower row says.
     enum Reply: Equatable {
         case working(String)
         case done(String)
@@ -20,19 +15,16 @@ extension VoiceSession {
         case overheard(String)
     }
 
-    /// Never tells about the work: one can talk while it goes on. Nil for the
-    /// blink in which the microphone starts.
     var status: String? {
         switch microphone {
         case .off: nil
         case .starting: isSlowToStart ? "Starting…" : nil
         case .listening: "Listening"
         case .muted: "Muted"
-        case .paused: "Paused"
+        case .pausedForTyping: "Paused"
         }
     }
 
-    /// Nil while the lower row says that Finder is missing.
     var place: String? { target ?? (message == nil ? "No Finder window" : nil) }
 
     var reply: Reply? {
@@ -45,7 +37,6 @@ extension VoiceSession {
         guard isSlow else { return nil }
         switch work {
         case .none: return nil
-        // Until it is understood there is nothing to tell but the words.
         case .understanding: return request.map { .working("'\($0)'") }
         case .changing(.view(let view)): return .working("Switching to \(view.label) view")
         case .changing(.sort(let sort)): return .working("Sorting by \(sort.label)")
@@ -68,6 +59,7 @@ struct VoiceSessionView: View {
     static let width: CGFloat = 352
     static let rowHeight: CGFloat = 42
     static let gap: CGFloat = 8
+    private static let longestStatusWidth: CGFloat = 62
 
     @ObservedObject var session: VoiceSession
     let openMicrophoneSettings: @MainActor @Sendable () -> Void
@@ -97,9 +89,6 @@ struct VoiceSessionView: View {
     private var motion: Animation { isStill ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 1) }
     private var ink: Color { scheme == .dark ? .white : .black }
 
-    // MARK: The session
-
-    /// Nothing in it moves while a request is carried out.
     private var upperRow: some View {
         let shape = RoundedRectangle(cornerRadius: Self.rowHeight / 2, style: .continuous)
         return VStack(spacing: 0) {
@@ -126,8 +115,7 @@ struct VoiceSessionView: View {
             Text(session.status ?? " ")
                 .font(.system(size: 13, weight: .semibold))
                 .contentTransition(.opacity)
-                // The longest one. The folder beside it stays where it is.
-                .frame(width: 62, alignment: .leading)
+                .frame(width: Self.longestStatusWidth, alignment: .leading)
             HStack(spacing: 5) {
                 if session.target != nil { Image(systemName: "folder").font(.system(size: 11)) }
                 Text(session.place ?? "").font(.system(size: 12)).truncationMode(.middle)
@@ -140,8 +128,6 @@ struct VoiceSessionView: View {
         .accessibilityElement(children: .combine)
     }
 
-    /// Always there and always in the same places. An open microphone must
-    /// never be hard to close.
     private var controls: some View {
         let isMuted = session.microphone == .muted
         return HStack(spacing: 2) {
@@ -157,7 +143,6 @@ struct VoiceSessionView: View {
         }
     }
 
-    /// A bare symbol. Its shape shows while it is on or under the pointer.
     private func control(
         _ name: String, symbol: String, hint: String, isOn: Bool = false, action: @escaping @MainActor @Sendable () -> Void
     ) -> some View {
@@ -212,9 +197,6 @@ struct VoiceSessionView: View {
         session.submit(words)
     }
 
-    // MARK: The request
-
-    /// Plain, so that it reads well over anything.
     private func lowerRow(_ reply: VoiceSession.Reply) -> some View {
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return HStack(spacing: 9) {
@@ -274,7 +256,6 @@ struct VoiceSessionView: View {
         .frame(maxWidth: Self.width)
     }
 
-    /// The misheard word may be the one in the middle, so it is not cut.
     @ViewBuilder private func heard(_ words: String?) -> some View {
         if let words {
             Text(words).font(.system(size: 12)).foregroundStyle(.primary.opacity(0.68)).lineLimit(2)
@@ -286,8 +267,6 @@ private extension VoiceSession.Reply {
     var isWork: Bool { if case .working = self { true } else { false } }
 }
 
-/// Moves with any sound, so it shows that the microphone works. Whether a
-/// sound was a voice is decided elsewhere. Dots mean that it does not hear.
 private struct VoiceSessionWave: View {
     @ObservedObject var session: VoiceSession
     @Environment(\.accessibilityReduceMotion) private var isStill
@@ -301,7 +280,6 @@ private struct VoiceSessionWave: View {
             let time = context.date.timeIntervalSinceReferenceDate
             HStack(spacing: 2.3) {
                 ForEach(Self.quiet.indices, id: \.self) { index in
-                    // One level moves all bars, and each a little differently.
                     let sway = isStill ? 1 : 0.75 + 0.25 * sin(time * 9 + Double(index) * 1.9)
                     let height = Self.quiet[index] + (Self.loud[index] - Self.quiet[index]) * loudness * sway
                     Capsule()

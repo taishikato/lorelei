@@ -2,8 +2,6 @@
 //  VoiceSessionViewTests.swift
 //  LoreleiTests
 //
-//  What the two rows say, and typing instead of talking.
-//
 
 import AppKit
 import Combine
@@ -20,7 +18,6 @@ struct VoiceSessionViewTests {
 
     init() { window.move(to: "file:///Users/test/Quarterly%20Reports/") }
 
-    /// Work counts as slow at once, or never, so that no test depends on time.
     private func makeSession(
         everythingIsSlow: Bool = false, access: Bool = true, overheardDuration: Duration = .seconds(30)
     ) -> VoiceSession {
@@ -46,7 +43,6 @@ struct VoiceSessionViewTests {
 
     private func say(_ words: String) { listener.finish(listener.begin(), words) }
 
-    /// Starts work that goes on until the gate opens.
     private func startSlowWork(_ session: VoiceSession) async throws -> SleepGate {
         let gate = SleepGate()
         interpreter.slow[Self.slow] = gate
@@ -55,8 +51,6 @@ struct VoiceSessionViewTests {
         try await wait("the slow work") { session.reply == .working("'\(Self.slow)'") }
         return gate
     }
-
-    // MARK: The rows
 
     @Test func quickWorkShowsOnlyItsResult() async throws {
         let session = makeSession()
@@ -160,14 +154,11 @@ struct VoiceSessionViewTests {
         #expect(session.reply == .question("Which view?", detail: "'Show this folder as a lift and sort by size'"))
     }
 
-    // MARK: Words that ask for nothing
-
     @Test func showsAFewWordsThatAskForNothing() async throws {
         let session = makeSession()
         try await start(session)
         say("Bless you.")
         #expect(session.reply == .overheard("'Bless you'"))
-        // A cough takes nothing away.
         say("")
         #expect(session.reply == .overheard("'Bless you'"))
         say("Sort by size")
@@ -211,8 +202,6 @@ struct VoiceSessionViewTests {
         #expect(session.reply == nil)
     }
 
-    // MARK: Typing
-
     @Test func typingPausesTheMicrophoneUntilItIsSent() async throws {
         let session = makeSession()
         try await start(session)
@@ -233,13 +222,12 @@ struct VoiceSessionViewTests {
         #expect(session.status == "Listening" && listener.isOn && window.pressed.isEmpty)
     }
 
-    /// Someone types because they cannot talk right now.
     @Test func theFieldStaysOpenUntilItIsSentOrLeft() async throws {
         let session = makeSession()
         try await start(session)
         session.beginTyping()
         var requests = 0
-        let watch = session.fieldRequests.sink { requests += 1 }
+        let watch = session.fieldFocusRequests.sink { requests += 1 }
         session.beginTyping()
         watch.cancel()
         #expect(requests == 1 && session.isTyping)
@@ -257,7 +245,6 @@ struct VoiceSessionViewTests {
         #expect(session.status == "Muted" && !listener.isOn)
     }
 
-    /// The button means the same while the field is open.
     @Test func muteWhileTypingStays() async throws {
         let session = makeSession()
         try await start(session)
@@ -282,7 +269,6 @@ struct VoiceSessionViewTests {
         try await wait("the result") { session.reply == .done("Sorted by size") }
     }
 
-    /// Nobody types to someone else in the room, or stops halfway.
     @Test(arguments: [
         ("What a lovely day", VoiceSession.Reply.said("I can't do that in Finder yet.", detail: "'What a lovely day'")),
         ("Sort by", .question("Sort by what?", detail: "'Sort by'"))
@@ -301,7 +287,6 @@ struct VoiceSessionViewTests {
         let session = makeSession(everythingIsSlow: true)
         try await start(session)
         let gate = try await startSlowWork(session)
-        // What the typed words do not mention would stay.
         interpreter.answers[Self.slow] = .change(FinderAsk(sort: .set(.name)))
         session.beginTyping()
         #expect(session.reply == .working("'\(Self.slow)'"))
@@ -311,7 +296,6 @@ struct VoiceSessionViewTests {
         #expect(window.pressed == [.sort(.size)])
     }
 
-    /// Asked for from the menu. The microphone is never touched.
     @Test func typingAloneNeverTurnsTheMicrophoneOn() async throws {
         let session = makeSession()
         session.beginTyping()
@@ -398,7 +382,6 @@ struct VoiceSessionPanelTests {
         #expect(frame.maxY == 949 && frame.midX == 756)
     }
 
-    /// A hidden menu bar leaves the notch.
     @Test func staysClearOfTheNotch() {
         let screen = CGRect(x: 1512, y: 0, width: 1512, height: 982)
         let frame = VoiceSessionPanelController.frame(for: size, screen: screen, visible: screen, safeAreaTop: 32)

@@ -13,8 +13,7 @@ import Foundation
 @MainActor
 final class VoiceSession: ObservableObject {
     enum Microphone: Equatable {
-        /// `paused` lasts while the user types. `muted` is what they asked for.
-        case off, starting, listening, muted, paused
+        case off, starting, listening, muted, pausedForTyping
     }
 
     enum Work: Equatable {
@@ -31,18 +30,11 @@ final class VoiceSession: ObservableObject {
     @Published private(set) var work = Work.none {
         didSet { if (work == .none) != (oldValue == .none) { watchWork() } }
     }
-    /// The words that are being worked on.
     @Published private(set) var request: String?
-    /// The microphone takes long enough to be worth a word.
     @Published private(set) var isSlowToStart = false
-    /// The work takes long enough to be worth reading about. Anything quicker
-    /// would only flash.
     @Published private(set) var isSlow = false
-    /// Stays while the user looks at another app. Their words are kept, and
-    /// the microphone does not come back on by itself.
     @Published private(set) var isTyping = false
-    /// The open field was asked for again, from wherever the keyboard is now.
-    let fieldRequests = PassthroughSubject<Void, Never>()
+    let fieldFocusRequests = PassthroughSubject<Void, Never>()
     /// The folder a request would act on. Nil when Finder is not in front.
     @Published private(set) var target: String?
     @Published private(set) var message: String?
@@ -50,8 +42,6 @@ final class VoiceSession: ObservableObject {
     @Published private(set) var detail: String?
     /// The message says that the window is as wanted.
     @Published private(set) var isDone = false
-    /// A few words that asked for nothing. Often a request that was misheard,
-    /// which otherwise looks as if nobody listened.
     @Published private(set) var overheard: String?
 
     var isActive: Bool { microphone != .off }
@@ -77,7 +67,7 @@ final class VoiceSession: ObservableObject {
     private let messageDuration: Duration
     private let overheardDuration: Duration
     private let slowAfter: Duration
-    /// A short start would only flash its name.
+    private let mostWordsOverheard = 4
     private let slowStartAfter = Duration.milliseconds(150)
     private let doneDuration = Duration.milliseconds(1500)
     /// Nothing moved in the window, so this is all there is to notice.
@@ -88,13 +78,12 @@ final class VoiceSession: ObservableObject {
         /// Where the user was looking when they started to speak.
         let place: FinderWindowState.Place?
         let isFinderInFront: Bool
-        /// Typed words are always meant for Lorelei, and they are complete.
         var isTyped = false
     }
 
-    /// Typing alone never turns the microphone on.
     private enum Listening { case off, starting, on }
     private var listening = Listening.off
+    private var isTypedOnly: Bool { isActive && listening == .off }
 
     private var spoken: SpokenRequest
     /// Where the words in `spoken` were said. They mean nothing elsewhere.
@@ -107,8 +96,6 @@ final class VoiceSession: ObservableObject {
     private(set) var isAsking = false
     /// False while something else has the microphone.
     var canListen: () -> Bool = { true }
-    /// False until dictation has pasted its last text, which goes to whatever
-    /// field has the keyboard.
     var canType: () -> Bool = { true }
     var hasKeyboard: () -> Bool = { false }
     /// What the current request changed so far.
@@ -155,16 +142,14 @@ final class VoiceSession: ObservableObject {
     // MARK: What the user can do
 
     func toggle() {
-        if isActive, listening == .off {
-            // Only typed to so far. The shortcut asks to be heard.
+        if isTypedOnly {
             isTyping = false
-            listen()
+            resumeListening()
         } else if isActive { end() } else { start() }
     }
 
     func start() {
         begin(as: .starting)
-        // Looking at Finder may have ended it.
         if isActive { openMicrophone() }
     }
 
@@ -186,7 +171,6 @@ final class VoiceSession: ObservableObject {
                 self?.refreshTarget()
             }
         }
-        // Nobody is there to talk to it.
         endings = absences.map { absence in
             let observer = absence.center.addObserver(forName: absence.name, object: nil, queue: .main) {
                 [weak self] _ in MainActor.assumeIsolated { self?.end() }
@@ -212,7 +196,6 @@ final class VoiceSession: ObservableObject {
                 try await listener.start(vocabulary: Self.vocabulary) { [weak self] in self?.hear($0, in: epoch) }
                 guard self.epoch == epoch else { return }
                 listening = .on
-                // Muted, or typing, in the meantime.
                 if microphone == .starting { microphone = .listening } else { listener.mute() }
                 note("listening")
             } catch {
@@ -232,20 +215,19 @@ final class VoiceSession: ObservableObject {
             // what a voice held.
             forgetSpeech()
             microphone = .muted
-        case .paused:
+        case .pausedForTyping:
             microphone = .muted
         case .muted where isTyping && listening != .off:
-            microphone = .paused
+            microphone = .pausedForTyping
         case .muted:
             isTyping = false
-            listen()
+            resumeListening()
         case .off, .starting:
             break
         }
     }
 
-    /// After a mute or a pause. Stays muted when it cannot.
-    private func listen() {
+    private func resumeListening() {
         microphone = .muted
         guard canListen() else { return show("Finish dictating first.") }
         deafUntil = .now
@@ -273,12 +255,9 @@ final class VoiceSession: ObservableObject {
         if wasWorking { show("Stopped", for: doneDuration) } else { endIfOnlyTyped() }
     }
 
-    // MARK: Typing
-
-    /// Opens the field. The microphone waits, and a question stays.
     func beginTyping() {
         guard canType() else { return show("Finish dictating first.") }
-        guard !isTyping else { return fieldRequests.send() }
+        guard !isTyping else { return fieldFocusRequests.send() }
         if !isActive { begin(as: .muted) }
         guard isActive else { return }
         isTyping = true
@@ -287,33 +266,29 @@ final class VoiceSession: ObservableObject {
         voices = []
         deafUntil = .now
         if !isAsking { forgetWords() }
-        microphone = .paused
+        microphone = .pausedForTyping
     }
 
     func endTyping() {
         guard isTyping else { return }
         isTyping = false
-        if microphone == .paused { listen() }
+        if microphone == .pausedForTyping { resumeListening() }
         endIfOnlyTyped()
     }
 
-    /// Acts on the folder that is in front right now.
     func submit(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard isTyping, !words.isEmpty else { return }
         hold(for: .now, isTyped: true)
-        // Another place may have ended the session.
         guard isActive, let voice = voices.popLast() else { return }
-        // Before the words count, because a question may open the field again.
         isTyping = false
         take(words, together: nil, from: voice, ended: .now)
-        if microphone == .paused { listen() }
+        if microphone == .pausedForTyping { resumeListening() }
         endIfOnlyTyped()
     }
 
-    /// The microphone was never on, so nothing is left once all is said.
     private func endIfOnlyTyped() {
-        guard isActive, listening == .off, !isTyping, work == .none, message == nil else { return }
+        guard isTypedOnly, !isTyping, work == .none, message == nil else { return }
         end()
     }
 
@@ -536,7 +511,6 @@ final class VoiceSession: ObservableObject {
         note("asked")
         if let part = question.part { runner.keepHeld(besides: part) } else { runner.dropHeld() }
         show(question.rawValue, detail: Self.quoted(words), for: messageDuration * 2, isQuestion: true)
-        // Nothing else could answer it.
         if listening == .off, canType() { beginTyping() }
     }
 
@@ -550,9 +524,8 @@ final class VoiceSession: ObservableObject {
         clearMessage()
     }
 
-    /// Longer talk is surely meant for someone else.
     private func overhear(_ words: String) {
-        guard message == nil, work == .none, words.split(separator: " ").count <= 4, let quoted = Self.quoted(words) else { return }
+        guard message == nil, work == .none, words.split(separator: " ").count <= mostWordsOverheard, let quoted = Self.quoted(words) else { return }
         fading?.cancel()
         overheard = quoted
         fading = Task {
