@@ -77,9 +77,15 @@ final class AppleFinderRequestInterpreter: FinderRequestInterpreting {
             generating: FinderAnswer.self,
             // The examples already show the shape; repeating it costs time.
             includeSchemaInPrompt: false,
-            options: GenerationOptions(samplingMode: .greedy)
+            options: Self.options
         ).content.request(from: transcript)
     }
+
+#if compiler(>=6.4)
+    private static let options = GenerationOptions(samplingMode: .greedy)
+#else
+    private static let options = GenerationOptions(sampling: .greedy)
+#endif
 
     static let instructions = """
     The user talks to an assistant about the front Finder window. Report what they finally want. \
