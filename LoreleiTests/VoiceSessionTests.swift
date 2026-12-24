@@ -862,12 +862,12 @@ struct VoiceSessionShortcutTests {
         press()
         #expect(session.microphone == .off)
         #expect(lines.values.map { $0.replacing(try! Regex("^finder-voice: -?[0-9.]+ "), with: "") } == [
-            "#0 ready", "#0 press starts the session",
+            "#0 ready", "#0 key down", "#0 press starts the session", "#0 listening",
             "#1 voice began", "#1 held", "#2 voice began", "#2 held",
             "#1 voice ended", "#1 words sentence=0", "#1 unfinished",
             "#2 voice ended", "#2 words sentence=1", "#2 request", "#2 reading phrase", "#2 understood change",
             "#2 pressed size", "#2 shown size", "#2 ended done place=same now=icons,size",
-            "#2 press ends the session"
+            "#2 key down", "#2 press ends the session"
         ])
         #expect(launches.value == 0)
     }

@@ -989,6 +989,7 @@ final class CompanionManager: ObservableObject {
             trial.noteSession($0) { self?.windowNow(comparedWith: place) ?? "-" }
         }
         watchFinderCheck(in: place, with: finderRunner)
+        if !UnitTestHost.isActive { trial.watchMainThread() }
         trial.note("ready")
         return true
     }
@@ -1010,6 +1011,7 @@ final class CompanionManager: ObservableObject {
                 return trial.note("press ignored, the window cannot be read")
             }
             if let voiceSession {
+                trial.note("key down", at: keys.down)
                 trial.note("press \(voiceSession.isActive ? "ends" : "starts") the session")
                 finderRunner.onCheckEvent = { trial.note($0) }
                 return voiceSession.toggle()

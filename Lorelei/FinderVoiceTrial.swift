@@ -107,6 +107,20 @@ final class FinderVoiceTrial {
         note(FinderCheckReport.label(event), utterance: voices.isEmpty ? nil : requested)
     }
 
+    /// Nothing on the screen moves while the main thread is stuck, whatever
+    /// the session has got to by then.
+    func watchMainThread(longerThan limit: Duration = .milliseconds(50)) {
+        Task.detached(priority: .high) { [weak self] in
+            while self != nil {
+                let asked = ContinuousClock.now
+                await MainActor.run {}
+                let stuck = asked.duration(to: .now)
+                if stuck > limit { await self?.note("stuck \(Int(stuck / .milliseconds(1)))", at: asked) }
+                try? await Task.sleep(for: .milliseconds(10))
+            }
+        }
+    }
+
     // MARK: A whole session
 
     func hear(_ speech: HeardSpeech) {

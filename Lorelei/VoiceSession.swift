@@ -206,6 +206,7 @@ final class VoiceSession: ObservableObject {
                 listening = .on
                 // Muted, or typing, in the meantime.
                 if microphone == .starting { microphone = .listening } else { listener.mute() }
+                note("listening")
             } catch {
                 guard self.epoch == epoch else { return }
                 LoreleiDiagLog.log("voice session: could not start \(type(of: error))")
