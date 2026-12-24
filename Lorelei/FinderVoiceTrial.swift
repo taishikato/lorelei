@@ -121,6 +121,22 @@ final class FinderVoiceTrial {
         }
     }
 
+    /// The quietest and the loudest sound of each second. Tells a noisy room
+    /// from a voice that was not understood.
+    func watchSound(_ level: @escaping @MainActor () -> Float) {
+        Task { [weak self] in
+            while self != nil {
+                var levels: [Float] = []
+                for _ in 0..<50 {
+                    levels.append(level())
+                    try? await Task.sleep(for: .milliseconds(20))
+                }
+                guard let quietest = levels.min(), let loudest = levels.max(), loudest > 0 else { continue }
+                self?.note(String(format: "sound %.4f to %.4f", quietest, loudest))
+            }
+        }
+    }
+
     // MARK: A whole session
 
     func hear(_ speech: HeardSpeech) {

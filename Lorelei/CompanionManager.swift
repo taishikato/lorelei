@@ -989,7 +989,10 @@ final class CompanionManager: ObservableObject {
             trial.noteSession($0) { self?.windowNow(comparedWith: place) ?? "-" }
         }
         watchFinderCheck(in: place, with: finderRunner)
-        if !UnitTestHost.isActive { trial.watchMainThread() }
+        if !UnitTestHost.isActive {
+            trial.watchMainThread()
+            trial.watchSound { [weak voiceSession] in voiceSession?.level ?? 0 }
+        }
         trial.note("ready")
         return true
     }
