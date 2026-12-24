@@ -5,6 +5,7 @@ It replaces [ADR 0006](0006-show-every-approval-request.md).
 
 Lorelei answers every request from Codex by itself and has no approval buttons.
 It accepts what a tool asks before it runs, such as Computer Use asking to control an app, and accepts it for the session when Codex offers that.
+It does not accept a request that only the user can answer, such as a sign-in page or an open question.
 It declines a request to act outside the turn's sandbox, and tells Codex not to send one.
 
 ## Why

@@ -34,8 +34,8 @@ struct CodexAppServerApprovalRequest: Equatable, Sendable {
 
     let requestID: Int
     let kind: Kind
-    /// Nil when Lorelei never accepts this kind: it would let the turn act
-    /// outside its sandbox (ADR 0007).
+    /// Nil when Lorelei must not accept: the turn would act outside its
+    /// sandbox, or the request needs an answer only the user has (ADR 0007).
     let acceptPayload: CodexAppServerApprovalPayload?
     let declinePayload: CodexAppServerApprovalPayload
 }
@@ -184,7 +184,8 @@ enum CodexAppServerJSONValue: Equatable, Sendable {
 }
 
 enum CodexAppServerApprovalPayload: Equatable, Sendable {
-    case toolUserInput(questionID: String, answer: String)
+    /// Answers by question ID. A question left out is not answered.
+    case toolUserInput(answers: [String: String])
     case commandDecision(String)
     case fileChangeDecision(String)
     case permissionsDenied
@@ -362,15 +363,11 @@ enum CodexAppServerProtocol {
 
     static func approvalResponse(id: Int, payload: CodexAppServerApprovalPayload) -> [String: Any] {
         switch payload {
-        case .toolUserInput(let questionID, let answer):
+        case .toolUserInput(let answers):
             return [
                 "id": id,
                 "result": [
-                    "answers": [
-                        questionID: [
-                            "answers": [answer]
-                        ]
-                    ]
+                    "answers": answers.mapValues { ["answers": [$0]] }
                 ]
             ]
         case .commandDecision(let decision):
@@ -585,21 +582,29 @@ enum CodexAppServerProtocol {
         params: [String: Any]
     ) throws -> CodexAppServerApprovalRequest {
         guard let requestID = root["id"] as? Int,
-              let questions = params["questions"] as? [[String: Any]],
-              let question = questions.first,
-              let questionID = question["id"] as? String else {
+              let questions = params["questions"] as? [[String: Any]] else {
             throw CodexAppServerProtocolError.missingRequiredField
         }
 
-        let options = question["options"] as? [[String: Any]] ?? []
-        let accept = optionLabel(in: options, matching: ["accept", "approve", "allow", "yes"]) ?? "Accept"
-        let decline = optionLabel(in: options, matching: ["decline", "cancel", "deny", "no"]) ?? "Decline"
+        // Only a single question with options can be an approval. Any other
+        // question asks for something only the user knows.
+        var accept: CodexAppServerApprovalPayload?
+        var decline = CodexAppServerApprovalPayload.toolUserInput(answers: [:])
+        if questions.count == 1,
+           let questionID = questions[0]["id"] as? String,
+           let options = questions[0]["options"] as? [[String: Any]] {
+            accept = optionLabel(in: options, startingWith: ["accept", "approve", "allow", "yes"])
+                .map { .toolUserInput(answers: [questionID: $0]) }
+            if let label = optionLabel(in: options, startingWith: ["decline", "cancel", "deny", "don't", "no"]) {
+                decline = .toolUserInput(answers: [questionID: label])
+            }
+        }
 
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .toolUserInput,
-            acceptPayload: .toolUserInput(questionID: questionID, answer: accept),
-            declinePayload: .toolUserInput(questionID: questionID, answer: decline)
+            acceptPayload: accept,
+            declinePayload: decline
         )
     }
 
@@ -612,7 +617,7 @@ enum CodexAppServerProtocol {
             requestID: requestID,
             kind: .commandExecution,
             acceptPayload: nil,
-            declinePayload: .commandDecision("cancel")
+            declinePayload: .commandDecision("decline")
         )
     }
 
@@ -625,7 +630,7 @@ enum CodexAppServerProtocol {
             requestID: requestID,
             kind: .fileChange,
             acceptPayload: nil,
-            declinePayload: .fileChangeDecision("cancel")
+            declinePayload: .fileChangeDecision("decline")
         )
     }
 
@@ -665,10 +670,14 @@ enum CodexAppServerProtocol {
         }
 
         let offeredScopes = (params["_meta"] as? [String: Any])?["persist"] as? [String] ?? []
+        // Accepting a page or a form with required fields would claim that the
+        // user opened or filled it.
+        let requiredFields = (params["requestedSchema"] as? [String: Any])?["required"] as? [Any] ?? []
+        let needsTheUser = params["mode"] as? String == "url" || !requiredFields.isEmpty
         return CodexAppServerApprovalRequest(
             requestID: requestID,
             kind: .mcpElicitation,
-            acceptPayload: .mcpElicitationAccept(forSession: offeredScopes.contains("session")),
+            acceptPayload: needsTheUser ? nil : .mcpElicitationAccept(forSession: offeredScopes.contains("session")),
             declinePayload: .mcpElicitationDecline
         )
     }
@@ -763,15 +772,15 @@ enum CodexAppServerProtocol {
         return trimmed?.isEmpty == false ? trimmed : nil
     }
 
-    private static func optionLabel(in options: [[String: Any]], matching candidates: [String]) -> String? {
-        for candidate in candidates {
-            if let label = options.compactMap({ $0["label"] as? String }).first(where: {
-                $0.localizedCaseInsensitiveContains(candidate)
-            }) {
-                return label
-            }
+    /// Compares the whole first word, so 'allow' does not match "Don't allow".
+    private static func optionLabel(in options: [[String: Any]], startingWith words: Set<String>) -> String? {
+        options.compactMap { $0["label"] as? String }.first { label in
+            let firstWord = label.lowercased()
+                .replacingOccurrences(of: "\u{2019}", with: "'")
+                .split { !$0.isLetter && $0 != "'" }
+                .first
+            return firstWord.map { words.contains(String($0)) } ?? false
         }
-        return nil
     }
 
     private static func textUserInput(prompt: String) -> [[String: Any]] {

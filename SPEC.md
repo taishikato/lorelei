@@ -86,6 +86,7 @@ The matching is English only.
 - It accepts what a tool asks before it runs, such as Computer Use asking to control an app.
   It accepts for the session when Codex offers that, because Codex fails a tool call that needs more than 10 answers.
 - It declines a request to run a command, change a file or get a permission outside the turn's sandbox, and tells Codex not to send one.
+- It does not accept a request that needs something from the user, such as a page to open, a form to fill or an open question.
 - It declines every request when the turn was stopped or replaced, and in dictation and edit turns, which need no tools.
 
 ## 3. Desktop actions

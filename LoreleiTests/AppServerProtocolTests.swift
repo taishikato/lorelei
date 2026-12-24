@@ -244,8 +244,8 @@ struct AppServerProtocolTests {
             CodexAppServerApprovalRequest(
                 requestID: 42,
                 kind: .toolUserInput,
-                acceptPayload: .toolUserInput(questionID: "approval", answer: "Accept"),
-                declinePayload: .toolUserInput(questionID: "approval", answer: "Decline")
+                acceptPayload: .toolUserInput(answers: ["approval": "Accept"]),
+                declinePayload: .toolUserInput(answers: ["approval": "Decline"])
             )
         ))
     }
@@ -262,7 +262,7 @@ struct AppServerProtocolTests {
                 requestID: 43,
                 kind: .commandExecution,
                 acceptPayload: nil,
-                declinePayload: .commandDecision("cancel")
+                declinePayload: .commandDecision("decline")
             )
         ))
     }
@@ -298,6 +298,32 @@ struct AppServerProtocolTests {
 
         #expect(result?["action"] as? String == "accept")
         #expect((result?["_meta"] as? [String: Any])?["persist"] as? String == "session")
+    }
+
+    @Test func refusalLabelIsNeverTakenAsAcceptance() throws {
+        let request = try parsedRequest(#"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Allow control?","options":[{"label":"Don’t allow"},{"label":"Allow"}]}]}}"#)
+
+        #expect(request.acceptPayload == .toolUserInput(answers: ["q": "Allow"]))
+        #expect(request.declinePayload == .toolUserInput(answers: ["q": "Don’t allow"]))
+    }
+
+    /// Only the user can answer these, so Lorelei must not accept them.
+    @Test(arguments: [
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Which folder?","options":null}]}}"#,
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"q","header":"h","question":"Which one?","options":[{"label":"Keep both"},{"label":"Replace"}]}]}}"#,
+        #"{"id":8,"method":"item/tool/requestUserInput","params":{"questions":[{"id":"a","header":"h","question":"Go on?","options":[{"label":"Yes"}]},{"id":"b","header":"h","question":"Which folder?","options":null}]}}"#,
+        #"{"id":8,"method":"mcpServer/elicitation/request","params":{"serverName":"s","mode":"url","elicitationId":"e","message":"Sign in","url":"https://example.com"}}"#,
+        #"{"id":8,"method":"mcpServer/elicitation/request","params":{"serverName":"s","mode":"form","message":"Your name?","requestedSchema":{"type":"object","properties":{"name":{"type":"string"}},"required":["name"]}}}"#
+    ])
+    func requestThatNeedsTheUserIsNotAccepted(_ line: String) throws {
+        #expect(try parsedRequest(line).acceptPayload == nil)
+    }
+
+    private func parsedRequest(_ line: String) throws -> CodexAppServerApprovalRequest {
+        guard case .approvalRequest(let request) = try CodexAppServerProtocol.parseInboundLine(line) else {
+            throw CodexAppServerProtocolError.malformedMessage
+        }
+        return request
     }
 
     @Test func appServerProtocolParsesPermissionsApprovalRequest() throws {

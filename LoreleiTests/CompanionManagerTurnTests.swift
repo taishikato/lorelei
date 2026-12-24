@@ -693,7 +693,7 @@ struct CompanionManagerTurnTests {
         func answer(_ id: Int) -> [String: Any]? { sent.first { $0["id"] as? Int == id }?["result"] as? [String: Any] }
         #expect(answer(44)?["action"] as? String == "accept")
         #expect(answer(45)?["action"] as? String == "accept")
-        #expect(answer(46)?["decision"] as? String == "cancel")
+        #expect(answer(46)?["decision"] as? String == "decline")
     }
 }
 

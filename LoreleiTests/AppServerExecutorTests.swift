@@ -133,7 +133,8 @@ struct AppServerExecutorTests {
         if let permissions = response["permissions"] as? [String: Any] {
             #expect(permissions.isEmpty)
         } else {
-            #expect(response["decision"] as? String == "cancel")
+            // 'cancel' would also interrupt the turn.
+            #expect(response["decision"] as? String == "decline")
         }
     }
 
