@@ -24,6 +24,7 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
     func show() {
         let historyWindow = window ?? makeWindow()
         window = historyWindow
+        historyWindow.contentView = makeContent()
 
         // LSUIElement keeps Lorelei dockless by default; regular activation
         // gives the history window standard app-menu and key-window behavior.
@@ -36,7 +37,8 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
         NSApp.setActivationPolicy(.accessory)
     }
 
-    private func makeWindow() -> NSWindow {
+    /// Made for each showing, because the records load when it appears.
+    private func makeContent() -> NSView {
         // Fixed-size AppKit window with a plain NSHostingView.
         // Do NOT use NSHostingController, WindowFittingHostingView, or any
         // SwiftUI-driven window sizing - that machinery crashes on this OS
@@ -46,14 +48,16 @@ final class HistoryWindowController: NSObject, NSWindowDelegate {
             rootView: HistoryView(store: store)
         )
         hostingView.sizingOptions = []
+        return hostingView
+    }
 
+    private func makeWindow() -> NSWindow {
         let historyWindow = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 560, height: 480),
             styleMask: [.titled, .closable, .miniaturizable],
             backing: .buffered,
             defer: false
         )
-        historyWindow.contentView = hostingView
         historyWindow.setContentSize(NSSize(width: 560, height: 480))
         historyWindow.title = "Lorelei History"
         historyWindow.isReleasedWhenClosed = false

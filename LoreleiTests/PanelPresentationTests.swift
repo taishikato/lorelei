@@ -132,6 +132,45 @@ struct PanelPresentationTests {
         #expect(controller.isExpanded)
     }
 
+    @Test func aVoiceSessionNeverHidesAnApproval() async throws {
+        let defaults = UserDefaults(suiteName: "VoiceSessionApprovalTests")!
+        defaults.removePersistentDomain(forName: "VoiceSessionApprovalTests")
+        let store = WorkspaceSettingsStore(defaults: defaults)
+        let transport = BlockingCodexAppServerTransport(lines: [
+            #"{"id":1,"result":{"userAgent":"codex-test"}}"#,
+            #"{"id":2,"result":{"thread":{"id":"thread-1"}}}"#,
+            #"{"id":44,"method":"item/tool/requestUserInput","params":{"threadId":"thread-1","turnId":"turn-1","itemId":"item-1","questions":[{"id":"approval","header":"Computer Use","question":"Allow control?","isOther":false,"isSecret":false,"options":[{"label":"Accept","description":"Allow."},{"label":"Decline","description":"Stop."}]}]}}"#
+        ])
+        let session = VoiceSession(
+            runner: makeFinderRunner(FakeFinderWindow(), FakeFinderInterpreter()), listener: ScriptedListener(), absences: []
+        )
+        let manager = CompanionManager(
+            speechOutput: SilentSpeechOutput(),
+            workspaceSettingsStore: store,
+            agentProjectStore: AgentProjectStore.makeTransientInMemory(),
+            codexAppServerTransportFactory: { transport },
+            runStatusIdleReturnDelay: .seconds(60),
+            voiceSession: session
+        )
+        let controller = LoreleiToolbarController(companionManager: manager)
+
+        manager.handleFinalTranscriptForTesting("use computer use to inspect TextEdit")
+        // Wait on the approval itself: the panel already opens when the turn
+        // starts, so `isExpanded` would go true long before the request lands.
+        for _ in 0..<20 {
+            if manager.pendingApprovalTitle != nil {
+                break
+            }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+
+        #expect(controller.isExpanded)
+
+        session.start()
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(controller.isExpanded && !session.isActive)
+    }
+
     @Test func toolbarPanelRefusesKeyFocusUntilAllowed() async throws {
         let panel = LoreleiToolbarPanel(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 200),

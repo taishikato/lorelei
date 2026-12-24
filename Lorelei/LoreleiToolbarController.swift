@@ -101,10 +101,15 @@ final class LoreleiToolbarController {
                 .map { microphone, message in microphone != .off || message != nil }
                 .removeDuplicates()
                 .receive(on: DispatchQueue.main)
-                .sink { [weak self] isShown in
-                    guard let self else { return }
+                .sink { [weak self, weak session] isShown in
+                    guard let self, let session else { return }
                     expansionState.isVoiceSessionShown = isShown
-                    if isShown { setExpanded(false) }
+                    if isShown, companionManager.pendingApprovalTitle != nil {
+                        session.end()
+                        setExpanded(true)
+                    } else if isShown {
+                        setExpanded(false)
+                    }
                     updateVisibility()
                 }
         }

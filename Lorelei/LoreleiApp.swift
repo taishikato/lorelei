@@ -227,6 +227,12 @@ final class CompanionAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    /// The menu bar has no room for every icon, and macOS lets users hide them.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        toolbarController?.setExpanded(true)
+        return false
+    }
+
     private func openSettings() {
         // Collapse the floating panel so it doesn't sit over the window.
         toolbarController?.setExpanded(false)
