@@ -31,6 +31,9 @@ final class AXFinderWindow: FinderWindowControlling {
     private static let drawnViews: [String: FinderView] = [
         "IconView": .icons, "ListView": .list, "ColumnView": .columns, "GalleryView": .gallery
     ]
+    private static let alwaysRecognizedViews: Set<FinderView> = [.icons, .list]
+    private static let itemContainerRoles: Set<String> = [kAXListRole, kAXOutlineRole]
+    private static let deepestViewLevel = 3
     private static let sortMenuTitle = "Sort By"
     private static let titles: [FinderStep: String] = Dictionary(
         uniqueKeysWithValues: views.map { (.view($1), $0) } + sorts.map { (.sort($1), $0) }
@@ -81,7 +84,7 @@ final class AXFinderWindow: FinderWindowControlling {
 
     /// Only the path bar tells the folder's URL.
     private func folderURL(in window: AXUIElement, title: String) throws -> String? {
-        guard let content = try content(of: window), let pathBar = try child(of: content, role: kAXListRole) else {
+        guard let content = try besideSidebar(of: window), let pathBar = try child(of: content, role: kAXListRole) else {
             return nil
         }
         let steps: [AXUIElement] = try pathBar.value(kAXChildrenAttribute) ?? []
@@ -97,7 +100,7 @@ final class AXFinderWindow: FinderWindowControlling {
         return matches.count == 1 ? matches[0].url.absoluteString : nil
     }
 
-    private func content(of window: AXUIElement) throws -> AXUIElement? {
+    private func besideSidebar(of window: AXUIElement) throws -> AXUIElement? {
         guard let sides = try child(of: window, role: kAXSplitGroupRole) else { return nil }
         return try child(of: sides, role: kAXSplitGroupRole)
     }
@@ -106,7 +109,7 @@ final class AXFinderWindow: FinderWindowControlling {
         for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
             if let id: String = try child.value(kAXIdentifierAttribute), let view = Self.drawnViews[id] { return view }
             let role: String? = try child.value(kAXRoleAttribute)
-            guard depth < 3, role != kAXListRole, role != kAXOutlineRole else { continue }
+            guard depth < Self.deepestViewLevel, !Self.itemContainerRoles.contains(role ?? "") else { continue }
             if let view = try drawnView(in: child, depth: depth + 1) { return view }
         }
         return nil
@@ -138,13 +141,14 @@ final class AXFinderWindow: FinderWindowControlling {
             }
         }
         let window: AXUIElement? = try finder.value(kAXFocusedWindowAttribute)
-        let drawn = try window.flatMap(content(of:)).flatMap { try drawnView(in: $0) }
+        let drawn = try window.flatMap(besideSidebar(of:)).flatMap { try drawnView(in: $0) }
         if let drawn {
             state.view = drawn
-        } else if state.view == .icons || state.view == .list {
+        } else if let marked = state.view, Self.alwaysRecognizedViews.contains(marked) {
             state.view = nil
         }
-        return state.available.contains(where: \.isView) ? state : nil
+        let isFolderWindow = state.available.contains(where: \.isView)
+        return isFolderWindow ? state : nil
     }
 
     private func findItems(of finder: AXUIElement) throws -> [FinderStep: AXUIElement] {
@@ -213,7 +217,7 @@ extension AXFinderWindow {
               let front: AXUIElement = try? AXUIElementCreateApplication(app.processIdentifier)
                   .value(kAXFocusedWindowAttribute),
               let folder = placeNow()?.folder.flatMap(URL.init(string:)),
-              let content = try? content(of: front) else {
+              let content = try? besideSidebar(of: front) else {
             LoreleiDiagLog.log("finder-probe: items not looked at")
             return
         }
@@ -302,7 +306,7 @@ extension AXFinderWindow {
         guard let app = NSWorkspace.shared.frontmostApplication,
               let front: AXUIElement = try AXUIElementCreateApplication(app.processIdentifier)
                   .value(kAXFocusedWindowAttribute),
-              let content = try content(of: front) else { return "none" }
+              let content = try besideSidebar(of: front) else { return "none" }
         var found: [String] = [], outline: [String] = []
         func look(_ element: AXUIElement, _ depth: Int) throws {
             for child: AXUIElement in try element.value(kAXChildrenAttribute) ?? [] {
