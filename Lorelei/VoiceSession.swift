@@ -596,9 +596,10 @@ final class VoiceSession: ObservableObject {
 
     static let needsMicrophone = "Allow the microphone to talk to Lorelei."
 
-    /// The recognizer otherwise hears 'sword by name'.
+    /// The recognizer otherwise hears 'sword by name' and 'bless you' for
+    /// 'list view'.
     static let vocabulary = [
         "sort by name", "sort by size", "sort by kind", "sort by date", "as a list", "as icons", "in columns",
-        "gallery view", "stop listening"
+        "icon view", "list view", "column view", "gallery view", "stop listening"
     ]
 }
